@@ -483,6 +483,49 @@ func (s *AutomationToolDispatchTestSuite) TestGetReportsDisabledAutomation() {
 	s.Contains(getNatural(), alias+" (enabled)")
 }
 
+// TestWritesRefusePartialAliasMatch pins issue #438 against Home Assistant: delete and update refuse
+// an automation_id that is only a fragment of the alias (nothing is deleted), while the exact
+// friendly name still deletes it.
+func (s *AutomationToolDispatchTestSuite) TestWritesRefusePartialAliasMatch() {
+	automationID := GenerateTestID("partial_guard")
+	alias := automationID + " Partial Guard"
+	fragment := automationID + " Partial"
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteAutomation(s.Context(), automationID)
+	})
+
+	err := s.Client().CreateAutomation(s.Context(), homeassistant.AutomationConfig{
+		ID:    automationID,
+		Alias: alias,
+		Mode:  "single",
+		Triggers: []any{
+			map[string]any{"platform": "event", "event_type": automationID + "_event"},
+		},
+		Actions: []any{
+			map[string]any{"service": "logbook.log", "data": map[string]any{"name": "mcptest", "message": "partial guard"}},
+		},
+	})
+	s.Require().NoError(err, "Failed to create automation")
+	entityID := s.waitForEntityIDByConfigID(automationID, 30*time.Second)
+
+	del := s.CallTool("manage_automation", map[string]any{"action": "delete", "automation_id": fragment})
+	s.Require().True(del.IsError, "delete by alias fragment must be refused: %s", resultText(del))
+	s.Contains(resultText(del), "did you mean "+entityID)
+	_, err = s.Client().GetState(s.Context(), entityID)
+	s.Require().NoError(err, "%s must still exist after the refused delete", entityID)
+
+	upd := s.CallTool("manage_automation", map[string]any{"action": "update", "automation_id": fragment, "description": "x"})
+	s.Require().True(upd.IsError, "update by alias fragment must be refused: %s", resultText(upd))
+
+	exact := s.CallTool("manage_automation", map[string]any{"action": "delete", "automation_id": alias})
+	s.Require().False(exact.IsError, "delete by exact friendly name should succeed: %s", resultText(exact))
+	s.Require().Eventually(func() bool {
+		_, getErr := s.Client().GetState(s.Context(), entityID)
+		return getErr != nil
+	}, 15*time.Second, 250*time.Millisecond, "%s should disappear after the exact delete", entityID)
+}
+
 // allTargetsActionStep returns a service-call step whose target names three entities, a device and
 // an area (mcptest ids, nothing needs to exist), and the texts natural get must show for it.
 func allTargetsActionStep() (step map[string]any, want []string) {
