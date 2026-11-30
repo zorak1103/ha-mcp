@@ -1298,30 +1298,70 @@ func TestManageAutomation_Delete(t *testing.T) {
 func TestManageAutomation_Toggle(t *testing.T) {
 	t.Parallel()
 
+	known := func() []homeassistant.Automation {
+		return []homeassistant.Automation{{EntityID: "automation.test", ConfigID: "test"}}
+	}
+
 	tests := []struct {
 		name         string
 		args         map[string]any
 		client       *mockAutomationClient
 		wantError    bool
 		wantContains []string
+		wantToggleID string // "" = ToggleAutomation must not be called
 	}{
 		{
 			name:         "success - enable",
 			args:         map[string]any{"action": "toggle", "automation_id": "test", "enabled": true},
-			client:       &mockAutomationClient{},
+			client:       &mockAutomationClient{automations: known()},
 			wantContains: []string{"enabled successfully"},
+			wantToggleID: "automation.test",
 		},
 		{
 			name:         "success - enable via entity_id alias",
 			args:         map[string]any{"action": "toggle", "entity_id": "automation.test", "enabled": true},
-			client:       &mockAutomationClient{},
+			client:       &mockAutomationClient{automations: known()},
 			wantContains: []string{"enabled successfully"},
+			wantToggleID: "automation.test",
 		},
 		{
 			name:         "success - disable",
 			args:         map[string]any{"action": "toggle", "automation_id": "test", "enabled": false},
-			client:       &mockAutomationClient{},
+			client:       &mockAutomationClient{automations: known()},
 			wantContains: []string{"disabled successfully"},
+			wantToggleID: "automation.test",
+		},
+		{
+			name: "success - config id with differing slug",
+			args: map[string]any{"action": "toggle", "automation_id": "x_wake_0630", "enabled": false},
+			client: &mockAutomationClient{automations: []homeassistant.Automation{
+				{EntityID: "automation.x_wake_06_30", ConfigID: "x_wake_0630"},
+			}},
+			wantContains: []string{"automation.x_wake_06_30", "disabled successfully"},
+			wantToggleID: "automation.x_wake_06_30",
+		},
+		{
+			name:         "error - unknown automation",
+			args:         map[string]any{"action": "toggle", "automation_id": "nope", "enabled": true},
+			client:       &mockAutomationClient{automations: known()},
+			wantError:    true,
+			wantContains: []string{"automation not found"},
+		},
+		{
+			name: "error - alias only gives hint",
+			args: map[string]any{"action": "toggle", "automation_id": "X wake 06:30", "enabled": true},
+			client: &mockAutomationClient{automations: []homeassistant.Automation{
+				{EntityID: "automation.x_wake_06_30", FriendlyName: "X wake 06:30"},
+			}},
+			wantError:    true,
+			wantContains: []string{"did you mean automation.x_wake_06_30"},
+		},
+		{
+			name:         "error - list failure",
+			args:         map[string]any{"action": "toggle", "automation_id": "test", "enabled": true},
+			client:       &mockAutomationClient{automationsErr: errors.New("ws down")},
+			wantError:    true,
+			wantContains: []string{"ws down"},
 		},
 		{
 			name:         "error - missing automation_id",
@@ -1331,18 +1371,20 @@ func TestManageAutomation_Toggle(t *testing.T) {
 			wantContains: []string{"automation_id is required"},
 		},
 		{
+			// Argument errors come before any Home Assistant call: the failing list proves none is made.
 			name:         "error - missing enabled",
 			args:         map[string]any{"action": "toggle", "automation_id": "test"},
-			client:       &mockAutomationClient{},
+			client:       &mockAutomationClient{automationsErr: errors.New("list must not be called")},
 			wantError:    true,
 			wantContains: []string{"enabled is required"},
 		},
 		{
 			name:         "error - client error",
 			args:         map[string]any{"action": "toggle", "automation_id": "test", "enabled": true},
-			client:       &mockAutomationClient{toggleErr: errors.New("failed")},
+			client:       &mockAutomationClient{automations: known(), toggleErr: errors.New("failed")},
 			wantError:    true,
 			wantContains: []string{"Error toggling automation"},
+			wantToggleID: "automation.test",
 		},
 	}
 
@@ -1363,8 +1405,11 @@ func TestManageAutomation_Toggle(t *testing.T) {
 			content := result.Content[0].Text
 			for _, want := range tt.wantContains {
 				if !strings.Contains(content, want) {
-					t.Errorf("Expected content to contain %q", want)
+					t.Errorf("Expected content to contain %q, got %q", want, content)
 				}
+			}
+			if tt.client.lastToggleID != tt.wantToggleID {
+				t.Errorf("ToggleAutomation called with %q, want %q", tt.client.lastToggleID, tt.wantToggleID)
 			}
 		})
 	}
@@ -2331,6 +2376,10 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 				// Vestigial: GetEntityRegistry is no longer consulted by the write guard (which now
 				// probes ConfigFileEntryExists, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("automation.test_auto"),
+			}
+			if tt.action == "toggle" {
+				// toggle resolves the input against the automation list before acting.
+				client.automations = []homeassistant.Automation{{EntityID: "automation.test_auto", ConfigID: "test_auto"}}
 			}
 
 			h := &AutomationHandlers{}

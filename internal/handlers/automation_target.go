@@ -1,14 +1,24 @@
 package handlers
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
 // automationEntityPrefix is the entity ID domain prefix of automations.
 const automationEntityPrefix = "automation."
+
+// maxAutomationHints caps the "did you mean" candidates resolveAutomationEntityID names.
+const maxAutomationHints = 3
+
+// errAutomationNotFound marks a resolveAutomationEntityID failure where the list was read
+// but nothing matched, as opposed to a failure to read the list at all.
+var errAutomationNotFound = errors.New("automation not found")
 
 // resolveAutomationTarget picks the automation a single-item action works on.
 // automation_id is used as given when present, otherwise entity_id; callers keep
@@ -58,4 +68,54 @@ func resolveAutomationTarget(action, missingHint string, args map[string]any) (t
 		msg += ". " + missingHint
 	}
 	return "", errorResult(msg)
+}
+
+// matchAutomationEntityID finds the automation input names exactly: its entity_id first (full or
+// bare slug, case-insensitive like HA's own entity_id validation), then its config id
+// (case-sensitive), so an entity slug wins over another automation's colliding config id. entityID is empty when nothing matches; hints then lists up to maxAutomationHints
+// entity ids, in list order, whose friendly name contains the bare input case-insensitively.
+// A hint is never a match: HA ignores service calls on unknown entity ids, so acting on a guess
+// would report success for the wrong automation.
+func matchAutomationEntityID(automations []homeassistant.Automation, input string) (entityID string, hints []string) {
+	wantEntity, bare := normalizeAutomationID(input)
+	for i := range automations {
+		if strings.EqualFold(automations[i].EntityID, wantEntity) {
+			return automations[i].EntityID, nil
+		}
+	}
+	for i := range automations {
+		if automations[i].ConfigID != "" && automations[i].ConfigID == bare {
+			return automations[i].EntityID, nil
+		}
+	}
+
+	needle := strings.ToLower(bare)
+	for i := range automations {
+		if len(hints) == maxAutomationHints {
+			break
+		}
+		if strings.Contains(strings.ToLower(automations[i].FriendlyName), needle) {
+			hints = append(hints, automations[i].EntityID)
+		}
+	}
+	return "", hints
+}
+
+// resolveAutomationEntityID returns the real entity_id of the automation input names by entity_id,
+// bare slug or config id (see matchAutomationEntityID). A list failure, context errors included,
+// is returned as is; only an input that matches nothing wraps errAutomationNotFound.
+func resolveAutomationEntityID(ctx context.Context, client homeassistant.Client, input string) (string, error) {
+	automations, err := client.ListAutomations(ctx)
+	if err != nil {
+		return "", fmt.Errorf("listing automations: %w", err)
+	}
+	entityID, hints := matchAutomationEntityID(automations, input)
+	if entityID != "" {
+		return entityID, nil
+	}
+	hintSuffix := ""
+	if len(hints) > 0 {
+		hintSuffix = "; did you mean " + strings.Join(hints, ", ") + "?"
+	}
+	return "", fmt.Errorf("%w: %s (matched against entity_id and config id)%s", errAutomationNotFound, input, hintSuffix)
 }
