@@ -37,8 +37,9 @@ type mockAutomationClient struct {
 	deleteErr error
 	toggleErr error
 
-	// Capture IDs and configs passed to methods
-	lastGetID         string
+	// Capture IDs and configs passed to methods. firstGetID is the ID of the first GetAutomation
+	// call: the handler's own lookup, before any post-save poll of automation/config.
+	firstGetID        string
 	lastUpdateID      string
 	lastDeleteID      string
 	lastToggleID      string
@@ -80,12 +81,18 @@ func (m *mockAutomationClient) ListAutomations(_ context.Context) ([]homeassista
 }
 
 func (m *mockAutomationClient) GetAutomation(_ context.Context, automationID string) (*homeassistant.Automation, error) {
-	m.lastGetID = automationID
+	if m.firstGetID == "" {
+		m.firstGetID = automationID
+	}
 	if m.automationErr != nil {
 		return nil, m.automationErr
 	}
 	if m.automationMap != nil {
 		if auto, ok := m.automationMap[automationID]; ok {
+			return auto, nil
+		}
+		// Like the real client, accept the entity ID the post-save poll passes.
+		if auto, ok := m.automationMap[strings.TrimPrefix(automationID, "automation.")]; ok {
 			return auto, nil
 		}
 		// If map exists but key not found, return not found error
@@ -2017,8 +2024,8 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 			}
 
 			// Verify the correct ID format was passed to client methods
-			if tt.wantGetID != "" && client.lastGetID != tt.wantGetID {
-				t.Errorf("GetAutomation called with ID %q, want %q", client.lastGetID, tt.wantGetID)
+			if tt.wantGetID != "" && client.firstGetID != tt.wantGetID {
+				t.Errorf("GetAutomation called with ID %q, want %q", client.firstGetID, tt.wantGetID)
 			}
 			if tt.wantUpdateID != "" && client.lastUpdateID != tt.wantUpdateID {
 				t.Errorf("UpdateAutomation called with ID %q, want %q", client.lastUpdateID, tt.wantUpdateID)
@@ -2158,8 +2165,8 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 			}
 
 			// Verify the correct config ID was used for REST operations
-			if tt.wantGetID != "" && client.lastGetID != tt.wantGetID {
-				t.Errorf("GetAutomation called with ID %q, want %q", client.lastGetID, tt.wantGetID)
+			if tt.wantGetID != "" && client.firstGetID != tt.wantGetID {
+				t.Errorf("GetAutomation called with ID %q, want %q", client.firstGetID, tt.wantGetID)
 			}
 			if tt.wantUpdateID != "" && client.lastUpdateID != tt.wantUpdateID {
 				t.Errorf("UpdateAutomation called with ID %q, want %q", client.lastUpdateID, tt.wantUpdateID)
@@ -2478,7 +2485,7 @@ func TestFindAutomationByID_Alias(t *testing.T) {
 	}
 
 	// newClient returns a fresh mock per subtest — prevents concurrent writes
-	// to lastGetID when parallel subtests share a single *mockAutomationClient.
+	// to firstGetID when parallel subtests share a single *mockAutomationClient.
 	newClient := func() *mockAutomationClient {
 		return &mockAutomationClient{
 			automations: testAutomations,
@@ -3220,228 +3227,6 @@ func TestManageAutomation_UpdateForTimerWarning(t *testing.T) {
 	})
 }
 
-// TestManageAutomation_PatchReload verifies that a successful patch write triggers
-// automation.reload so the change is immediately visible to a subsequent get.
-func TestManageAutomation_PatchReload(t *testing.T) {
-	t.Parallel()
-
-	baseConfig := &homeassistant.AutomationConfig{
-		ID:       "morning_routine",
-		Alias:    "Morning Routine",
-		Mode:     "single",
-		Triggers: []any{map[string]any{"trigger": "time", "at": "07:00"}},
-		Actions:  []any{map[string]any{"action": "light.turn_on"}},
-	}
-
-	h := &AutomationHandlers{}
-	fastCtx := func() context.Context {
-		return mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
-	}
-	patchArgs := map[string]any{
-		"action":        "patch",
-		"automation_id": "morning_routine",
-		"operations": []any{
-			map[string]any{"op": "replace", "path": "/mode", "value": "queued"},
-		},
-	}
-
-	t.Run("patch reloads automation domain after a real change", func(t *testing.T) {
-		t.Parallel()
-		var reloadDomain, reloadService string
-		var reloadData map[string]any
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
-			cfg := *baseConfig
-			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
-		}
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(_ context.Context, domain, service string, data map[string]any) ([]homeassistant.Entity, error) {
-			reloadDomain, reloadService, reloadData = domain, service, data
-			return nil, nil
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.morning_routine")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, patchArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
-		}
-		if reloadDomain != "automation" || reloadService != "reload" {
-			t.Errorf("expected automation.reload to be called, got domain=%q service=%q", reloadDomain, reloadService)
-		}
-		// The reload must be scoped to the edited automation's config id so other automations'
-		// in-flight "for:" trigger timers are not reset as collateral damage.
-		if reloadData["id"] != "morning_routine" {
-			t.Errorf("expected targeted reload with id=morning_routine, got data=%v", reloadData)
-		}
-	})
-
-	t.Run("patch falls back to a full reload when the targeted reload call fails", func(t *testing.T) {
-		t.Parallel()
-		var calls []map[string]any
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
-			cfg := *baseConfig
-			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
-		}
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(_ context.Context, _, _ string, data map[string]any) ([]homeassistant.Entity, error) {
-			calls = append(calls, data)
-			if data != nil && data["id"] != nil {
-				return nil, errReloadRejected
-			}
-			return nil, nil
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.morning_routine")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, patchArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success via full-reload fallback, got error: %s", result.Content[0].Text)
-		}
-		if strings.Contains(result.Content[0].Text, "reload after save failed") {
-			t.Errorf("fallback full reload succeeded, should not report reload failure: %s", result.Content[0].Text)
-		}
-		if len(calls) != 2 {
-			t.Fatalf("expected targeted reload attempt followed by a full-reload fallback, got %d calls: %v", len(calls), calls)
-		}
-		if calls[0]["id"] != "morning_routine" {
-			t.Errorf("expected first call to be targeted, got %v", calls[0])
-		}
-		if calls[1] != nil {
-			t.Errorf("expected fallback call to be a full reload (nil data), got %v", calls[1])
-		}
-	})
-
-	t.Run("patch reports a warning when both reload calls are rejected", func(t *testing.T) {
-		t.Parallel()
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
-			cfg := *baseConfig
-			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
-		}
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			return nil, errReloadRejected
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.morning_routine")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, patchArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success (patch persisted even if reload failed), got error: %s", result.Content[0].Text)
-		}
-		if !strings.Contains(result.Content[0].Text, "reload after save failed") {
-			t.Errorf("expected reload-failed warning, got: %s", result.Content[0].Text)
-		}
-	})
-
-	t.Run("patch does not fall back to a full reload when the targeted reload times out", func(t *testing.T) {
-		t.Parallel()
-		calls := 0
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
-			cfg := *baseConfig
-			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
-		}
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			calls++
-			return nil, context.DeadlineExceeded
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.morning_routine")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, patchArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success (patch persisted even if reload timed out), got error: %s", result.Content[0].Text)
-		}
-		if calls != 1 {
-			t.Errorf("expected exactly 1 reload call (no full-reload fallback after a timeout), got %d", calls)
-		}
-		text := result.Content[0].Text
-		if !strings.Contains(text, "had not finished reloading") {
-			t.Errorf("expected reload-pending warning, got: %s", text)
-		}
-		if strings.Contains(text, "reload after save failed") {
-			t.Errorf("a timed-out reload is pending, not failed: %s", text)
-		}
-		if strings.Contains(text, "resets any in-flight 'for:'") {
-			t.Errorf("no for: trigger present, for: warning must not appear: %s", text)
-		}
-	})
-
-	t.Run("patch with for: triggers shows the pending and the for: warning when the reload times out", func(t *testing.T) {
-		t.Parallel()
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
-			cfg := *baseConfig
-			cfg.Triggers = []any{map[string]any{"trigger": "state", "entity_id": "binary_sensor.door", "to": "on", "for": "00:05:00"}}
-			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
-		}
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			return nil, context.DeadlineExceeded
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.morning_routine")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, patchArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
-		}
-		text := result.Content[0].Text
-		if !strings.Contains(text, "had not finished reloading") {
-			t.Errorf("expected reload-pending warning, got: %s", text)
-		}
-		if !strings.Contains(text, "resets any in-flight 'for:'") {
-			t.Errorf("expected for: timer warning, got: %s", text)
-		}
-	})
-
-	t.Run("no-op patch does not trigger a reload", func(t *testing.T) {
-		t.Parallel()
-		reloadCalled := false
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
-			cfg := *baseConfig
-			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
-		}
-		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			reloadCalled = true
-			return nil, nil
-		}
-
-		noOpArgs := map[string]any{
-			"action":        "patch",
-			"automation_id": "morning_routine",
-			"operations": []any{
-				map[string]any{"op": "replace", "path": "/mode", "value": "single"}, // matches existing value
-			},
-		}
-		result, err := h.handleManageAutomation(fastCtx(), client, noOpArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
-		}
-		if reloadCalled {
-			t.Error("no-op patch must not trigger a reload")
-		}
-	})
-}
-
 // TestManageAutomation_YAMLDefinedGuard verifies that update/patch refuse to write an automation
 // whose id is not present in automations.yaml instead of silently creating a duplicate orphan
 // entity, and that a probe failure degrades gracefully by letting the write proceed.
@@ -3468,6 +3253,8 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 		},
 	}
 
+	// fastAutomationCtx: the mocks keep serving the old config, so the post-save poll runs to its
+	// bound; a short Smart Wait keeps that bound short.
 	h := &AutomationHandlers{}
 
 	t.Run("update refuses when the id is absent from automations.yaml", func(t *testing.T) {
@@ -3486,7 +3273,7 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			return false, nil
 		}
 
-		result, err := h.handleManageAutomation(context.Background(), client, updateArgs)
+		result, err := h.handleManageAutomation(fastAutomationCtx(), client, updateArgs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3517,7 +3304,7 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			return false, nil
 		}
 
-		result, err := h.handleManageAutomation(context.Background(), client, patchArgs)
+		result, err := h.handleManageAutomation(fastAutomationCtx(), client, patchArgs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3544,7 +3331,7 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			return false, errors.New("probe unavailable")
 		}
 
-		result, err := h.handleManageAutomation(context.Background(), client, updateArgs)
+		result, err := h.handleManageAutomation(fastAutomationCtx(), client, updateArgs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3570,7 +3357,7 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			return true, nil
 		}
 
-		result, err := h.handleManageAutomation(context.Background(), client, updateArgs)
+		result, err := h.handleManageAutomation(fastAutomationCtx(), client, updateArgs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3614,7 +3401,7 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			"automation_id": inputDerivedConfigID,
 			"alias":         "Updated Office Light",
 		}
-		result, err := h.handleManageAutomation(context.Background(), client, mismatchArgs)
+		result, err := h.handleManageAutomation(fastAutomationCtx(), client, mismatchArgs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3630,240 +3417,249 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 	})
 }
 
-// TestManageAutomation_UpdateReload verifies that a successful update write triggers
-// automation.reload so the change is immediately visible to a subsequent get.
-func TestManageAutomation_UpdateReload(t *testing.T) {
+// plainAutomationJSON and forAutomationJSON are automations as Home Assistant's
+// automation/config command returns them (singular list keys, HA's key order);
+// forAutomationJSON has a state trigger with a for: duration.
+const (
+	plainAutomationJSON = `{"id":"test_automation","alias":"Test Automation","mode":"single","trigger":[{"platform":"time","at":"07:00"}],"action":[{"service":"light.turn_on"}]}`
+	forAutomationJSON   = `{"id":"test_automation","alias":"Test Automation","mode":"single","trigger":[{"platform":"state","entity_id":"binary_sensor.door","to":"on","for":"00:05:00"}],"action":[{"service":"light.turn_on"}]}`
+)
+
+// postSaveAutomationClient mocks the storage automation automation.test_automation. Its running
+// config (GetAutomation) decodes baseJSON on every read until UpdateAutomation is called; when
+// goesLive is set it then returns the written config, re-decoded as Home Assistant would serve it.
+// state is the entity state GetState reports. Any service call fails the test: a save must not
+// issue a reload.
+func postSaveAutomationClient(t *testing.T, baseJSON string, goesLive bool, state string) *UniversalMockClient {
+	t.Helper()
+	var live []byte
+	client := &UniversalMockClient{}
+	client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
+		raw := []byte(baseJSON)
+		if live != nil {
+			raw = live
+		}
+		var cfg homeassistant.AutomationConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, err
+		}
+		return &homeassistant.Automation{EntityID: "automation.test_automation", Config: &cfg}, nil
+	}
+	client.UpdateAutomationFn = func(_ context.Context, _ string, cfg homeassistant.AutomationConfig) error {
+		if goesLive {
+			b, err := json.Marshal(cfg)
+			if err != nil {
+				t.Errorf("marshaling written config: %v", err)
+			}
+			live = b
+		}
+		return nil
+	}
+	client.CallServiceFn = func(_ context.Context, domain, service string, _ map[string]any) ([]homeassistant.Entity, error) {
+		t.Errorf("a save must not call any service, got %s.%s", domain, service)
+		return nil, nil
+	}
+	client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+		return &homeassistant.Entity{EntityID: entityID, State: state}, nil
+	}
+	client.GetEntityRegistryFn = storageManagedRegistry("automation.test_automation")
+	return client
+}
+
+// fastAutomationCtx is a context with a short Smart Wait and no deadline.
+func fastAutomationCtx() context.Context {
+	return mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+}
+
+var (
+	updateAliasArgs = map[string]any{"action": "update", "automation_id": "test_automation", "alias": "Updated"}
+	patchModeArgs   = map[string]any{
+		"action":        "patch",
+		"automation_id": "test_automation",
+		"operations":    []any{map[string]any{"op": "replace", "path": "/mode", "value": "queued"}},
+	}
+)
+
+// runAutomationSave runs args against client and fails the test on a handler error or error result.
+func runAutomationSave(t *testing.T, client homeassistant.Client, args map[string]any) string {
+	t.Helper()
+	h := &AutomationHandlers{}
+	result, err := h.handleManageAutomation(fastAutomationCtx(), client, args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+	}
+	return result.Content[0].Text
+}
+
+// assertSaveNote checks the warnings a successful save appended to text.
+func assertSaveNote(t *testing.T, text string, wantFor, wantPending bool) {
+	t.Helper()
+	if got := strings.Contains(text, automationForTimerReloadWarning); got != wantFor {
+		t.Errorf("for: timer warning present = %v, want %v: %s", got, wantFor, text)
+	}
+	if got := strings.Contains(text, automationReloadPendingWarning); got != wantPending {
+		t.Errorf("pending warning present = %v, want %v: %s", got, wantPending, text)
+	}
+	if strings.Contains(text, automationLoadFailedWarning) {
+		t.Errorf("unexpected load-failed warning: %s", text)
+	}
+	if !wantFor && !wantPending && strings.Contains(text, "warning") {
+		t.Errorf("expected no warning, got: %s", text)
+	}
+}
+
+// TestManageAutomation_Update_SendsNoReload verifies that update issues no reload: Home Assistant
+// reloads the automation after the write on its own, and the handler only polls automation/config.
+func TestManageAutomation_Update_SendsNoReload(t *testing.T) {
 	t.Parallel()
 
-	makeAuto := func() *homeassistant.Automation {
-		return &homeassistant.Automation{
-			EntityID: "automation.test_automation",
-			State:    "on",
-			Config:   &homeassistant.AutomationConfig{ID: "test_automation", Alias: "Test Automation", Mode: "single"},
-		}
-	}
-	h := &AutomationHandlers{}
-	fastCtx := func() context.Context {
-		return mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
-	}
-	updateArgs := map[string]any{"action": "update", "automation_id": "test_automation", "alias": "Updated"}
-
-	t.Run("update reloads automation domain after a real change", func(t *testing.T) {
+	t.Run("config goes live without a warning", func(t *testing.T) {
 		t.Parallel()
-		var reloadDomain, reloadService string
-		var reloadData map[string]any
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) { return makeAuto(), nil }
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(_ context.Context, domain, service string, data map[string]any) ([]homeassistant.Entity, error) {
-			reloadDomain, reloadService, reloadData = domain, service, data
-			return nil, nil
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.test_automation")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, updateArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
-		}
-		if reloadDomain != "automation" || reloadService != "reload" {
-			t.Errorf("expected automation.reload to be called, got domain=%q service=%q", reloadDomain, reloadService)
-		}
-		// Scoped to the edited automation's config id so other automations' in-flight
-		// "for:" trigger timers are preserved.
-		if reloadData["id"] != "test_automation" {
-			t.Errorf("expected targeted reload with id=test_automation, got data=%v", reloadData)
-		}
+		text := runAutomationSave(t, postSaveAutomationClient(t, plainAutomationJSON, true, "on"), updateAliasArgs)
+		assertSaveNote(t, text, false, false)
 	})
 
-	t.Run("update falls back to a full reload when the targeted reload call fails", func(t *testing.T) {
+	t.Run("for: triggers keep only the for: warning", func(t *testing.T) {
 		t.Parallel()
-		var calls []map[string]any
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) { return makeAuto(), nil }
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(_ context.Context, _, _ string, data map[string]any) ([]homeassistant.Entity, error) {
-			calls = append(calls, data)
-			if data != nil && data["id"] != nil {
-				return nil, errReloadRejected
-			}
-			return nil, nil
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.test_automation")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, updateArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success via full-reload fallback, got error: %s", result.Content[0].Text)
-		}
-		if strings.Contains(result.Content[0].Text, "reload after save failed") {
-			t.Errorf("fallback full reload succeeded, should not report reload failure: %s", result.Content[0].Text)
-		}
-		if len(calls) != 2 {
-			t.Fatalf("expected targeted reload attempt followed by a full-reload fallback, got %d calls: %v", len(calls), calls)
-		}
-		if calls[0]["id"] != "test_automation" {
-			t.Errorf("expected first call to be targeted, got %v", calls[0])
-		}
-		if calls[1] != nil {
-			t.Errorf("expected fallback call to be a full reload (nil data), got %v", calls[1])
-		}
+		text := runAutomationSave(t, postSaveAutomationClient(t, forAutomationJSON, true, "on"), updateAliasArgs)
+		assertSaveNote(t, text, true, false)
 	})
 
-	t.Run("update reports a warning when both reload calls are rejected", func(t *testing.T) {
+	t.Run("no-op update calls no service", func(t *testing.T) {
 		t.Parallel()
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) { return makeAuto(), nil }
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			return nil, errReloadRejected
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.test_automation")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, updateArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success (update persisted even if reload failed), got error: %s", result.Content[0].Text)
-		}
-		if !strings.Contains(result.Content[0].Text, "reload after save failed") {
-			t.Errorf("expected reload-failed warning, got: %s", result.Content[0].Text)
-		}
-	})
-
-	t.Run("update does not fall back to a full reload when the targeted reload times out", func(t *testing.T) {
-		t.Parallel()
-		calls := 0
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) { return makeAuto(), nil }
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			calls++
-			return nil, context.DeadlineExceeded
-		}
-		client.GetEntityRegistryFn = storageManagedRegistry("automation.test_automation")
-
-		result, err := h.handleManageAutomation(fastCtx(), client, updateArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success (update persisted even if reload timed out), got error: %s", result.Content[0].Text)
-		}
-		if calls != 1 {
-			t.Errorf("expected exactly 1 reload call (no full-reload fallback after a timeout), got %d", calls)
-		}
-		text := result.Content[0].Text
-		if !strings.Contains(text, "had not finished reloading") {
-			t.Errorf("expected reload-pending warning, got: %s", text)
-		}
-		if strings.Contains(text, "reload after save failed") {
-			t.Errorf("a timed-out reload is pending, not failed: %s", text)
-		}
-	})
-
-	t.Run("no-op update does not trigger a reload", func(t *testing.T) {
-		t.Parallel()
-		reloadCalled := false
-		client := &UniversalMockClient{}
-		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) { return makeAuto(), nil }
-		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			reloadCalled = true
-			return nil, nil
-		}
-
-		noOpArgs := map[string]any{"action": "update", "automation_id": "test_automation", "alias": "Test Automation"}
-		result, err := h.handleManageAutomation(fastCtx(), client, noOpArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
-		}
-		if reloadCalled {
-			t.Error("no-op update must not trigger a reload")
+		noOp := map[string]any{"action": "update", "automation_id": "test_automation", "alias": "Test Automation"}
+		text := runAutomationSave(t, postSaveAutomationClient(t, plainAutomationJSON, true, "on"), noOp)
+		if !strings.Contains(text, "no changes") {
+			t.Errorf("expected 'no changes', got: %s", text)
 		}
 	})
 }
 
-// TestManageAutomation_CreateReload verifies that a successful create triggers a reload scoped
-// to the newly-created automation's config id, rather than a full-domain reload that would reset
-// every other automation's in-flight "for:" trigger timers.
-func TestManageAutomation_CreateReload(t *testing.T) {
+// TestManageAutomation_Patch_SendsNoReload is the patch counterpart of
+// TestManageAutomation_Update_SendsNoReload.
+func TestManageAutomation_Patch_SendsNoReload(t *testing.T) {
 	t.Parallel()
 
-	h := &AutomationHandlers{}
-	fastCtx := func() context.Context {
-		return mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+	t.Run("config goes live without a warning", func(t *testing.T) {
+		t.Parallel()
+		text := runAutomationSave(t, postSaveAutomationClient(t, plainAutomationJSON, true, "on"), patchModeArgs)
+		assertSaveNote(t, text, false, false)
+	})
+
+	t.Run("for: triggers keep only the for: warning", func(t *testing.T) {
+		t.Parallel()
+		text := runAutomationSave(t, postSaveAutomationClient(t, forAutomationJSON, true, "on"), patchModeArgs)
+		assertSaveNote(t, text, true, false)
+	})
+
+	t.Run("no-op patch calls no service", func(t *testing.T) {
+		t.Parallel()
+		noOp := map[string]any{
+			"action":        "patch",
+			"automation_id": "test_automation",
+			"operations":    []any{map[string]any{"op": "replace", "path": "/mode", "value": "single"}},
+		}
+		text := runAutomationSave(t, postSaveAutomationClient(t, plainAutomationJSON, true, "on"), noOp)
+		if !strings.Contains(text, "no changes") {
+			t.Errorf("expected 'no changes', got: %s", text)
+		}
+	})
+}
+
+// TestManageAutomation_Update_ConfigNotLive_PendingWarning verifies the pending warning when the
+// running config still is the old one at the end of the poll. The mock decodes the same Home
+// Assistant JSON on every read, so this also pins that an unchanged config never reads as live.
+func TestManageAutomation_Update_ConfigNotLive_PendingWarning(t *testing.T) {
+	t.Parallel()
+
+	t.Run("without for: triggers", func(t *testing.T) {
+		t.Parallel()
+		text := runAutomationSave(t, postSaveAutomationClient(t, plainAutomationJSON, false, "on"), updateAliasArgs)
+		assertSaveNote(t, text, false, true)
+	})
+
+	t.Run("with for: triggers", func(t *testing.T) {
+		t.Parallel()
+		text := runAutomationSave(t, postSaveAutomationClient(t, forAutomationJSON, false, "on"), updateAliasArgs)
+		assertSaveNote(t, text, true, true)
+	})
+}
+
+// TestManageAutomation_Patch_ConfigNotLive_PendingWarning is the patch counterpart of
+// TestManageAutomation_Update_ConfigNotLive_PendingWarning.
+func TestManageAutomation_Patch_ConfigNotLive_PendingWarning(t *testing.T) {
+	t.Parallel()
+
+	text := runAutomationSave(t, postSaveAutomationClient(t, forAutomationJSON, false, "on"), patchModeArgs)
+	assertSaveNote(t, text, true, true)
+}
+
+// TestManageAutomation_Update_UnavailableAfterSave_Warns verifies that a saved config Home
+// Assistant could not load (entity unavailable) is a success with the load-failed warning.
+func TestManageAutomation_Update_UnavailableAfterSave_Warns(t *testing.T) {
+	t.Parallel()
+
+	for name, args := range map[string]map[string]any{"update": updateAliasArgs, "patch": patchModeArgs} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			text := runAutomationSave(t, postSaveAutomationClient(t, forAutomationJSON, true, "unavailable"), args)
+			if !strings.Contains(text, automationLoadFailedWarning) {
+				t.Errorf("expected load-failed warning, got: %s", text)
+			}
+			if strings.Contains(text, automationReloadPendingWarning) {
+				t.Errorf("a config that went live is not pending: %s", text)
+			}
+		})
 	}
+}
+
+// TestManageAutomation_Create_SendsNoReload verifies that create issues no reload and only waits
+// for the entity Home Assistant creates on its own after the write.
+func TestManageAutomation_Create_SendsNoReload(t *testing.T) {
+	t.Parallel()
+
 	createArgs := map[string]any{
 		"action":            "create",
 		"alias":             "Morning Routine",
 		"trigger":           []any{map[string]any{"trigger": "time", "at": "07:00"}},
 		"automation_action": []any{map[string]any{"action": "light.turn_on"}},
 	}
-
-	t.Run("create reloads only the new automation's config id", func(t *testing.T) {
-		t.Parallel()
-		var reloadData map[string]any
+	newClient := func(t *testing.T, appears bool) *UniversalMockClient {
+		t.Helper()
 		client := &UniversalMockClient{}
 		client.CreateAutomationFn = func(context.Context, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(_ context.Context, _, _ string, data map[string]any) ([]homeassistant.Entity, error) {
-			reloadData = data
+		client.CallServiceFn = func(_ context.Context, domain, service string, _ map[string]any) ([]homeassistant.Entity, error) {
+			t.Errorf("create must not call any service, got %s.%s", domain, service)
 			return nil, nil
 		}
 		client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+			if !appears {
+				return nil, errors.New("entity not found")
+			}
 			return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
 		}
+		return client
+	}
 
-		result, err := h.handleManageAutomation(fastCtx(), client, createArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
-		}
-		if reloadData["id"] != "morning_routine" {
-			t.Errorf("expected targeted reload with id=morning_routine, got data=%v", reloadData)
+	t.Run("entity appears without a warning", func(t *testing.T) {
+		t.Parallel()
+		text := runAutomationSave(t, newClient(t, true), createArgs)
+		if strings.Contains(text, "warning") {
+			t.Errorf("expected no warning, got: %s", text)
 		}
 	})
 
-	t.Run("create falls back to a full reload when the targeted reload call fails", func(t *testing.T) {
+	t.Run("entity not yet visible warns that Home Assistant has not loaded it", func(t *testing.T) {
 		t.Parallel()
-		var calls []map[string]any
-		client := &UniversalMockClient{}
-		client.CreateAutomationFn = func(context.Context, homeassistant.AutomationConfig) error { return nil }
-		client.CallServiceFn = func(_ context.Context, _, _ string, data map[string]any) ([]homeassistant.Entity, error) {
-			calls = append(calls, data)
-			if data != nil && data["id"] != nil {
-				return nil, errReloadRejected
-			}
-			return nil, nil
+		text := runAutomationSave(t, newClient(t, false), createArgs)
+		if !strings.Contains(text, "Home Assistant has not loaded it yet") {
+			t.Errorf("expected not-loaded warning, got: %s", text)
 		}
-		client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
-			return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
-		}
-
-		result, err := h.handleManageAutomation(fastCtx(), client, createArgs)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if result.IsError {
-			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
-		}
-		if len(calls) != 2 {
-			t.Fatalf("expected targeted reload attempt followed by a full-reload fallback, got %d calls: %v", len(calls), calls)
-		}
-		if calls[0]["id"] != "morning_routine" {
-			t.Errorf("expected first call to be targeted, got %v", calls[0])
-		}
-		if calls[1] != nil {
-			t.Errorf("expected fallback call to be a full reload (nil data), got %v", calls[1])
+		if strings.Contains(text, "reload") {
+			t.Errorf("the warning must not mention a reload ha-mcp no longer issues: %s", text)
 		}
 	})
 }
@@ -4122,4 +3918,93 @@ func TestAutomationList_RejectsNonStringFilters(t *testing.T) {
 			want: "alias is required for create action",
 		},
 	})
+}
+
+// brokenOrderAutomationJSON is an automation as Home Assistant's automation/config returns it,
+// with a for: trigger and its variables in an order that breaks rendering ("desired" before the
+// "heizzeit" it references).
+const brokenOrderAutomationJSON = `{"id":"test_automation","alias":"Test Automation","mode":"single",` +
+	`"variables":{"desired":"{{ heizzeit * 2 }}","heizzeit":"{{ 5 }}"},` +
+	`"trigger":[{"platform":"state","entity_id":"binary_sensor.door","to":"on","for":"00:05:00"}],` +
+	`"action":[{"service":"light.turn_on"}]}`
+
+// TestManageAutomation_OrderOnlySave_NeedsRestart verifies that a write which only reorders keys
+// skips the post-save poll and says a restart is needed: Home Assistant compares the saved config
+// with the running one as dicts (key order ignored), so neither its post-save reload nor
+// automation.reload replaces the running automation. Without the skip the poll would wait for the
+// whole call budget and then report a reload that never comes. No reload happens, so there is no
+// for: timer warning.
+func TestManageAutomation_OrderOnlySave_NeedsRestart(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "patch reorders variables",
+			raw: `{"action":"patch","automation_id":"test_automation","operations":[` +
+				`{"op":"replace","path":"/variables","value":{"heizzeit":"{{ 5 }}","desired":"{{ heizzeit * 2 }}"}}]}`,
+		},
+		{
+			name: "patch moves a top-level key",
+			raw: `{"action":"patch","automation_id":"test_automation","operations":[` +
+				`{"op":"remove","path":"/mode"},{"op":"add","path":"/mode","value":"single"}]}`,
+		},
+		{
+			name: "update reorders variables",
+			raw: `{"action":"update","automation_id":"test_automation",` +
+				`"variables":{"heizzeit":"{{ 5 }}","desired":"{{ heizzeit * 2 }}"}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := postSaveAutomationClient(t, brokenOrderAutomationJSON, false, "on")
+			written, readsAfterWrite := false, 0
+			getAutomation, updateAutomation := client.GetAutomationFn, client.UpdateAutomationFn
+			client.GetAutomationFn = func(ctx context.Context, id string) (*homeassistant.Automation, error) {
+				if written {
+					readsAfterWrite++
+				}
+				return getAutomation(ctx, id)
+			}
+			client.UpdateAutomationFn = func(ctx context.Context, id string, cfg homeassistant.AutomationConfig) error {
+				written = true
+				return updateAutomation(ctx, id, cfg)
+			}
+
+			// A deadline makes the post-save poll use the call budget (here 8 s), as in production.
+			ctx, cancel := context.WithTimeout(fastAutomationCtx(), 10*time.Second)
+			defer cancel()
+			ctx, args := ctxWithRawArgs(t, ctx, tt.raw)
+			start := time.Now()
+			result, err := (&AutomationHandlers{}).handleManageAutomation(ctx, client, args)
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			text := result.Content[0].Text
+			if result.IsError {
+				t.Fatalf("expected success, got error: %s", text)
+			}
+			if !written {
+				t.Fatalf("a reorder-only change must still be written: %s", text)
+			}
+			if !strings.Contains(text, automationOrderOnlyWarning) {
+				t.Errorf("expected the order-only warning, got: %s", text)
+			}
+			for _, unwanted := range []string{automationReloadPendingWarning, automationForTimerReloadWarning, automationLoadFailedWarning} {
+				if strings.Contains(text, unwanted) {
+					t.Errorf("unexpected warning %q in: %s", unwanted, text)
+				}
+			}
+			if readsAfterWrite != 0 {
+				t.Errorf("post-save poll ran (%d automation/config reads after the write), want none", readsAfterWrite)
+			}
+			if elapsed > 2*time.Second {
+				t.Errorf("call took %v; a reorder-only save must not wait for a reload that never comes", elapsed)
+			}
+		})
+	}
 }

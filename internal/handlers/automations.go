@@ -38,51 +38,53 @@ const (
 const automationIDListHint = "Use 'list' action to find IDs (shown in [brackets])"
 
 // automationForTimerReloadWarning is appended to patch/update success messages when the
-// automation has triggers with a "for:" duration. Update/patch trigger an explicit
-// automation.reload scoped to the edited automation's config id after a successful config write
-// (see reloadDomainTargeted in waiter.go) so the change is immediately visible to a subsequent
-// get — but that reload tears down the edited automation's own trigger runtime state
-// (including any in-flight "for:" timer); HA rebuilds triggers on reload even for a single
-// entity, and a state-trigger's "for:" countdown only starts on a state transition, so it cannot
-// be resumed. Scoping the reload to just this automation's config id means OTHER
-// automations' in-flight "for:" timers are no longer reset as collateral damage — only the one
-// actually being edited is affected. The warning also applies when that reload had not finished
-// when the call returned (reloadPending): Home Assistant reloads the automation after every save
-// on its own, so the timer is reset either way. If its monitored entity is already in the target state, no
-// new transition occurs and the timer never re-fires — leaving actuators stuck until the next
-// full state cycle.
+// automation has triggers with a "for:" duration. ha-mcp issues no reload after a save, but HA's
+// own post-save reload resets the timer: Home Assistant reloads the edited automation by its id
+// after every config write, which tears down its trigger runtime state (including any in-flight
+// "for:" timer), and a state trigger's "for:" countdown only starts on a state transition, so it
+// cannot be resumed. Other automations are not reloaded. The warning also applies when the new
+// config was not live yet when the call returned (reloadPending), since that reload still comes.
+// If the monitored entity is already in the target state, no new transition occurs and the timer
+// never re-fires — leaving actuators stuck until the next full state cycle.
 const automationForTimerReloadWarning = " (warning: saving reloads the automation in Home Assistant, " +
 	"which resets any in-flight 'for:' trigger timer; if the monitored entity is already in the " +
 	"target state the trigger will not re-fire until the next state transition — verify dependent " +
 	"actuators after this change)"
 
-// automationReloadFailedWarning is appended to update/patch success messages when Home
-// Assistant explicitly rejected the post-write automation.reload service call (the targeted one
-// and the full-reload fallback). The config write to REST already succeeded, so the change is
-// not lost — but until a reload succeeds, get() may keep returning the pre-change config.
-const automationReloadFailedWarning = " (warning: reload after save failed; changes may not be " +
-	"visible or active until a manual automation.reload)"
+// automationLoadFailedWarning is appended to update/patch success messages when the saved config
+// became the running one but the automation entity is unavailable: Home Assistant could not load
+// it (usually a validation error). The write itself succeeded.
+const automationLoadFailedWarning = " (warning: saved, but Home Assistant could not load the new config - the automation is unavailable; check the Home Assistant log for the validation error)"
 
 // automationDeleteVisibleWarning is appended to a delete success message when the entity is still
 // readable after the wait: HA drops it on its own after a storage delete, no reload is issued.
 const automationDeleteVisibleWarning = " (warning: automation entity may still be visible; Home Assistant removes it on its own shortly after the delete - if it persists, call automation.reload)"
 
-// automationReloadPendingWarning is appended to update/patch success messages when the reload
-// call returned without a definite answer (call budget exhausted, request timeout, unknown
-// outcome). Nothing is known to have failed: Home Assistant reloads an automation after every
-// config write on its own, so the new config normally becomes live a moment later.
+// automationReloadPendingWarning is appended to update/patch success messages when the poll of
+// automation/config ended (call budget or Smart Wait bound reached) before the new config was
+// live. Nothing is known to have failed: Home Assistant reloads an automation after every config
+// write on its own, so the new config normally becomes live a moment later.
 const automationReloadPendingWarning = " (warning: saved, but Home Assistant had not finished reloading the " +
 	"automation when this call returned; it reloads it after every save on its own, so a get in the " +
 	"next seconds may still show the previous config)"
 
-// automationReloadNote returns the warning text for a post-write reload outcome. A failed reload
-// carries only the failure warning. A pending reload adds the for: timer warning when relevant,
-// because Home Assistant's own reload after the save resets the timer too. A completed reload
-// only needs the for: timer warning.
+// automationOrderOnlyWarning is appended to update/patch success messages when the written config
+// differs from the running one only in key order. Home Assistant compares configs as dicts (key
+// order ignored) before it replaces an automation, both after a save and on automation.reload, so
+// the previous order keeps running until Home Assistant restarts; no reload happens, so no for:
+// timer is reset either.
+const automationOrderOnlyWarning = " (warning: saved, but the change only reorders keys; Home Assistant " +
+	"compares configs without key order, so neither its post-save reload nor automation.reload applies " +
+	"it - the automation keeps running the previous order until Home Assistant restarts)"
+
+// automationReloadNote returns the warning text for the outcome of waiting on a saved config. A
+// config Home Assistant could not load carries only the load-failed warning. A pending one adds
+// the for: timer warning when relevant, because Home Assistant's own reload after the save
+// resets the timer too. A live config only needs the for: timer warning.
 func automationReloadNote(outcome reloadOutcome, hasForTimer bool) string {
 	switch outcome {
 	case reloadFailed:
-		return automationReloadFailedWarning
+		return automationLoadFailedWarning
 	case reloadPending:
 		if hasForTimer {
 			return automationReloadPendingWarning + automationForTimerReloadWarning
@@ -480,8 +482,9 @@ func (h *AutomationHandlers) handleCreate(ctx context.Context, client homeassist
 		successMsg += " (manual-only: placeholder trigger inserted)"
 	}
 
-	if _, appeared := reloadTargetedAndWaitForEntity(ctx, client, "automation", id, entityID); !appeared {
-		successMsg += " (warning: automation entity not yet visible, reload may be pending)"
+	// Home Assistant reloads the new automation after the write on its own; wait for its entity.
+	if _, appeared := homeassistant.WaitForEntityAppear(ctx, client.GetState, entityID, postWritePollerConfig(ctx)); !appeared {
+		successMsg += " (warning: automation entity not yet visible, Home Assistant has not loaded it yet)"
 	}
 
 	return successResult(successMsg), nil
@@ -539,6 +542,12 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 	if current.Config == nil {
 		current.Config = &homeassistant.AutomationConfig{ID: configID}
 	}
+	// The running config's encoding, taken before applyAutomationUpdateOrdered mutates it: the
+	// post-save poll compares automation/config against it.
+	before, err := json.Marshal(current.Config)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error encoding current automation: %v", err)), nil
+	}
 
 	// Detect no-op updates on the ordered encoding: no-op writes cause a needless
 	// HA reload that resets in-flight "for:" trigger timers.
@@ -561,14 +570,41 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 		return guardErr, nil
 	}
 
-	if err := client.UpdateAutomation(ctx, actualConfigID, *current.Config); err != nil {
+	if err = client.UpdateAutomation(ctx, actualConfigID, *current.Config); err != nil {
 		return automationSaveFailure(automationActionUpdate, automationID, "Error updating automation", err), nil
 	}
 
-	successMsg := fmt.Sprintf("Automation '%s' updated successfully", automationID) +
-		keptKeysNote(current.Config, automationOwnedKeys, variablesReplaced(args)...)
-	successMsg += automationReloadNote(reloadDomainTargeted(ctx, client, "automation", actualConfigID), triggersHaveForTimer(current.Config.Triggers))
-	return successResult(successMsg), nil
+	note, err := automationWriteNote(ctx, client, checkEntityID, before, current.Config, triggersHaveForTimer(current.Config.Triggers))
+	if err != nil {
+		return errorResult(fmt.Sprintf("Automation '%s' updated, but %v", automationID, err)), nil
+	}
+	return successResult(fmt.Sprintf("Automation '%s' updated successfully", automationID) +
+		keptKeysNote(current.Config, automationOwnedKeys, variablesReplaced(args)...) + note), nil
+}
+
+// automationWriteNote waits until Home Assistant's own post-save reload made cfg the running
+// config of entityID (see waitForSavedConfig) and returns the warning text for the outcome. before
+// is the encoding of the running config taken before the write. A write that only reorders keys
+// skips the wait and returns automationOrderOnlyWarning: Home Assistant ignores key order when it
+// decides whether to replace an automation, so that config never goes live without a restart.
+// Only encoding cfg can fail.
+func automationWriteNote(
+	ctx context.Context,
+	client homeassistant.Client,
+	entityID string,
+	before []byte,
+	cfg *homeassistant.AutomationConfig,
+	hasForTimer bool,
+) (string, error) {
+	written, err := json.Marshal(cfg)
+	if err != nil {
+		return "", fmt.Errorf("encoding the saved config for the post-save check failed: %w", err)
+	}
+	if sameJSONIgnoringKeyOrder(before, written) {
+		return automationOrderOnlyWarning, nil
+	}
+	outcome := waitForSavedConfig(ctx, client, entityID, automationConfigFetcher(client, entityID), before, written)
+	return automationReloadNote(outcome, hasForTimer), nil
 }
 
 func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
@@ -667,6 +703,11 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 	if current.Config == nil {
 		current.Config = &homeassistant.AutomationConfig{ID: configID}
 	}
+	// The running config's encoding for the post-save poll (see automationWriteNote).
+	before, err := json.Marshal(current.Config)
+	if err != nil {
+		return errorResult(fmt.Sprintf("error encoding automation config: %v", err)), nil
+	}
 
 	configMap, err := configToMap(current.Config)
 	if err != nil {
@@ -693,7 +734,7 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
 
 	return applyPatchedAutomationWrite(ctx, client, automationID, checkEntityID, actualConfigID,
-		configMap, patchedMap, configOrder, patchedOrder, current.Config.Triggers, len(ops))
+		configMap, patchedMap, configOrder, patchedOrder, current.Config.Triggers, before, len(ops))
 }
 
 // applyPatchedAutomationWrite writes the patched config to HA and returns the success result.
@@ -702,7 +743,9 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 // causes HA to reload the automation, discarding any in-flight "for:" trigger timers — so a
 // no-op write must never reach the REST API. A pure key reorder is NOT a no-op (it is how a
 // config whose variables order was destroyed gets repaired, issue #311).
-// When the write does happen, the success message includes a for: timer warning when relevant.
+// When the write does happen, it waits for the new config to be live (before is the running
+// config's encoding taken before the patch) and the success message carries the outcome's
+// warnings, including a for: timer warning when relevant.
 func applyPatchedAutomationWrite(
 	ctx context.Context,
 	client homeassistant.Client,
@@ -710,6 +753,7 @@ func applyPatchedAutomationWrite(
 	configMap, patchedMap map[string]any,
 	configOrder, patchedOrder *jsonorder.Order,
 	oldTriggers []any,
+	before []byte,
 	numOps int,
 ) (*mcp.ToolsCallResult, error) {
 	if orderedConfigEqual(configMap, configOrder, patchedMap, patchedOrder) {
@@ -734,12 +778,14 @@ func applyPatchedAutomationWrite(
 		return automationSaveFailure(automationActionPatch, automationID, "error saving patched automation", err), nil
 	}
 
-	successMsg := fmt.Sprintf("Automation '%s' patched successfully (%d operations applied)", automationID, numOps)
-	// Warn when either the old or the new config uses "for:" triggers — the reload resets any
-	// countdown that was already running at the moment of the write.
+	// Warn when either the old or the new config uses "for:" triggers — HA's post-save reload
+	// resets any countdown that was already running at the moment of the write.
 	hasForTimer := triggersHaveForTimer(newConfig.Triggers) || triggersHaveForTimer(oldTriggers)
-	successMsg += automationReloadNote(reloadDomainTargeted(ctx, client, "automation", actualConfigID), hasForTimer)
-	return successResult(successMsg), nil
+	note, err := automationWriteNote(ctx, client, entityID, before, &newConfig, hasForTimer)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Automation '%s' patched, but %v", automationID, err)), nil
+	}
+	return successResult(fmt.Sprintf("Automation '%s' patched successfully (%d operations applied)", automationID, numOps) + note), nil
 }
 
 // =============================================================================

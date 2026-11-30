@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -190,61 +193,106 @@ func reloadDomain(ctx context.Context, client homeassistant.Client, domain strin
 	return err == nil
 }
 
-// reloadOutcome classifies how a post-write reload ended, so callers can tell a reload that
-// definitely failed from one whose result is simply not known yet.
+// reloadOutcome classifies how the wait for a saved config ended, so callers can tell a config
+// Home Assistant could not load from one whose reload is simply not finished yet.
 type reloadOutcome int
 
 const (
-	// reloadDone: Home Assistant answered the reload call successfully; the new config is live.
+	// reloadDone: the new config is live.
 	reloadDone reloadOutcome = iota
-	// reloadPending: the call produced no definite answer (budget deadline, request timeout,
-	// unknown outcome, connection trouble). Home Assistant may still be reloading, and reloads the
-	// automation after every config write on its own.
+	// reloadPending: the new config was not seen live before the wait ended (bound reached,
+	// context done). Home Assistant reloads the automation after every config write on its own,
+	// so it normally becomes live a moment later.
 	reloadPending
-	// reloadFailed: Home Assistant explicitly rejected the reload, targeted and full.
+	// reloadFailed: the new config is live but Home Assistant could not load it (the entity is
+	// unavailable).
 	reloadFailed
 )
 
-// reloadDomainTargeted reloads a single config entity by its bare config id, so in-flight
-// "for:" trigger timers on OTHER entities of the domain are preserved (a full reload resets
-// them all). Home Assistant's automation.reload service reads an undocumented "id" field from
-// service data to reload just that entity. HA versions without "id" support degrade one of two
-// ways: they either ignore the unknown key (a full reload runs and the call still succeeds — no
-// targeted benefit, but the write stays visible) or they reject it explicitly
-// (homeassistant.ErrCommandRejected), in which case we fall back to an explicit full reload.
-// The fallback happens ONLY on an explicit rejection: after a timeout or any other unknown
-// outcome the targeted reload may still be running, and a full reload on top of it would queue
-// more work and reset every automation's "for:" timers. Such an outcome is reloadPending, not an
-// error, because the config write itself already succeeded. The context carries the tool-call
-// budget, so no extra deadline is set here. An empty configID goes straight to the full reload,
-// and its result is classified the same way.
-func reloadDomainTargeted(ctx context.Context, client homeassistant.Client, domain, configID string) reloadOutcome {
-	if configID != "" {
-		_, err := client.CallService(ctx, domain, "reload", map[string]any{"id": configID})
-		if err == nil {
-			return reloadDone
-		}
-		if !errors.Is(err, homeassistant.ErrCommandRejected) {
+// postWriteHeadroom is the time left for building the reply after the post-write poll.
+const postWriteHeadroom = 2 * time.Second
+
+// postWritePollerConfig returns the Smart Wait poll interval and, as the timeout, the time until
+// ctx's deadline minus postWriteHeadroom (floored at 0), or the Smart Wait timeout when ctx has
+// no deadline. Home Assistant's own post-save reload can outlast the Smart Wait, so the wait for
+// it may use the rest of the call budget.
+func postWritePollerConfig(ctx context.Context) homeassistant.EntityPollerConfig {
+	cfg := pollerConfigFromContext(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		cfg.Timeout = max(time.Until(deadline)-postWriteHeadroom, 0)
+	}
+	return cfg
+}
+
+// configFetcher returns the ordered JSON encoding of an entity's running config.
+type configFetcher func(ctx context.Context) ([]byte, error)
+
+// waitForConfigLive polls fetch at once and then every PollInterval (bounded by
+// postWritePollerConfig and ctx) until the encoding differs from before or equals written.
+// Fetch errors mean "keep polling". Returns reloadDone or reloadPending. before must be encoded
+// the way fetch encodes (same type, same json.Marshal path), or an unchanged config reads as live.
+func waitForConfigLive(ctx context.Context, fetch configFetcher, before, written []byte) reloadOutcome {
+	cfg := postWritePollerConfig(ctx)
+	pollCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+
+	ticker := time.NewTicker(cfg.PollInterval)
+	defer ticker.Stop()
+
+	for {
+		if pollCtx.Err() != nil {
 			return reloadPending
 		}
-	}
-	_, err := client.CallService(ctx, domain, "reload", nil)
-	switch {
-	case err == nil:
-		return reloadDone
-	case errors.Is(err, homeassistant.ErrCommandRejected):
-		return reloadFailed
-	default:
-		return reloadPending
+		if got, err := fetch(pollCtx); err == nil && (bytes.Equal(got, written) || !bytes.Equal(got, before)) {
+			return reloadDone
+		}
+		select {
+		case <-pollCtx.Done():
+			return reloadPending
+		case <-ticker.C:
+		}
 	}
 }
 
-// reloadTargetedAndWaitForEntity is the create-path counterpart to reloadAndWaitForEntity: it
-// scopes the post-create reload to the new entity's config id (see reloadDomainTargeted) before
-// waiting for the entity to appear.
-func reloadTargetedAndWaitForEntity(ctx context.Context, client homeassistant.Client, domain, configID, entityID string) (*homeassistant.Entity, bool) {
-	reloadDomainTargeted(ctx, client, domain, configID)
-	return waitForEntityAppear(ctx, client, entityID)
+// sameJSONIgnoringKeyOrder reports whether a and b decode to equal JSON values when object key
+// order is ignored at every level (array order still counts), the way Home Assistant compares a
+// saved config with the running one (Python dict equality). Invalid JSON is never equal.
+func sameJSONIgnoringKeyOrder(a, b []byte) bool {
+	var av, bv any
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return false
+	}
+	return reflect.DeepEqual(av, bv)
+}
+
+// waitForSavedConfig runs waitForConfigLive and, on reloadDone, reads entityID's state once:
+// "unavailable" means Home Assistant could not load the saved config (reloadFailed). A GetState
+// error keeps reloadDone.
+func waitForSavedConfig(ctx context.Context, client homeassistant.Client, entityID string, fetch configFetcher, before, written []byte) reloadOutcome {
+	outcome := waitForConfigLive(ctx, fetch, before, written)
+	if outcome != reloadDone {
+		return outcome
+	}
+	if entity, err := client.GetState(ctx, entityID); err == nil && entity != nil && entity.State == stateUnavailable {
+		return reloadFailed
+	}
+	return reloadDone
+}
+
+// automationConfigFetcher reads entityID's running config (automation/config) and encodes it
+// with json.Marshal, the same path the handlers use for the pre-write encoding. A nil config is
+// an error.
+func automationConfigFetcher(client homeassistant.Client, entityID string) configFetcher {
+	return func(ctx context.Context) ([]byte, error) {
+		auto, err := client.GetAutomation(ctx, entityID)
+		if err != nil {
+			return nil, err
+		}
+		if auto == nil || auto.Config == nil {
+			return nil, errors.New("automation has no config")
+		}
+		return json.Marshal(auto.Config)
+	}
 }
 
 // waitForTraces polls trace/list until at least one trace is returned or the timeout expires.
