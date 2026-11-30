@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -189,23 +190,53 @@ func reloadDomain(ctx context.Context, client homeassistant.Client, domain strin
 	return err == nil
 }
 
+// reloadOutcome classifies how a post-write reload ended, so callers can tell a reload that
+// definitely failed from one whose result is simply not known yet.
+type reloadOutcome int
+
+const (
+	// reloadDone: Home Assistant answered the reload call successfully; the new config is live.
+	reloadDone reloadOutcome = iota
+	// reloadPending: the call produced no definite answer (budget deadline, request timeout,
+	// unknown outcome, connection trouble). Home Assistant may still be reloading, and reloads the
+	// automation after every config write on its own.
+	reloadPending
+	// reloadFailed: Home Assistant explicitly rejected the reload, targeted and full.
+	reloadFailed
+)
+
 // reloadDomainTargeted reloads a single config entity by its bare config id, so in-flight
 // "for:" trigger timers on OTHER entities of the domain are preserved (a full reload resets
 // them all). Home Assistant's automation.reload service reads an undocumented "id" field from
 // service data to reload just that entity. HA versions without "id" support degrade one of two
 // ways: they either ignore the unknown key (a full reload runs and the call still succeeds — no
-// targeted benefit, but the write stays visible) or they reject it (the call errors and we fall
-// back to an explicit full reload below). Either way the config write remains visible; a
-// targeted failure is never surfaced as an error because the write itself already succeeded.
-// Returns true when either call succeeds.
-func reloadDomainTargeted(ctx context.Context, client homeassistant.Client, domain, configID string) bool {
+// targeted benefit, but the write stays visible) or they reject it explicitly
+// (homeassistant.ErrCommandRejected), in which case we fall back to an explicit full reload.
+// The fallback happens ONLY on an explicit rejection: after a timeout or any other unknown
+// outcome the targeted reload may still be running, and a full reload on top of it would queue
+// more work and reset every automation's "for:" timers. Such an outcome is reloadPending, not an
+// error, because the config write itself already succeeded. The context carries the tool-call
+// budget, so no extra deadline is set here. An empty configID goes straight to the full reload,
+// and its result is classified the same way.
+func reloadDomainTargeted(ctx context.Context, client homeassistant.Client, domain, configID string) reloadOutcome {
 	if configID != "" {
-		if _, err := client.CallService(ctx, domain, "reload", map[string]any{"id": configID}); err == nil {
-			return true
+		_, err := client.CallService(ctx, domain, "reload", map[string]any{"id": configID})
+		if err == nil {
+			return reloadDone
+		}
+		if !errors.Is(err, homeassistant.ErrCommandRejected) {
+			return reloadPending
 		}
 	}
 	_, err := client.CallService(ctx, domain, "reload", nil)
-	return err == nil
+	switch {
+	case err == nil:
+		return reloadDone
+	case errors.Is(err, homeassistant.ErrCommandRejected):
+		return reloadFailed
+	default:
+		return reloadPending
+	}
 }
 
 // reloadTargetedAndWaitForEntity is the create-path counterpart to reloadAndWaitForEntity: it

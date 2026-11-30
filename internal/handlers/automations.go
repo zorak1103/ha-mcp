@@ -46,7 +46,9 @@ const automationIDListHint = "Use 'list' action to find IDs (shown in [brackets]
 // entity, and a state-trigger's "for:" countdown only starts on a state transition, so it cannot
 // be resumed. Scoping the reload to just this automation's config id means OTHER
 // automations' in-flight "for:" timers are no longer reset as collateral damage — only the one
-// actually being edited is affected. If its monitored entity is already in the target state, no
+// actually being edited is affected. The warning also applies when that reload had not finished
+// when the call returned (reloadPending): Home Assistant reloads the automation after every save
+// on its own, so the timer is reset either way. If its monitored entity is already in the target state, no
 // new transition occurs and the timer never re-fires — leaving actuators stuck until the next
 // full state cycle.
 const automationForTimerReloadWarning = " (warning: saving reloads the automation in Home Assistant, " +
@@ -54,12 +56,41 @@ const automationForTimerReloadWarning = " (warning: saving reloads the automatio
 	"target state the trigger will not re-fire until the next state transition — verify dependent " +
 	"actuators after this change)"
 
-// automationReloadFailedWarning is appended to update/patch success messages when the
-// post-write automation.reload service call itself fails. The config write to REST already
-// succeeded, so the change is not lost — but until a reload succeeds (manual or automatic
-// retry), get() may keep returning the pre-change config.
+// automationReloadFailedWarning is appended to update/patch success messages when Home
+// Assistant explicitly rejected the post-write automation.reload service call (the targeted one
+// and the full-reload fallback). The config write to REST already succeeded, so the change is
+// not lost — but until a reload succeeds, get() may keep returning the pre-change config.
 const automationReloadFailedWarning = " (warning: reload after save failed; changes may not be " +
 	"visible or active until a manual automation.reload)"
+
+// automationReloadPendingWarning is appended to update/patch success messages when the reload
+// call returned without a definite answer (call budget exhausted, request timeout, unknown
+// outcome). Nothing is known to have failed: Home Assistant reloads an automation after every
+// config write on its own, so the new config normally becomes live a moment later.
+const automationReloadPendingWarning = " (warning: saved, but Home Assistant had not finished reloading the " +
+	"automation when this call returned; it reloads it after every save on its own, so a get in the " +
+	"next seconds may still show the previous config)"
+
+// automationReloadNote returns the warning text for a post-write reload outcome. A failed reload
+// carries only the failure warning. A pending reload adds the for: timer warning when relevant,
+// because Home Assistant's own reload after the save resets the timer too. A completed reload
+// only needs the for: timer warning.
+func automationReloadNote(outcome reloadOutcome, hasForTimer bool) string {
+	switch outcome {
+	case reloadFailed:
+		return automationReloadFailedWarning
+	case reloadPending:
+		if hasForTimer {
+			return automationReloadPendingWarning + automationForTimerReloadWarning
+		}
+		return automationReloadPendingWarning
+	case reloadDone:
+		if hasForTimer {
+			return automationForTimerReloadWarning
+		}
+	}
+	return ""
+}
 
 // manualOnlyTrigger is a placeholder trigger for manual-only automations.
 var manualOnlyTrigger = []any{
@@ -434,7 +465,7 @@ func (h *AutomationHandlers) handleCreate(ctx context.Context, client homeassist
 	config.KeyOrder = automationArgsOrder(nil, mcp.ArgumentOrderFromContext(ctx), args, autoFilled)
 
 	if err = client.CreateAutomation(ctx, config); err != nil {
-		return errorResult(enrichAutomationError(fmt.Sprintf("Error creating automation: %v", err), err)), nil
+		return automationSaveFailure(automationActionCreate, id, "Error creating automation", err), nil
 	}
 
 	// HA derives entity_id from alias (slugified), not from config ID.
@@ -450,6 +481,44 @@ func (h *AutomationHandlers) handleCreate(ctx context.Context, client homeassist
 	}
 
 	return successResult(successMsg), nil
+}
+
+// automationOutcomeUnknownResult reports a write that may already have been
+// applied (err wraps homeassistant.ErrOutcomeUnknown) as an error result that
+// tells the caller to check the automation before retrying. It returns
+// (nil, false) for every other error so callers keep their existing error text.
+func automationOutcomeUnknownResult(action, automationID string, err error) (*mcp.ToolsCallResult, bool) {
+	if !errors.Is(err, homeassistant.ErrOutcomeUnknown) {
+		return nil, false
+	}
+	cause := ""
+	if c := outcomeUnknownCause(err); c != "" {
+		cause = " (" + c + ")"
+	}
+	return errorResult(fmt.Sprintf("Automation '%s': %s outcome unknown - Home Assistant did not confirm the write%s. "+
+		"The change may already be applied: check it with manage_automation action=get before retrying. "+
+		"get shows the change only after Home Assistant has reloaded the automation, which can take several seconds, "+
+		"so re-check after a short wait (a blind retry of create can add a duplicate)",
+		automationID, action, cause)), true
+}
+
+// outcomeUnknownCause returns err's text without homeassistant.ErrOutcomeUnknown's
+// own sentence, which the outcome-unknown result already says in its own words.
+func outcomeUnknownCause(err error) string {
+	sentinel := homeassistant.ErrOutcomeUnknown.Error()
+	text := strings.Replace(err.Error(), sentinel+": ", "", 1)
+	text = strings.Replace(text, sentinel, "", 1)
+	return strings.TrimSuffix(strings.TrimSpace(text), ":")
+}
+
+// automationSaveFailure builds the error result of a failed create, update or
+// patch write: the unknown-outcome message when the write may have been
+// applied, otherwise "<prefix>: <err>" with the usual enrichment.
+func automationSaveFailure(action, automationID, prefix string, err error) *mcp.ToolsCallResult {
+	if res, ok := automationOutcomeUnknownResult(action, automationID, err); ok {
+		return res
+	}
+	return errorResult(enrichAutomationError(fmt.Sprintf("%s: %v", prefix, err), err))
 }
 
 // createActions reads the actions of a create call, supporting both
@@ -517,16 +586,12 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 	}
 
 	if err := client.UpdateAutomation(ctx, actualConfigID, *current.Config); err != nil {
-		return errorResult(enrichAutomationError(fmt.Sprintf("Error updating automation: %v", err), err)), nil
+		return automationSaveFailure(automationActionUpdate, automationID, "Error updating automation", err), nil
 	}
 
 	successMsg := fmt.Sprintf("Automation '%s' updated successfully", automationID) +
 		keptKeysNote(current.Config, automationOwnedKeys, variablesReplaced(args)...)
-	if !reloadDomainTargeted(ctx, client, "automation", actualConfigID) {
-		successMsg += automationReloadFailedWarning
-	} else if triggersHaveForTimer(current.Config.Triggers) {
-		successMsg += automationForTimerReloadWarning
-	}
+	successMsg += automationReloadNote(reloadDomainTargeted(ctx, client, "automation", actualConfigID), triggersHaveForTimer(current.Config.Triggers))
 	return successResult(successMsg), nil
 }
 
@@ -555,6 +620,9 @@ func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassist
 	}
 
 	if err := client.DeleteAutomation(ctx, deleteID); err != nil {
+		if res, ok := automationOutcomeUnknownResult(automationActionDelete, automationID, err); ok {
+			return res, nil
+		}
 		return errorResult(fmt.Sprintf("Error deleting automation: %v", err)), nil
 	}
 
@@ -683,17 +751,14 @@ func applyPatchedAutomationWrite(
 	newConfig.KeyOrder = patchedOrder
 
 	if err := client.UpdateAutomation(ctx, actualConfigID, newConfig); err != nil {
-		return errorResult(enrichAutomationError(fmt.Sprintf("error saving patched automation: %v", err), err)), nil
+		return automationSaveFailure(automationActionPatch, automationID, "error saving patched automation", err), nil
 	}
 
 	successMsg := fmt.Sprintf("Automation '%s' patched successfully (%d operations applied)", automationID, numOps)
-	if !reloadDomainTargeted(ctx, client, "automation", actualConfigID) {
-		successMsg += automationReloadFailedWarning
-	} else if triggersHaveForTimer(newConfig.Triggers) || triggersHaveForTimer(oldTriggers) {
-		// Warn when either the old or the new config uses "for:" triggers — the reload resets any
-		// countdown that was already running at the moment of the write.
-		successMsg += automationForTimerReloadWarning
-	}
+	// Warn when either the old or the new config uses "for:" triggers — the reload resets any
+	// countdown that was already running at the moment of the write.
+	hasForTimer := triggersHaveForTimer(newConfig.Triggers) || triggersHaveForTimer(oldTriggers)
+	successMsg += automationReloadNote(reloadDomainTargeted(ctx, client, "automation", actualConfigID), hasForTimer)
 	return successResult(successMsg), nil
 }
 
