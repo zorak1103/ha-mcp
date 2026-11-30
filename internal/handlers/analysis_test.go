@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,21 +22,22 @@ import (
 // mockAnalysisClient implements homeassistant.Client for analysis tests.
 type mockAnalysisClient struct {
 	homeassistant.Client
-	GetStateFn              func(ctx context.Context, entityID string) (*homeassistant.Entity, error)
-	ListAutomationsFn       func(ctx context.Context) ([]homeassistant.Automation, error)
-	GetAutomationFn         func(ctx context.Context, automationID string) (*homeassistant.Automation, error)
-	ListScriptsFn           func(ctx context.Context) ([]homeassistant.Entity, error)
-	GetScriptFn             func(ctx context.Context, scriptID string) (*homeassistant.Script, error)
-	GetScriptConfigFn       func(ctx context.Context, entityID string) (*homeassistant.ScriptConfig, error)
-	ListScenesFn            func(ctx context.Context) ([]homeassistant.Entity, error)
-	GetStatesFn             func(ctx context.Context) ([]homeassistant.Entity, error)
-	GetEntityRegistryFn     func(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
-	GetDeviceRegistryFn     func(ctx context.Context) ([]homeassistant.DeviceRegistryEntry, error)
-	GetAreaRegistryFn       func(ctx context.Context) ([]homeassistant.AreaRegistryEntry, error)
-	GetHistoryFn            func(ctx context.Context, entityIDs []string, start, end time.Time, opts homeassistant.HistoryOptions) (map[string][]homeassistant.HistoryEntry, error)
-	ListDashboardsFn        func(ctx context.Context) ([]homeassistant.DashboardEntry, error)
-	GetLovelaceConfigFn     func(ctx context.Context, urlPath string) (map[string]any, error)
-	GetConfigEntryOptionsFn func(ctx context.Context, entryID string) (map[string]any, error)
+	GetStateFn               func(ctx context.Context, entityID string) (*homeassistant.Entity, error)
+	ListAutomationsFn        func(ctx context.Context) ([]homeassistant.Automation, error)
+	GetAutomationFn          func(ctx context.Context, automationID string) (*homeassistant.Automation, error)
+	ListScriptsFn            func(ctx context.Context) ([]homeassistant.Entity, error)
+	GetScriptFn              func(ctx context.Context, scriptID string) (*homeassistant.Script, error)
+	GetScriptConfigFn        func(ctx context.Context, entityID string) (*homeassistant.ScriptConfig, error)
+	ListScenesFn             func(ctx context.Context) ([]homeassistant.Entity, error)
+	GetStatesFn              func(ctx context.Context) ([]homeassistant.Entity, error)
+	GetEntityRegistryFn      func(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
+	GetEntityRegistryEntryFn func(ctx context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error)
+	GetDeviceRegistryFn      func(ctx context.Context) ([]homeassistant.DeviceRegistryEntry, error)
+	GetAreaRegistryFn        func(ctx context.Context) ([]homeassistant.AreaRegistryEntry, error)
+	GetHistoryFn             func(ctx context.Context, entityIDs []string, start, end time.Time, opts homeassistant.HistoryOptions) (map[string][]homeassistant.HistoryEntry, error)
+	ListDashboardsFn         func(ctx context.Context) ([]homeassistant.DashboardEntry, error)
+	GetLovelaceConfigFn      func(ctx context.Context, urlPath string) (map[string]any, error)
+	GetConfigEntryOptionsFn  func(ctx context.Context, entryID string) (map[string]any, error)
 }
 
 func (m *mockAnalysisClient) GetState(ctx context.Context, entityID string) (*homeassistant.Entity, error) {
@@ -96,6 +101,15 @@ func (m *mockAnalysisClient) GetEntityRegistry(ctx context.Context) ([]homeassis
 		return m.GetEntityRegistryFn(ctx)
 	}
 	return []homeassistant.EntityRegistryEntry{}, nil
+}
+
+// GetEntityRegistryEntry defaults to what HA returns for an unregistered id: a
+// rejected command (the embedded Client is nil, so the method is required).
+func (m *mockAnalysisClient) GetEntityRegistryEntry(ctx context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
+	if m.GetEntityRegistryEntryFn != nil {
+		return m.GetEntityRegistryEntryFn(ctx, entityID)
+	}
+	return nil, fmt.Errorf("%w: not_found - Entity not found", homeassistant.ErrCommandRejected)
 }
 
 func (m *mockAnalysisClient) GetDeviceRegistry(ctx context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
@@ -510,6 +524,516 @@ func TestAnalysisHandlers_handleAnalyzeEntity(t *testing.T) {
 				t.Errorf("handleAnalyzeEntity() result = %q, want to contain %q", text, tt.wantContains)
 			}
 		})
+	}
+}
+
+// stateNotFound is a GetStateFn that reports the entity the way
+// WSClientImpl.GetState does when no state object exists.
+func stateNotFound(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+	return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
+}
+
+// registryEntryOK is a GetEntityRegistryEntryFn that returns a copy of entry.
+func registryEntryOK(entry homeassistant.EntityRegistryEntry) func(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
+	return func(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
+		e := entry
+		return &e, nil
+	}
+}
+
+// registryEntryConnectionLost is a GetEntityRegistryEntryFn that fails the way a
+// broken connection does (not a rejection by HA).
+func registryEntryConnectionLost(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
+	return nil, errors.New("connection lost")
+}
+
+// registryListOf is a GetEntityRegistryFn that returns entries.
+func registryListOf(entries ...homeassistant.EntityRegistryEntry) func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+	return func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+		return entries, nil
+	}
+}
+
+// analyzeEntityCall runs handleAnalyzeEntity in the given format and returns the
+// result, failing the test on a Go error or an empty result.
+func analyzeEntityCall(t *testing.T, client homeassistant.Client, entityID, format string) *mcp.ToolsCallResult {
+	t.Helper()
+	result, err := NewAnalysisHandlers().handleAnalyzeEntity(context.Background(), client, map[string]any{attrEntityID: entityID, "format": format})
+	if err != nil {
+		t.Fatalf("handleAnalyzeEntity(%s) error = %v", entityID, err)
+	}
+	if result == nil || len(result.Content) == 0 {
+		t.Fatalf("handleAnalyzeEntity(%s) returned no content", entityID)
+	}
+	return result
+}
+
+// firstLine returns text up to its first newline.
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return line
+}
+
+// TestHandleAnalyzeEntity_DisabledEntityFallsBackToRegistry pins #401: a disabled
+// entity has no state object, but analyze_entity still analyzes it from its
+// registry entry and runs every reference scan.
+func TestHandleAnalyzeEntity_DisabledEntityFallsBackToRegistry(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "binary_sensor.phone_android_auto"
+	dashboardConfig := map[string]any{
+		"views": []any{
+			map[string]any{"cards": []any{map[string]any{"type": "entity", "entity": entityID}}},
+		},
+	}
+	client := &mockAnalysisClient{
+		GetStateFn: stateNotFound,
+		GetStatesFn: func(context.Context) ([]homeassistant.Entity, error) {
+			return []homeassistant.Entity{}, nil
+		},
+		GetEntityRegistryEntryFn: registryEntryOK(homeassistant.EntityRegistryEntry{
+			EntityID: entityID, Platform: "mobile_app", DeviceID: "dev1", DisabledBy: "integration",
+		}),
+		GetDeviceRegistryFn: func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+			return []homeassistant.DeviceRegistryEntry{{ID: "dev1", Name: "Pixel", AreaID: "living_room"}}, nil
+		},
+		GetAreaRegistryFn: func(context.Context) ([]homeassistant.AreaRegistryEntry, error) {
+			return []homeassistant.AreaRegistryEntry{{AreaID: "living_room", Name: "Living Room"}}, nil
+		},
+		ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+			return []homeassistant.Automation{{EntityID: "automation.phone_aa", FriendlyName: "Phone AA"}}, nil
+		},
+		GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+			return &homeassistant.Automation{
+				EntityID: "automation.phone_aa",
+				Config: &homeassistant.AutomationConfig{
+					Triggers: []any{map[string]any{"trigger": "state", "entity_id": entityID}},
+				},
+			}, nil
+		},
+		GetLovelaceConfigFn: func(_ context.Context, urlPath string) (map[string]any, error) {
+			if urlPath == "" {
+				return dashboardConfig, nil
+			}
+			return map[string]any{}, nil
+		},
+	}
+
+	result := analyzeEntityCall(t, client, entityID, formatJSON)
+	if result.IsError {
+		t.Fatalf("json: IsError = true, want false: %s", result.Content[0].Text)
+	}
+	raw := result.Content[0].Text
+	if !strings.Contains(raw, `"state": ""`) {
+		t.Errorf("json: want %s in output, got:\n%s", `"state": ""`, raw)
+	}
+	var analysis EntityAnalysis
+	if err := json.Unmarshal([]byte(raw), &analysis); err != nil {
+		t.Fatalf("decoding analysis JSON: %v\n%s", err, raw)
+	}
+	if analysis.NoState != "disabled by integration" {
+		t.Errorf("NoState = %q, want %q", analysis.NoState, "disabled by integration")
+	}
+	if analysis.LastChanged != "" {
+		t.Errorf("LastChanged = %q, want empty", analysis.LastChanged)
+	}
+	reg := analysis.Registry
+	if reg == nil {
+		t.Fatal("Registry = nil, want the registry entry")
+	}
+	if reg.DisabledBy != "integration" || reg.Platform != "mobile_app" || reg.DeviceName != "Pixel" || reg.AreaID != "living_room" {
+		t.Errorf("Registry = %+v, want DisabledBy integration, Platform mobile_app, DeviceName Pixel, AreaID living_room", reg)
+	}
+	if analysis.References == nil {
+		t.Fatal("References = nil")
+	}
+	if got := analysis.References.TotalReferences; got != 2 {
+		t.Errorf("TotalReferences = %d, want 2 (automation trigger + dashboard card)", got)
+	}
+	for _, source := range []string{"automations", "scripts", "scenes", "dashboards", "helper_templates", "areas", "groups"} {
+		if !slices.Contains(analysis.References.ScannedSources, source) {
+			t.Errorf("ScannedSources = %v, want it to contain %q", analysis.References.ScannedSources, source)
+		}
+	}
+	if len(analysis.References.FailedSources) != 0 {
+		t.Errorf("FailedSources = %v, want empty", analysis.References.FailedSources)
+	}
+
+	natural := analyzeEntityCall(t, client, entityID, "natural")
+	if natural.IsError {
+		t.Fatalf("natural: IsError = true, want false: %s", natural.Content[0].Text)
+	}
+	text := natural.Content[0].Text
+	if got, want := firstLine(text), entityID+" has no state (disabled by integration)"; got != want {
+		t.Errorf("natural first line = %q, want %q", got, want)
+	}
+	if !slices.Contains(strings.Split(text, "\n"), "Domain: binary_sensor") {
+		t.Errorf("natural: want a line %q, got:\n%s", "Domain: binary_sensor", text)
+	}
+	for _, want := range []string{"- Disabled by: integration", "References (2 total)"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("natural: want %q, got:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Last changed") {
+		t.Errorf("natural: want no \"Last changed\" for an entity without state, got:\n%s", text)
+	}
+}
+
+// TestHandleAnalyzeEntity_NoStateUsesFreshRegistryEntry pins that the stateless
+// fallback reads a fresh registry entry (the snapshot list can be stale or
+// missing), falls back to the snapshot only on a transport failure, treats a
+// rejected fresh lookup as "not registered", and never writes into the slice
+// GetEntityRegistry handed out (CachedClient shares it).
+func TestHandleAnalyzeEntity_NoStateUsesFreshRegistryEntry(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "light.ceiling"
+	fresh := homeassistant.EntityRegistryEntry{EntityID: entityID, Platform: "hue", AreaID: "kitchen", DisabledBy: "user"}
+	newClient := func(
+		list func(context.Context) ([]homeassistant.EntityRegistryEntry, error),
+		entry func(context.Context, string) (*homeassistant.EntityRegistryEntry, error),
+	) *mockAnalysisClient {
+		return &mockAnalysisClient{
+			GetStateFn: stateNotFound,
+			GetStatesFn: func(context.Context) ([]homeassistant.Entity, error) {
+				return []homeassistant.Entity{}, nil
+			},
+			GetEntityRegistryFn:      list,
+			GetEntityRegistryEntryFn: entry,
+			ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+				return []homeassistant.Automation{{EntityID: "automation.kitchen_lights"}}, nil
+			},
+			GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+				return &homeassistant.Automation{
+					EntityID: "automation.kitchen_lights",
+					Config:   &homeassistant.AutomationConfig{Actions: areaAction("kitchen")},
+				}, nil
+			},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		setup   func() (client *mockAnalysisClient, check func(t *testing.T))
+		wantErr string
+	}{
+		{
+			name: "a: stale list entry is replaced in a copy",
+			setup: func() (*mockAnalysisClient, func(*testing.T)) {
+				stale := make([]homeassistant.EntityRegistryEntry, 1, 4)
+				stale[0] = homeassistant.EntityRegistryEntry{EntityID: entityID, DisabledBy: ""}
+				var entryCalls atomic.Int32
+				client := newClient(
+					func(context.Context) ([]homeassistant.EntityRegistryEntry, error) { return stale, nil },
+					func(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
+						entryCalls.Add(1)
+						e := fresh
+						return &e, nil
+					},
+				)
+				return client, func(t *testing.T) {
+					t.Helper()
+					if got := entryCalls.Load(); got != 1 {
+						t.Errorf("GetEntityRegistryEntry calls = %d, want 1", got)
+					}
+					if len(stale) != 1 || stale[0].DisabledBy != "" {
+						t.Errorf("shared registry slice changed: len %d, stale[0] = %+v", len(stale), stale[0])
+					}
+					if spare := stale[:cap(stale)][1]; !reflect.DeepEqual(spare, homeassistant.EntityRegistryEntry{}) {
+						t.Errorf("spare capacity of the shared registry slice written: %+v", spare)
+					}
+				}
+			},
+		},
+		{
+			name: "a2: list without the entity is extended in a copy",
+			setup: func() (*mockAnalysisClient, func(*testing.T)) {
+				other := homeassistant.EntityRegistryEntry{EntityID: "light.other", Platform: "hue"}
+				shared := make([]homeassistant.EntityRegistryEntry, 1, 4)
+				shared[0] = other
+				client := newClient(
+					func(context.Context) ([]homeassistant.EntityRegistryEntry, error) { return shared, nil },
+					registryEntryOK(fresh),
+				)
+				return client, func(t *testing.T) {
+					t.Helper()
+					if len(shared) != 1 || !reflect.DeepEqual(shared[0], other) {
+						t.Errorf("shared registry slice changed: len %d, shared[0] = %+v", len(shared), shared[0])
+					}
+					if spare := shared[:cap(shared)][1]; !reflect.DeepEqual(spare, homeassistant.EntityRegistryEntry{}) {
+						t.Errorf("fresh entry appended into the shared slice's spare capacity: %+v", spare)
+					}
+				}
+			},
+		},
+		{
+			name: "b: registry list errors",
+			setup: func() (*mockAnalysisClient, func(*testing.T)) {
+				client := newClient(
+					func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+						return nil, errors.New("registry list failed")
+					},
+					registryEntryOK(fresh),
+				)
+				return client, func(*testing.T) {}
+			},
+		},
+		{
+			name: "c: fresh lookup fails, snapshot entry is used",
+			setup: func() (*mockAnalysisClient, func(*testing.T)) {
+				client := newClient(
+					registryListOf(homeassistant.EntityRegistryEntry{EntityID: entityID, DisabledBy: "user", AreaID: "kitchen"}),
+					registryEntryConnectionLost,
+				)
+				return client, func(*testing.T) {}
+			},
+		},
+		{
+			name: "d: fresh lookup rejected, snapshot entry ignored",
+			setup: func() (*mockAnalysisClient, func(*testing.T)) {
+				return newClient(registryListOf(fresh), nil), func(*testing.T) {}
+			},
+			wantErr: "error getting entity state: entity not found: " + entityID,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client, check := tt.setup()
+			if tt.wantErr != "" {
+				result := analyzeEntityCall(t, client, entityID, formatJSON)
+				if !result.IsError {
+					t.Fatalf("IsError = false, want true: %s", result.Content[0].Text)
+				}
+				if got := result.Content[0].Text; got != tt.wantErr {
+					t.Errorf("text = %q, want %q", got, tt.wantErr)
+				}
+				check(t)
+				return
+			}
+
+			analysis := analyzeEntityJSON(context.Background(), t, NewAnalysisHandlers(), client, entityID)
+			if analysis.NoState != "disabled by user" {
+				t.Errorf("NoState = %q, want %q", analysis.NoState, "disabled by user")
+			}
+			if got := len(analysis.References.AreaReferences); got != 1 {
+				t.Errorf("area references = %d (%+v), want 1", got, analysis.References.AreaReferences)
+			}
+			check(t)
+		})
+	}
+}
+
+// TestHandleAnalyzeEntity_ConcurrentSharedRegistry runs two stateless analyses
+// over one shared registry slice with spare capacity: each must see its own
+// fresh entry, and neither may write into the shared backing array (-race).
+func TestHandleAnalyzeEntity_ConcurrentSharedRegistry(t *testing.T) {
+	t.Parallel()
+
+	shared := make([]homeassistant.EntityRegistryEntry, 1, 4)
+	shared[0] = homeassistant.EntityRegistryEntry{EntityID: "sensor.other", Platform: "demo"}
+	fresh := map[string]homeassistant.EntityRegistryEntry{
+		"sensor.a": {EntityID: "sensor.a", Platform: "demo", DisabledBy: "user"},
+		"sensor.b": {EntityID: "sensor.b", Platform: "demo", DisabledBy: "integration"},
+	}
+	client := &mockAnalysisClient{
+		GetStateFn: stateNotFound,
+		GetEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+			return shared, nil
+		},
+		GetEntityRegistryEntryFn: func(_ context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
+			e, ok := fresh[entityID]
+			if !ok {
+				return nil, fmt.Errorf("%w: not_found - Entity not found", homeassistant.ErrCommandRejected)
+			}
+			return &e, nil
+		},
+	}
+
+	h := NewAnalysisHandlers()
+	ids := []string{"sensor.a", "sensor.b"}
+	got := make([]EntityAnalysis, len(ids))
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Go(func() {
+			got[i], errs[i] = analyzeEntityJSONResult(context.Background(), h, client, id)
+		})
+	}
+	wg.Wait()
+
+	want := map[string]string{"sensor.a": "disabled by user", "sensor.b": "disabled by integration"}
+	for i, id := range ids {
+		if errs[i] != nil {
+			t.Errorf("%s: %v", id, errs[i])
+			continue
+		}
+		if got[i].NoState != want[id] {
+			t.Errorf("%s: NoState = %q, want %q", id, got[i].NoState, want[id])
+		}
+		if got[i].Registry == nil || got[i].Registry.DisabledBy != fresh[id].DisabledBy {
+			t.Errorf("%s: Registry = %+v, want DisabledBy %q", id, got[i].Registry, fresh[id].DisabledBy)
+		}
+	}
+	if len(shared) != 1 || shared[0].EntityID != "sensor.other" {
+		t.Errorf("shared registry slice changed: %+v", shared)
+	}
+	if spare := shared[:cap(shared)][1]; !reflect.DeepEqual(spare, homeassistant.EntityRegistryEntry{}) {
+		t.Errorf("spare capacity of the shared registry slice written: %+v", spare)
+	}
+}
+
+// TestHandleAnalyzeEntity_RegisteredNotDisabled covers an enabled registry entry
+// without a state: it is named by its registry name and no_state says the
+// integration does not provide it.
+func TestHandleAnalyzeEntity_RegisteredNotDisabled(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "sensor.orphan"
+	client := &mockAnalysisClient{
+		GetStateFn: stateNotFound,
+		GetEntityRegistryEntryFn: registryEntryOK(homeassistant.EntityRegistryEntry{
+			EntityID: entityID, Platform: "template", Name: "Orphan",
+		}),
+	}
+
+	analysis := analyzeEntityJSON(context.Background(), t, NewAnalysisHandlers(), client, entityID)
+	if analysis.NoState != "not currently provided by its integration" {
+		t.Errorf("NoState = %q, want %q", analysis.NoState, "not currently provided by its integration")
+	}
+	if analysis.FriendlyName != "Orphan" {
+		t.Errorf("FriendlyName = %q, want %q", analysis.FriendlyName, "Orphan")
+	}
+
+	natural := analyzeEntityCall(t, client, entityID, "natural")
+	if natural.IsError {
+		t.Fatalf("natural: IsError = true, want false: %s", natural.Content[0].Text)
+	}
+	want := "Orphan (sensor.orphan) has no state (not currently provided by its integration)"
+	if got := firstLine(natural.Content[0].Text); got != want {
+		t.Errorf("natural first line = %q, want %q", got, want)
+	}
+}
+
+// TestHandleAnalyzeEntity_NotInStatesNorRegistryStaysNotFound is the C2 control:
+// an id that has no state and is not registered keeps today's not-found error.
+func TestHandleAnalyzeEntity_NotInStatesNorRegistryStaysNotFound(t *testing.T) {
+	t.Parallel()
+
+	client := &mockAnalysisClient{
+		GetStateFn:          stateNotFound,
+		GetEntityRegistryFn: registryListOf(),
+	}
+
+	result := analyzeEntityCall(t, client, "sensor.ghost", formatJSON)
+	if !result.IsError {
+		t.Fatalf("IsError = false, want true: %s", result.Content[0].Text)
+	}
+	if got, want := result.Content[0].Text, "error getting entity state: entity not found: sensor.ghost"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+}
+
+// TestHandleAnalyzeEntity_RegistryTransportErrorIsNamed pins that a failed fresh
+// registry lookup is named, so a transport failure never reads as "does not exist".
+func TestHandleAnalyzeEntity_RegistryTransportErrorIsNamed(t *testing.T) {
+	t.Parallel()
+
+	client := &mockAnalysisClient{
+		GetStateFn:               stateNotFound,
+		GetEntityRegistryFn:      registryListOf(),
+		GetEntityRegistryEntryFn: registryEntryConnectionLost,
+	}
+
+	result := analyzeEntityCall(t, client, "sensor.ghost", formatJSON)
+	if !result.IsError {
+		t.Fatalf("IsError = false, want true: %s", result.Content[0].Text)
+	}
+	text := result.Content[0].Text
+	if !strings.HasPrefix(text, "error getting entity state: entity not found: sensor.ghost") {
+		t.Errorf("text = %q, want it to start with the not-found text", text)
+	}
+	if !strings.Contains(text, "registry lookup failed: connection lost") {
+		t.Errorf("text = %q, want it to contain %q", text, "registry lookup failed: connection lost")
+	}
+}
+
+// TestAnalysisHandlers_FormatAnalysisNatural_NoState pins the natural header and
+// summary of an entity analyzed from its registry entry.
+func TestAnalysisHandlers_FormatAnalysisNatural_NoState(t *testing.T) {
+	t.Parallel()
+
+	h := NewAnalysisHandlers()
+	analysis := &EntityAnalysis{
+		EntityID:     "binary_sensor.x",
+		FriendlyName: "Phone AA",
+		Domain:       "binary_sensor",
+		NoState:      "disabled by user",
+		Registry:     &RegistryInfo{DisabledBy: "user", HiddenBy: "integration", Labels: []string{"l1"}},
+		References:   &EntityReferences{},
+	}
+
+	text := h.formatAnalysisNatural(analysis, false)
+	first := firstLine(text)
+	if want := "Phone AA (binary_sensor.x) has no state (disabled by user)"; first != want {
+		t.Errorf("first line = %q, want %q", first, want)
+	}
+	if strings.Contains(first, " is ") {
+		t.Errorf("first line = %q, want no \" is \" on it", first)
+	}
+	for _, want := range []string{"- Hidden by: integration", "- Labels: l1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("formatAnalysisNatural() missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Last changed") {
+		t.Errorf("formatAnalysisNatural() want no \"Last changed\", got:\n%s", text)
+	}
+
+	summary := h.generateEntitySummary(analysis)
+	if want := "'Phone AA' (binary_sensor) has no state (disabled by user)."; !strings.Contains(summary, want) {
+		t.Errorf("generateEntitySummary() = %q, want it to contain %q", summary, want)
+	}
+}
+
+// TestHandleAnalyzeEntity_StateTransportErrorDoesNotFallBack guards that only the
+// ErrEntityNotFound sentinel opens the registry fallback.
+func TestHandleAnalyzeEntity_StateTransportErrorDoesNotFallBack(t *testing.T) {
+	t.Parallel()
+
+	client := &mockAnalysisClient{
+		GetStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
+			return nil, errors.New("connection lost")
+		},
+		GetEntityRegistryEntryFn: func(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
+			t.Errorf("GetEntityRegistryEntry must not be called after a non-sentinel GetState error")
+			return nil, errors.New("unexpected GetEntityRegistryEntry")
+		},
+	}
+
+	result := analyzeEntityCall(t, client, "sensor.x", formatJSON)
+	if !result.IsError {
+		t.Fatalf("IsError = false, want true: %s", result.Content[0].Text)
+	}
+	if got, want := result.Content[0].Text, "error getting entity state: connection lost"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+}
+
+// TestHandleAnalyzeEntity_WithStateHasNoNoStateKey guards that an entity with a
+// state keeps today's JSON shape (no "no_state" key).
+func TestHandleAnalyzeEntity_WithStateHasNoNoStateKey(t *testing.T) {
+	t.Parallel()
+
+	result := analyzeEntityCall(t, &mockAnalysisClient{}, "light.kitchen", formatJSON)
+	if result.IsError {
+		t.Fatalf("IsError = true, want false: %s", result.Content[0].Text)
+	}
+	if raw := result.Content[0].Text; strings.Contains(raw, `"no_state"`) {
+		t.Errorf("json output contains \"no_state\" for an entity with a state:\n%s", raw)
 	}
 }
 
