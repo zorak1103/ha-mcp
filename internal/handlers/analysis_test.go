@@ -2281,6 +2281,21 @@ func TestAnalysisHandlers_formatRegistry(t *testing.T) {
 			wantContains:    []string{"Platform: hue"},
 			wantNotContains: []string{"Device:", "Area:", "Labels:", "Aliases:"},
 		},
+		{
+			name: "device line carries the device id",
+			reg: &RegistryInfo{
+				DeviceID:     "dev1",
+				DeviceName:   "Hue Bulb",
+				Manufacturer: "Signify",
+				Model:        "LCA001",
+			},
+			wantContains: []string{"- Device: Hue Bulb [Signify LCA001] (dev1)"},
+		},
+		{
+			name:         "device id alone",
+			reg:          &RegistryInfo{DeviceID: "dev9"},
+			wantContains: []string{"- Device: dev9"},
+		},
 	}
 
 	for _, tt := range tests {

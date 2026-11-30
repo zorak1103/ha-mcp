@@ -56,6 +56,7 @@
 
 - **`manage_dashboard` has two identifiers, and a config read/write must never default silently**: the collection `dashboard_id` (list/create; update/delete) and the `url_path` (what `lovelace/config[/save]` takes). `get`/`patch`/`save_config`/`find` resolve the target through `resolveDashboardTarget` (`lovelace.go`), which maps `dashboard_id` → `url_path` via `ListDashboards` and refuses non-string, unknown or conflicting values - a bare `args["url_path"].(string)` read turns a wrong type or wrong key into `""`, i.e. the default dashboard, and `patch`/`save_config` would then overwrite it behind a success message. Unknown arg names (e.g. a skill teaching `dashboard_url_path`) are rejected by the server, so embedded skill examples in `internal/handlers/skills/` must use the real parameter names.
 - **Server JSON-size fallback (`internal/mcp/response_size.go`) reruns the handler in natural format only for read-classified calls without `limit`/`cursor`**; never rerun writes, `return_response` or `IsError` results - a rerun duplicates side effects and HA calls. Kept oversized JSON is tagged `_meta["ha-mcp/response_size"]`; a rerun is tagged `_meta["ha-mcp/format_fallback"]` and its note keeps the substring "too large for format=json".
+- **Every natural device line carries the device id** (`deviceLabel`: name_by_user > name, the same name `analyze_entity` shows): the JSON size fallback serves natural output for oversized unpaginated reads, and a name-only line leaves no id for `manage_device`.
 
 ## Registry and detail-map patterns
 

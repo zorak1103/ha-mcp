@@ -131,36 +131,83 @@ func (f *NaturalRegistryFormatter) FormatDeviceRegistry(
 		result.WriteString("\n")
 	}
 
-	// Verbose OR EntityMap: list entries
+	// Every natural device line carries the device id: verbose or EntityMap gets
+	// the detailed list, otherwise one compact line per device.
+	result.WriteString("Devices:\n")
 	if opts.Verbose || opts.EntityMap != nil {
-		result.WriteString("Devices:\n")
-		limit := opts.Limit
-		if limit <= 0 {
-			limit = len(entries)
-		}
-		for i, d := range entries {
-			if i >= limit {
-				fmt.Fprintf(&result, "... and %d more\n", len(entries)-limit)
-				break
-			}
-			if !opts.IncludeDisabled && d.DisabledBy != "" {
-				continue
-			}
-			f.writeDeviceEntry(&result, d, opts.EntityMap)
-		}
+		f.writeVerboseDeviceList(&result, entries, opts)
+	} else {
+		f.writeCompactDeviceList(&result, entries, opts.IncludeDisabled)
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
 }
 
-func (f *NaturalRegistryFormatter) writeDeviceEntry(result *strings.Builder, d homeassistant.DeviceRegistryEntry, entityMap map[string][]EntityInfo) {
-	name := d.Name
-	if name == "" {
-		name = d.ID
+// unnamedDeviceLabel names a device that has neither name_by_user nor name.
+const unnamedDeviceLabel = "Unnamed device"
+
+// deviceLabel returns the name a device is shown by: name_by_user first, then
+// name, then unnamedDeviceLabel (the same name analyze_entity shows).
+func deviceLabel(d homeassistant.DeviceRegistryEntry) string {
+	if d.NameByUser != "" {
+		return d.NameByUser
 	}
-	fmt.Fprintf(result, "- %s", name)
+	if d.Name != "" {
+		return d.Name
+	}
+	return unnamedDeviceLabel
+}
+
+// writeVerboseDeviceList writes one detailed line per device (plus its
+// entities when an EntityMap is given), stopping at opts.Limit.
+func (f *NaturalRegistryFormatter) writeVerboseDeviceList(
+	result *strings.Builder,
+	entries []homeassistant.DeviceRegistryEntry,
+	opts RegistryOptions,
+) {
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = len(entries)
+	}
+	for i, d := range entries {
+		if i >= limit {
+			fmt.Fprintf(result, "... and %d more\n", len(entries)-limit)
+			break
+		}
+		if !opts.IncludeDisabled && d.DisabledBy != "" {
+			continue
+		}
+		f.writeDeviceEntry(result, d, opts.EntityMap)
+	}
+}
+
+// writeCompactDeviceList writes one "- Name (device_id)" line per device, with
+// a "[disabled]" marker when disabled devices are included. It has no cap: the
+// handler has already paginated the entries.
+func (f *NaturalRegistryFormatter) writeCompactDeviceList(
+	result *strings.Builder,
+	entries []homeassistant.DeviceRegistryEntry,
+	includeDisabled bool,
+) {
+	for _, d := range entries {
+		if d.DisabledBy != "" && !includeDisabled {
+			continue
+		}
+		fmt.Fprintf(result, "- %s (%s)", deviceLabel(d), d.ID)
+		if d.DisabledBy != "" {
+			result.WriteString(" [disabled]")
+		}
+		result.WriteString("\n")
+	}
+}
+
+func (f *NaturalRegistryFormatter) writeDeviceEntry(result *strings.Builder, d homeassistant.DeviceRegistryEntry, entityMap map[string][]EntityInfo) {
+	fmt.Fprintf(result, "- %s (%s)", deviceLabel(d), d.ID)
 
 	var details []string
+	if d.NameByUser != "" && d.Name != "" && d.Name != d.NameByUser {
+		details = append(details, "default name: "+d.Name)
+	}
 	if d.Manufacturer != "" {
 		details = append(details, d.Manufacturer)
 	}

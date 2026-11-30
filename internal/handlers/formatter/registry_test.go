@@ -2,6 +2,8 @@ package formatter
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,6 +141,59 @@ func TestNaturalRegistryFormatter_FormatDeviceRegistry_Verbose(t *testing.T) {
 	if !strings.Contains(result, "BSB002") {
 		t.Errorf("FormatDeviceRegistry() should contain model, got %q", result)
 	}
+}
+
+func TestNaturalRegistryFormatter_FormatDeviceRegistry_VerboseShowsIDAndUserName(t *testing.T) {
+	f := NewNaturalRegistryFormatter()
+
+	t.Run("name_by_user, plain name and unnamed", func(t *testing.T) {
+		entries := []homeassistant.DeviceRegistryEntry{
+			{ID: "dev1", Name: "Hue color lamp 1", NameByUser: "Kitchen Lamp", Manufacturer: "Signify", Model: "LCT015", AreaID: "kitchen"},
+			{ID: "dev2", Name: "Smart Plug"},
+			{ID: "dev3"},
+		}
+		result, err := f.FormatDeviceRegistry(context.Background(), entries, RegistryOptions{Verbose: true})
+		if err != nil {
+			t.Fatalf("FormatDeviceRegistry() error = %v", err)
+		}
+		assertHasLine(t, result, "- Kitchen Lamp (dev1) [default name: Hue color lamp 1, Signify, LCT015, area: kitchen]")
+		assertHasLine(t, result, "- Smart Plug (dev2)")
+		assertHasLine(t, result, "- Unnamed device (dev3)")
+	})
+
+	t.Run("name_by_user equal to name has no default name", func(t *testing.T) {
+		entries := []homeassistant.DeviceRegistryEntry{
+			{ID: "dev1", Name: "Lamp", NameByUser: "Lamp"},
+		}
+		result, err := f.FormatDeviceRegistry(context.Background(), entries, RegistryOptions{Verbose: true})
+		if err != nil {
+			t.Fatalf("FormatDeviceRegistry() error = %v", err)
+		}
+		assertHasLine(t, result, "- Lamp (dev1)")
+		if strings.Contains(result, "default name:") {
+			t.Errorf("output should not contain %q, got:\n%s", "default name:", result)
+		}
+	})
+
+	t.Run("entity map only", func(t *testing.T) {
+		entries := []homeassistant.DeviceRegistryEntry{
+			{ID: "dev1", Name: "Hue Bridge", Manufacturer: "Philips", Model: "BSB002"},
+		}
+		opts := RegistryOptions{
+			EntityMap: map[string][]EntityInfo{"dev1": {{EntityID: "light.hue_1"}}},
+		}
+		result, err := f.FormatDeviceRegistry(context.Background(), entries, opts)
+		if err != nil {
+			t.Fatalf("FormatDeviceRegistry() error = %v", err)
+		}
+		lines := strings.Split(result, "\n")
+		deviceIdx := slices.Index(lines, "- Hue Bridge (dev1) [Philips, BSB002]")
+		entityIdx := slices.Index(lines, "  - light.hue_1")
+		if deviceIdx < 0 || entityIdx < 0 || entityIdx < deviceIdx {
+			t.Errorf("want device line %q followed by entity line %q, got:\n%s",
+				"- Hue Bridge (dev1) [Philips, BSB002]", "  - light.hue_1", result)
+		}
+	})
 }
 
 func TestNaturalRegistryFormatter_FormatAreaRegistry_Empty(t *testing.T) {
@@ -399,5 +454,105 @@ func TestNaturalRegistryFormatter_FormatDeviceRegistry_WithEntityMap(t *testing.
 	}
 	if !strings.Contains(result, "light.hue_1") {
 		t.Errorf("FormatDeviceRegistry() should contain entity, got %q", result)
+	}
+}
+
+// deviceLines returns the output lines after the "Devices:" header.
+func deviceLines(t *testing.T, result string) []string {
+	t.Helper()
+	_, after, found := strings.Cut(result, "Devices:\n")
+	if !found {
+		t.Fatalf("output has no Devices: section, got %q", result)
+	}
+	return strings.Split(after, "\n")
+}
+
+// assertHasLine fails unless output contains want as a whole line.
+func assertHasLine(t *testing.T, output, want string) {
+	t.Helper()
+	if !slices.Contains(strings.Split(output, "\n"), want) {
+		t.Errorf("output missing line %q, got:\n%s", want, output)
+	}
+}
+
+func TestNaturalRegistryFormatter_FormatDeviceRegistry_NonVerboseCompactList(t *testing.T) {
+	f := NewNaturalRegistryFormatter()
+
+	entries := []homeassistant.DeviceRegistryEntry{
+		{ID: "dev1", Name: "Hue color lamp 1", NameByUser: "Kitchen Lamp", Manufacturer: "Signify", Model: "LCT015", AreaID: "kitchen"},
+		{ID: "dev2", Name: "Smart Plug"},
+	}
+
+	t.Run("default options list every device compactly", func(t *testing.T) {
+		result, err := f.FormatDeviceRegistry(context.Background(), entries, RegistryOptions{})
+		if err != nil {
+			t.Fatalf("FormatDeviceRegistry() error = %v", err)
+		}
+		assertHasLine(t, result, "Devices:")
+		assertHasLine(t, result, "- Kitchen Lamp (dev1)")
+		assertHasLine(t, result, "- Smart Plug (dev2)")
+		if strings.Contains(result, "[Signify") {
+			t.Errorf("compact output should not contain %q, got:\n%s", "[Signify", result)
+		}
+		if !strings.Contains(result, "Signify: 1") {
+			t.Errorf("output should keep the manufacturer breakdown %q, got:\n%s", "Signify: 1", result)
+		}
+	})
+
+	withDisabled := append(slices.Clone(entries), homeassistant.DeviceRegistryEntry{ID: "dev3", Name: "Old", DisabledBy: "user"})
+
+	t.Run("include disabled marks disabled devices", func(t *testing.T) {
+		result, err := f.FormatDeviceRegistry(context.Background(), withDisabled, RegistryOptions{IncludeDisabled: true})
+		if err != nil {
+			t.Fatalf("FormatDeviceRegistry() error = %v", err)
+		}
+		assertHasLine(t, result, "- Old (dev3) [disabled]")
+	})
+
+	t.Run("disabled devices absent without include disabled", func(t *testing.T) {
+		result, err := f.FormatDeviceRegistry(context.Background(), withDisabled, RegistryOptions{})
+		if err != nil {
+			t.Fatalf("FormatDeviceRegistry() error = %v", err)
+		}
+		if strings.Contains(result, "Old (dev3)") {
+			t.Errorf("output should not list the disabled device, got:\n%s", result)
+		}
+	})
+}
+
+func TestNaturalRegistryFormatter_FormatDeviceRegistry_CompactLineBounded(t *testing.T) {
+	f := NewNaturalRegistryFormatter()
+
+	const deviceCount = 1000
+	entries := make([]homeassistant.DeviceRegistryEntry, 0, deviceCount)
+	for i := range deviceCount {
+		entries = append(entries, homeassistant.DeviceRegistryEntry{
+			ID:           fmt.Sprintf("dev%04d", i),
+			Name:         fmt.Sprintf("Device %04d", i),
+			Manufacturer: "Acme Corp",
+			Model:        "WidgetModel",
+			AreaID:       "far_area",
+		})
+	}
+
+	result, err := f.FormatDeviceRegistry(context.Background(), entries, RegistryOptions{})
+	if err != nil {
+		t.Fatalf("FormatDeviceRegistry() error = %v", err)
+	}
+
+	lines := deviceLines(t, result)
+	if len(lines) != deviceCount {
+		t.Fatalf("want exactly %d device lines, got %d:\n%s", deviceCount, len(lines), result)
+	}
+	for i, line := range lines {
+		want := fmt.Sprintf("- Device %04d (dev%04d)", i, i)
+		if line != want {
+			t.Errorf("device line %d = %q, want %q", i, line, want)
+		}
+	}
+	for _, notWant := range []string{"WidgetModel", "far_area", "area:", "more"} {
+		if strings.Contains(result, notWant) {
+			t.Errorf("compact output should not contain %q", notWant)
+		}
 	}
 }
