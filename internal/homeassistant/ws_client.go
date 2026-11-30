@@ -561,7 +561,7 @@ var ErrRequestTimeout = errors.New("request timeout: no response received")
 // ErrMaxReconnectAttempts, errAuthFailed, a context error or errClientClosed is
 // not. Once the command was written, only replay-safe (read-only) commands are
 // re-sent after a transient failure; a state-changing command whose connection
-// drops returns an error wrapping errOutcomeUnknown, since Home Assistant may
+// drops returns an error wrapping ErrOutcomeUnknown, since Home Assistant may
 // already have applied it.
 func (c *WSClient) SendCommand(ctx context.Context, msgType string, payload map[string]any) (*WSResultMessage, error) {
 	var result *WSResultMessage
@@ -696,7 +696,7 @@ func (c *WSClient) waitForResponse(ctx context.Context, ch <-chan wsResponse) (*
 				c.logger.Error("Home Assistant rejected a reused message id (client bug)",
 					"code", result.Error.Code, "message", result.Error.Message)
 			}
-			return nil, fmt.Errorf("command failed: %s - %s", result.Error.Code, result.Error.Message)
+			return nil, fmt.Errorf("%w: %s - %s", ErrCommandRejected, result.Error.Code, result.Error.Message)
 		}
 		return result, nil
 	case <-ctx.Done():

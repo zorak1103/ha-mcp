@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	neturl "net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/logging"
@@ -148,54 +150,27 @@ func NewRESTClientWithConfig(baseURL, token string, config RESTClientConfig) *RE
 // doRequest executes an HTTP request with rate limiting and retry logic.
 // If a rate limiter is configured, it waits for permission before executing.
 // GET/HEAD retry on transient failures; other methods only on 429 and dial errors.
+// A non-idempotent request that may have reached Home Assistant but got no
+// definite answer (timeout, 500/502/503/504, dropped connection) fails with
+// ErrOutcomeUnknown, unless ctx is marked withReadOnlyRequest.
 func (c *RESTClient) doRequest(ctx context.Context, req *http.Request) (*http.Response, error) {
 	var resp *http.Response
+	// mayHaveApplied describes the last attempt only. A non-idempotent request
+	// is re-sent only after an attempt that provably was not applied (429 or
+	// dial error), so the last attempt decides the outcome.
+	var mayHaveApplied bool
 
 	attempt := 0
 	err := c.retryManager.RetryIf(ctx, func() error {
-		// The body is rewound explicitly for each retry attempt.
 		attempt++
-		if attempt > 1 && req.GetBody != nil {
-			body, bodyErr := req.GetBody()
-			if bodyErr != nil {
-				return fmt.Errorf("rewinding request body: %w", bodyErr)
-			}
-			req.Body = body
-		}
-
-		// Wait for rate limiter if configured
-		if c.limiter != nil {
-			if err := c.limiter.Wait(ctx); err != nil {
-				return fmt.Errorf("rate limiter: %w", err)
-			}
-		}
-
-		// Execute the request
-		var reqErr error
-		resp, reqErr = c.httpClient.Do(req) //nolint:bodyclose,gosec // Body is closed in all error paths below; G704 SSRF false positive
-		if reqErr != nil {
-			// Close response body if it exists
-			if resp != nil && resp.Body != nil {
-				_, _ = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
-				resp = nil
-			}
-			return reqErr
-		}
-
-		// Check for retryable status codes
-		if IsRetryableHTTPStatus(resp.StatusCode) {
-			statusCode := resp.StatusCode
-			body, _ := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			resp = nil // Clear response so caller doesn't use stale data
-			return &APIError{StatusCode: statusCode, Message: string(body)}
-		}
-
-		return nil
+		var attemptErr error
+		resp, mayHaveApplied, attemptErr = c.attemptRequest(ctx, req, attempt) //nolint:bodyclose // Body is closed in all error paths below and by the caller on success
+		return attemptErr
 	}, func(err error) bool {
 		return isRetryableRESTError(req.Method, err)
 	})
+
+	err = markRESTOutcomeUnknown(req.Method, mayHaveApplied && !isReadOnlyRequest(ctx), err)
 
 	if err != nil && resp != nil {
 		// Ensure response body is closed on error
@@ -205,6 +180,62 @@ func (c *RESTClient) doRequest(ctx context.Context, req *http.Request) (*http.Re
 	}
 
 	return resp, err
+}
+
+// attemptRequest runs one attempt of req. The returned flag reports whether
+// the request may have been applied by Home Assistant: it is false when the
+// request was never sent (no connection was obtained for it) or the error
+// proves it was not processed.
+func (c *RESTClient) attemptRequest(ctx context.Context, req *http.Request, attempt int) (resp *http.Response, mayHaveApplied bool, err error) {
+	// The body is rewound explicitly for each retry attempt.
+	if attempt > 1 && req.GetBody != nil {
+		body, bodyErr := req.GetBody()
+		if bodyErr != nil {
+			return nil, false, fmt.Errorf("rewinding request body: %w", bodyErr)
+		}
+		req.Body = body
+	}
+
+	// Wait for rate limiter if configured
+	if c.limiter != nil {
+		if limitErr := c.limiter.Wait(ctx); limitErr != nil {
+			return nil, false, fmt.Errorf("rate limiter: %w", limitErr)
+		}
+	}
+
+	// A context that ended while waiting means nothing was sent.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, false, ctxErr
+	}
+
+	// Execute the request. The transport dials on a context detached from the
+	// request, so a request context that ends while it still waits for a
+	// connection fails Do with a context error although nothing was written;
+	// only once a connection is obtained may the request reach Home Assistant.
+	var gotConn atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) }}
+	tracedReq := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	resp, err = c.httpClient.Do(tracedReq) //nolint:bodyclose,gosec // Body is closed in all error paths below; G704 SSRF false positive
+	if err != nil {
+		// Close response body if it exists
+		if resp != nil && resp.Body != nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		return nil, gotConn.Load() && !restWriteNotApplied(err), err
+	}
+
+	// Check for retryable status codes
+	if IsRetryableHTTPStatus(resp.StatusCode) {
+		statusCode := resp.StatusCode
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		// Clear response so caller doesn't use stale data
+		statusErr := &APIError{StatusCode: statusCode, Message: string(body)}
+		return nil, !restWriteNotApplied(statusErr), statusErr
+	}
+
+	return resp, true, nil
 }
 
 // CreateAutomation creates a new automation using the REST API.
@@ -834,6 +865,7 @@ func (c *RESTClient) GetConfig(ctx context.Context) (*Config, error) {
 // RenderTemplate renders a Jinja2 template using Home Assistant state.
 // Endpoint: POST /api/template
 func (c *RESTClient) RenderTemplate(ctx context.Context, template string) (string, error) {
+	ctx = withReadOnlyRequest(ctx) // a POST that only renders, never writes
 	url := fmt.Sprintf("%s/api/template", c.baseURL)
 
 	reqBody := TemplateRequest{Template: template}
@@ -933,6 +965,7 @@ func (c *RESTClient) GetLogbook(ctx context.Context, startTime, endTime string, 
 // CheckConfig validates the Home Assistant configuration.
 // Endpoint: POST /api/config/core/check_config
 func (c *RESTClient) CheckConfig(ctx context.Context) (*ConfigCheckResult, error) {
+	ctx = withReadOnlyRequest(ctx) // a POST that only validates, never writes
 	url := fmt.Sprintf("%s/api/config/core/check_config", c.baseURL)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, http.NoBody)

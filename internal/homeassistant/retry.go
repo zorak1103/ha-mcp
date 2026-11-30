@@ -235,11 +235,5 @@ func isRetryableRESTError(method string, err error) bool {
 		return IsRetryableError(err)
 	}
 
-	var apiErr *APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.StatusCode == http.StatusTooManyRequests
-	}
-
-	var opErr *net.OpError
-	return errors.As(err, &opErr) && opErr.Op == "dial"
+	return restWriteNotApplied(err)
 }

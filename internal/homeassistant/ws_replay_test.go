@@ -162,8 +162,8 @@ func TestMarkOutcomeUnknown(t *testing.T) {
 	t.Run("write connection lost is wrapped", func(t *testing.T) {
 		t.Parallel()
 		got := markOutcomeUnknown("call_service", errConnectionLost)
-		if !errors.Is(got, errOutcomeUnknown) {
-			t.Errorf("got %v, want errOutcomeUnknown", got)
+		if !errors.Is(got, ErrOutcomeUnknown) {
+			t.Errorf("got %v, want ErrOutcomeUnknown", got)
 		}
 		if !errors.Is(got, errConnectionLost) {
 			t.Errorf("got %v, want errConnectionLost preserved", got)
@@ -173,8 +173,8 @@ func TestMarkOutcomeUnknown(t *testing.T) {
 	t.Run("write wrapped connection lost is wrapped", func(t *testing.T) {
 		t.Parallel()
 		got := markOutcomeUnknown("call_service", fmt.Errorf("outer: %w", errConnectionLost))
-		if !errors.Is(got, errOutcomeUnknown) || !errors.Is(got, errConnectionLost) {
-			t.Errorf("got %v, want both errOutcomeUnknown and errConnectionLost", got)
+		if !errors.Is(got, ErrOutcomeUnknown) || !errors.Is(got, errConnectionLost) {
+			t.Errorf("got %v, want both ErrOutcomeUnknown and errConnectionLost", got)
 		}
 	})
 
@@ -195,8 +195,8 @@ func TestMarkOutcomeUnknown(t *testing.T) {
 			if got != tt.err { //nolint:errorlint // identity check is the point
 				t.Errorf("got %v, want %v unchanged", got, tt.err)
 			}
-			if errors.Is(got, errOutcomeUnknown) {
-				t.Errorf("got %v, must not be errOutcomeUnknown", got)
+			if errors.Is(got, ErrOutcomeUnknown) {
+				t.Errorf("got %v, must not be ErrOutcomeUnknown", got)
 			}
 		})
 	}
