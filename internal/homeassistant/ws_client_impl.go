@@ -46,6 +46,11 @@ var _ WSOperations = (*wsClientImpl)(nil)
 // Core State Operations
 // =============================================================================
 
+// ErrEntityNotFound is returned by GetState when no state object exists for an
+// entity. A registered but disabled entity has no state object either, so it
+// means "no state", not "not registered".
+var ErrEntityNotFound = errors.New("entity not found")
+
 // GetStates retrieves all entity states via WebSocket.
 func (c *wsClientImpl) GetStates(ctx context.Context) ([]Entity, error) {
 	result, err := c.ws.SendCommand(ctx, "get_states", nil)
@@ -74,7 +79,7 @@ func (c *wsClientImpl) GetState(ctx context.Context, entityID string) (*Entity, 
 		}
 	}
 
-	return nil, fmt.Errorf("entity not found: %s", entityID)
+	return nil, fmt.Errorf("%w: %s", ErrEntityNotFound, entityID)
 }
 
 // SetState sets the state of an entity (uses call_service internally).

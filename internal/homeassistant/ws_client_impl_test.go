@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -121,11 +122,12 @@ func TestWSClientImpl_GetState(t *testing.T) {
 	}
 
 	tests := []struct {
-		name        string
-		entityID    string
-		wantState   string
-		wantErr     bool
-		errContains string
+		name       string
+		entityID   string
+		wantState  string
+		wantErr    bool
+		wantErrIs  error
+		wantErrMsg string
 	}{
 		{
 			name:      "found entity",
@@ -133,10 +135,11 @@ func TestWSClientImpl_GetState(t *testing.T) {
 			wantState: "22.5",
 		},
 		{
-			name:        "entity not found",
-			entityID:    "sensor.nonexistent",
-			wantErr:     true,
-			errContains: "entity not found",
+			name:       "entity not found",
+			entityID:   "sensor.nonexistent",
+			wantErr:    true,
+			wantErrIs:  ErrEntityNotFound,
+			wantErrMsg: "entity not found: sensor.nonexistent",
 		},
 	}
 
@@ -160,8 +163,11 @@ func TestWSClientImpl_GetState(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected error, got nil")
 				}
-				if tt.errContains != "" && !strings.Contains(err.Error(), tt.errContains) {
-					t.Errorf("error %q does not contain %q", err.Error(), tt.errContains)
+				if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
+					t.Errorf("errors.Is(%v, %v) = false, want true", err, tt.wantErrIs)
+				}
+				if tt.wantErrMsg != "" && err.Error() != tt.wantErrMsg {
+					t.Errorf("error = %q, want %q", err.Error(), tt.wantErrMsg)
 				}
 				return
 			}
@@ -1555,6 +1561,9 @@ func TestWSClientImplWithSender_GetState_NotFound(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "entity not found") {
 		t.Errorf("error should contain 'entity not found', got: %v", err)
+	}
+	if !errors.Is(fmt.Errorf("outer: %w", err), ErrEntityNotFound) {
+		t.Errorf("errors.Is(wrapped %v, ErrEntityNotFound) = false, want true", err)
 	}
 }
 
