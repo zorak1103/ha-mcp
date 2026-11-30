@@ -137,15 +137,12 @@ func fetchDebugAutomationConfig(ctx context.Context, client homeassistant.Client
 
 	// The HA config endpoint does not return runtime state; fetch it separately.
 	// Best-effort: leave State empty on error rather than failing the whole report.
-	runtimeState := auto.State
-	if entity, stateErr := client.GetState(ctx, entityID); stateErr == nil {
-		runtimeState = entity.State
-	}
+	filled := withAutomationRuntimeState(ctx, client, *auto)
 
 	cfg := &AutomationDebugConfig{
 		EntityID:      entityID,
-		State:         runtimeState,
-		LastTriggered: auto.LastTriggered,
+		State:         filled.State,
+		LastTriggered: filled.LastTriggered,
 	}
 
 	var triggers []any

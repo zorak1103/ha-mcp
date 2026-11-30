@@ -677,6 +677,60 @@ func TestHandleDebugTrace_StateGetStateFails(t *testing.T) {
 	}
 }
 
+// TestHandleDebugTrace_LastTriggeredFromGetState verifies that the debug report reads
+// last_triggered from the GetState attributes: GetAutomation (automation/config) leaves
+// State and LastTriggered empty, as the real HA config endpoint does (#423).
+func TestHandleDebugTrace_LastTriggeredFromGetState(t *testing.T) {
+	t.Parallel()
+
+	handler := NewTraceHandlers()
+	client := &UniversalMockClient{
+		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
+			auto := mockAutomationForDebug()
+			auto.State = ""
+			auto.LastTriggered = ""
+			return auto, nil
+		},
+		GetStateFn: func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+			if entityID != "automation.morning_routine" {
+				return &homeassistant.Entity{EntityID: entityID, State: "off"}, nil
+			}
+			return &homeassistant.Entity{
+				EntityID: entityID,
+				State:    "on",
+				Attributes: map[string]any{
+					"friendly_name":  "Morning Routine",
+					"last_triggered": "2026-02-19T06:30:00Z",
+				},
+			}, nil
+		},
+		SendHACSCommandFn: func(_ context.Context, _ string, _ map[string]any) (any, error) {
+			return []any{}, nil
+		},
+		GetLogbookFn: func(_ context.Context, _, _ string, _ []string) ([]homeassistant.LogbookEntry, error) {
+			return []homeassistant.LogbookEntry{}, nil
+		},
+	}
+
+	result, err := handler.HandleManageTrace(context.Background(), client, map[string]any{
+		"action":        "debug",
+		"automation_id": "automation.morning_routine",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", result.Content[0].Text)
+	}
+
+	text := result.Content[0].Text
+	for _, want := range []string{"State: on", "Last triggered: 2026-02-19T06:30:00Z"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("expected %q in output (state and last_triggered must come from GetState)\nfull output:\n%s", want, text)
+		}
+	}
+}
+
 // TestExtractTriggerTypes verifies extraction of deduplicated trigger platform types.
 func TestExtractTriggerTypes(t *testing.T) {
 	t.Parallel()

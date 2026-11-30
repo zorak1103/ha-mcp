@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -437,6 +438,316 @@ func TestManageAutomation_Get(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// kitchenNightAutomation is what GetAutomation returns for #423's fixture: EntityID and
+// Config only, no runtime state (automation/config carries none).
+func kitchenNightAutomation() *homeassistant.Automation {
+	return &homeassistant.Automation{
+		EntityID: "automation.kitchen_night",
+		Config:   &homeassistant.AutomationConfig{ID: "kitchen_night", Alias: "Kitchen Night"},
+	}
+}
+
+// kitchenNightState returns a GetStateFn answering with state and attrs.
+func kitchenNightState(state string, attrs map[string]any) func(context.Context, string) (*homeassistant.Entity, error) {
+	return func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+		return &homeassistant.Entity{EntityID: entityID, State: state, Attributes: attrs}, nil
+	}
+}
+
+// TestManageAutomation_Get_RuntimeStateFromGetState pins #423: get reads state,
+// friendly_name and last_triggered from GetState instead of reporting a config-only
+// automation as enabled under its slug. All subtests share one *Automation; the handler
+// formats a copy, so the shared fixture stays untouched (checked under -race).
+func TestManageAutomation_Get_RuntimeStateFromGetState(t *testing.T) {
+	t.Parallel()
+
+	shared := kitchenNightAutomation()
+	attrs := map[string]any{
+		"friendly_name":  "Kitchen Night FN",
+		"last_triggered": "2026-11-01T06:30:00+00:00",
+	}
+
+	tests := []struct {
+		name      string
+		args      map[string]any
+		state     string
+		wantFirst string
+		wantJSON  bool
+	}{
+		{
+			name:      "natural by automation_id",
+			args:      map[string]any{"action": "get", "automation_id": "kitchen_night"},
+			state:     "off",
+			wantFirst: "Automation: Kitchen Night FN (disabled)",
+		},
+		{
+			name:      "natural by entity_id",
+			args:      map[string]any{"action": "get", "entity_id": "automation.kitchen_night"},
+			state:     "off",
+			wantFirst: "Automation: Kitchen Night FN (disabled)",
+		},
+		{
+			name:     "json",
+			args:     map[string]any{"action": "get", "automation_id": "kitchen_night", "format": "json"},
+			state:    "off",
+			wantJSON: true,
+		},
+		{
+			name:      "natural unavailable",
+			args:      map[string]any{"action": "get", "automation_id": "kitchen_night"},
+			state:     "unavailable",
+			wantFirst: "Automation: Kitchen Night FN (unavailable)",
+		},
+	}
+
+	t.Run("group", func(t *testing.T) {
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				client := &UniversalMockClient{
+					GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+						return shared, nil
+					},
+					GetStateFn: kitchenNightState(tt.state, attrs),
+				}
+				result, err := (&AutomationHandlers{}).handleManageAutomation(context.Background(), client, tt.args)
+				if err != nil {
+					t.Fatalf("handleManageAutomation() error = %v", err)
+				}
+				text := resultText(t, result)
+				if result.IsError {
+					t.Fatalf("unexpected error result: %s", text)
+				}
+
+				if !tt.wantJSON {
+					if line := firstLine(text); line != tt.wantFirst {
+						t.Errorf("first line = %q, want %q", line, tt.wantFirst)
+					}
+					return
+				}
+
+				var got map[string]any
+				if err := json.Unmarshal([]byte(text), &got); err != nil {
+					t.Fatalf("output is not JSON: %v\n%s", err, text)
+				}
+				want := map[string]any{
+					"state":          "off",
+					"friendly_name":  "Kitchen Night FN",
+					"last_triggered": "2026-11-01T06:30:00+00:00",
+				}
+				for key, wantVal := range want {
+					if got[key] != wantVal {
+						t.Errorf("%s = %v, want %v", key, got[key], wantVal)
+					}
+				}
+			})
+		}
+	})
+
+	if shared.State != "" || shared.FriendlyName != "" || shared.LastTriggered != "" {
+		t.Errorf("shared fixture mutated: State=%q FriendlyName=%q LastTriggered=%q",
+			shared.State, shared.FriendlyName, shared.LastTriggered)
+	}
+}
+
+// TestManageAutomation_Get_StateReads pins the cost of #423's fix: one GetState per get,
+// on the direct path without listing, and on the findAutomationByID fallback in addition
+// to that lookup's one ListAutomations (C4).
+func TestManageAutomation_Get_StateReads(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		automationID string
+		wantLists    int
+	}{
+		{name: "direct", automationID: "kitchen_night", wantLists: 0},
+		{name: "fallback by alias", automationID: "Kitchen Night", wantLists: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu        sync.Mutex
+				stateIDs  []string
+				listCalls int
+			)
+			client := &UniversalMockClient{
+				GetAutomationFn: func(_ context.Context, automationID string) (*homeassistant.Automation, error) {
+					if automationID != "kitchen_night" {
+						return nil, errors.New("automation not found")
+					}
+					return kitchenNightAutomation(), nil
+				},
+				ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					listCalls++
+					return []homeassistant.Automation{{EntityID: "automation.kitchen_night"}}, nil
+				},
+				GetStateFn: func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					stateIDs = append(stateIDs, entityID)
+					return &homeassistant.Entity{EntityID: entityID, State: "off"}, nil
+				},
+			}
+
+			args := map[string]any{"action": "get", "automation_id": tt.automationID}
+			result, err := (&AutomationHandlers{}).handleManageAutomation(context.Background(), client, args)
+			if err != nil {
+				t.Fatalf("handleManageAutomation() error = %v", err)
+			}
+			text := resultText(t, result)
+			if result.IsError {
+				t.Fatalf("unexpected error result: %s", text)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(stateIDs) != 1 || stateIDs[0] != "automation.kitchen_night" {
+				t.Errorf("GetState calls = %v, want exactly [automation.kitchen_night]", stateIDs)
+			}
+			if listCalls != tt.wantLists {
+				t.Errorf("ListAutomations calls = %d, want %d", listCalls, tt.wantLists)
+			}
+			if !strings.Contains(firstLine(text), "(disabled)") {
+				t.Errorf("first line = %q, want it to contain %q", firstLine(text), "(disabled)")
+			}
+		})
+	}
+}
+
+// TestManageAutomation_Get_StateUnknownWhenGetStateFails pins that a failed GetState never
+// fails get: natural output says "state unknown" under the config alias, JSON keeps
+// "state": "" and omits the runtime attributes. A state without friendly_name and with a
+// null last_triggered also falls back to the alias and shows no "Last triggered" (#423).
+func TestManageAutomation_Get_StateUnknownWhenGetStateFails(t *testing.T) {
+	t.Parallel()
+
+	failingState := func(context.Context, string) (*homeassistant.Entity, error) {
+		return nil, errors.New("websocket closed")
+	}
+	newClient := func(getState func(context.Context, string) (*homeassistant.Entity, error)) *UniversalMockClient {
+		return &UniversalMockClient{
+			GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+				return kitchenNightAutomation(), nil
+			},
+			GetStateFn: getState,
+		}
+	}
+	run := func(t *testing.T, client *UniversalMockClient, args map[string]any) string {
+		t.Helper()
+		result, err := (&AutomationHandlers{}).handleManageAutomation(context.Background(), client, args)
+		if err != nil {
+			t.Fatalf("handleManageAutomation() error = %v", err)
+		}
+		text := resultText(t, result)
+		if result.IsError {
+			t.Fatalf("IsError = true, want false: %s", text)
+		}
+		return text
+	}
+
+	t.Run("natural", func(t *testing.T) {
+		t.Parallel()
+
+		text := run(t, newClient(failingState), map[string]any{"action": "get", "automation_id": "kitchen_night"})
+		if line, want := firstLine(text), "Automation: Kitchen Night (state unknown)"; line != want {
+			t.Errorf("first line = %q, want %q", line, want)
+		}
+	})
+
+	t.Run("json", func(t *testing.T) {
+		t.Parallel()
+
+		text := run(t, newClient(failingState),
+			map[string]any{"action": "get", "automation_id": "kitchen_night", "format": "json"})
+		if !strings.Contains(text, `"state": ""`) {
+			t.Errorf("JSON missing %q:\n%s", `"state": ""`, text)
+		}
+		for _, key := range []string{`"friendly_name"`, `"last_triggered"`} {
+			if strings.Contains(text, key) {
+				t.Errorf("JSON must not contain %s:\n%s", key, text)
+			}
+		}
+		var got struct {
+			Config struct {
+				Alias string `json:"alias"`
+			} `json:"config"`
+		}
+		if err := json.Unmarshal([]byte(text), &got); err != nil {
+			t.Fatalf("output is not JSON: %v\n%s", err, text)
+		}
+		if got.Config.Alias != "Kitchen Night" {
+			t.Errorf("config.alias = %q, want %q", got.Config.Alias, "Kitchen Night")
+		}
+	})
+
+	t.Run("state without friendly_name and null last_triggered", func(t *testing.T) {
+		t.Parallel()
+
+		client := newClient(kitchenNightState("on", map[string]any{"last_triggered": nil}))
+		text := run(t, client, map[string]any{"action": "get", "automation_id": "kitchen_night"})
+		if line, want := firstLine(text), "Automation: Kitchen Night (enabled)"; line != want {
+			t.Errorf("first line = %q, want %q", line, want)
+		}
+		if strings.Contains(text, "Last triggered") {
+			t.Errorf("output must not show %q:\n%s", "Last triggered", text)
+		}
+	})
+}
+
+// TestManageAutomation_Get_FailedBlueprint pins D2 end to end (#404): an automation whose
+// blueprint Home Assistant could not expand comes back from automation/config with only
+// use_blueprint; get shows the runtime state, the blueprint path and the not-expanded
+// message instead of "Triggers: None".
+func TestManageAutomation_Get_FailedBlueprint(t *testing.T) {
+	t.Parallel()
+
+	const (
+		raw            = `{"id":"bp1","alias":"Motion light","use_blueprint":{"path":"homeassistant/motion_light.yaml","input":{"motion_entity":"binary_sensor.hall","light_target":{"entity_id":["light.a","light.b"]},"no_motion_wait":120,"cond":"{{ a < b }}"}}}`
+		notExpandedMsg = "Triggers, conditions and actions: defined by the blueprint, not expanded by Home Assistant (blueprint missing or inputs invalid)"
+	)
+	client := &UniversalMockClient{
+		GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+			var cfg homeassistant.AutomationConfig
+			if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+				return nil, err
+			}
+			return &homeassistant.Automation{EntityID: "automation.motion_light", Config: &cfg}, nil
+		},
+		GetStateFn: kitchenNightState("unavailable", nil),
+	}
+
+	result, err := (&AutomationHandlers{}).handleManageAutomation(context.Background(), client,
+		map[string]any{"action": "get", "automation_id": "bp1"})
+	if err != nil {
+		t.Fatalf("handleManageAutomation() error = %v", err)
+	}
+	text := resultText(t, result)
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", text)
+	}
+
+	if line, want := firstLine(text), "Automation: Motion light (unavailable)"; line != want {
+		t.Errorf("first line = %q, want %q", line, want)
+	}
+	bpAt := strings.Index(text, "Blueprint: homeassistant/motion_light.yaml\n")
+	if bpAt < 0 {
+		t.Fatalf("output missing the Blueprint line\n%s", text)
+	}
+	if msgAt := strings.Index(text, notExpandedMsg); msgAt < bpAt {
+		t.Errorf("output missing %q after the Blueprint line\n%s", notExpandedMsg, text)
+	}
+	if strings.Contains(text, "Triggers: None") {
+		t.Errorf("output must not contain %q\n%s", "Triggers: None", text)
 	}
 }
 

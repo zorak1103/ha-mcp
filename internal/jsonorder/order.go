@@ -229,7 +229,7 @@ func encode(buf *bytes.Buffer, v any, o *Order) error {
 }
 
 func encodeMap(buf *bytes.Buffer, m map[string]any, o *Order) error {
-	keys := orderedKeys(m, o)
+	keys := OrderedKeys(m, o)
 	buf.WriteByte('{')
 	for i, k := range keys {
 		if i > 0 {
@@ -260,9 +260,10 @@ func encodeSlice(buf *bytes.Buffer, s []any, o *Order) error {
 	return nil
 }
 
-// orderedKeys returns the keys of m: recorded keys present in m first (in
-// o.Keys order), then the remaining keys sorted.
-func orderedKeys(m map[string]any, o *Order) []string {
+// OrderedKeys returns the keys of m in the order Marshal emits them: recorded
+// keys present in m first (in o.Keys order, duplicates skipped), then the
+// remaining keys sorted. A nil o yields all keys sorted.
+func OrderedKeys(m map[string]any, o *Order) []string {
 	keys := make([]string, 0, len(m))
 	placed := make(map[string]struct{}, len(m))
 	if o != nil {

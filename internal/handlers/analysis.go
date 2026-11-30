@@ -913,9 +913,14 @@ func (h *AnalysisHandlers) getAutomationDependencies(ctx context.Context, client
 		return nil, err
 	}
 
+	name := automation.FriendlyName
+	if name == "" && automation.Config != nil {
+		name = automation.Config.Alias
+	}
+
 	deps := &EntityDependencies{
 		EntityID:     entityID,
-		FriendlyName: automation.FriendlyName,
+		FriendlyName: name,
 		Type:         "automation",
 		Dependencies: &DependencyCategories{},
 	}
@@ -1406,6 +1411,7 @@ func (h *AnalysisHandlers) formatRegistry(parts []string, reg *RegistryInfo) []s
 	return parts
 }
 
+// formatDeviceDetails formats the device line: name, manufacturer and model,
 // then the device id in parentheses (the id alone when nothing else is known).
 func (h *AnalysisHandlers) formatDeviceDetails(parts []string, reg *RegistryInfo) []string {
 	if reg.DeviceName == "" && reg.Manufacturer == "" && reg.Model == "" && reg.DeviceID == "" {

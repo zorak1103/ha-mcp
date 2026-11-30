@@ -247,6 +247,66 @@ func TestNaturalScriptFormatter_ModernActionKey(t *testing.T) {
 	}
 }
 
+// TestNaturalScriptFormatter_FullTargetsAndDeviceAction pins that script steps
+// list every action target (target block and legacy top-level entity_id) and
+// render device actions with their device_id (#404).
+func TestNaturalScriptFormatter_FullTargetsAndDeviceAction(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := NewNaturalScriptFormatter()
+
+	script := homeassistant.Script{
+		EntityID:     "script.targets",
+		State:        "off",
+		FriendlyName: "Targets",
+		Config: &homeassistant.ScriptConfig{
+			Alias: "Targets",
+			Sequence: []any{
+				map[string]any{
+					"action": "light.turn_on",
+					"target": map[string]any{
+						"entity_id": []any{"light.a", "light.b"},
+						"area_id":   "kitchen",
+					},
+				},
+				map[string]any{
+					"service":   "light.turn_off",
+					"entity_id": "light.c",
+				},
+				map[string]any{
+					"device_id": "d1",
+					"domain":    "light",
+					"type":      "turn_off",
+				},
+			},
+		},
+	}
+
+	result, err := f.FormatDetail(ctx, script)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, want := range []string{
+		"1. light.turn_on: light.a, light.b; area_id: kitchen\n",
+		"2. light.turn_off: light.c\n",
+	} {
+		if !strings.Contains(result, want) {
+			t.Errorf("expected %q in output, got: %s", want, result)
+		}
+	}
+	// The last step ends the output: FormatDetail trims the final newline (pinned by
+	// TestNaturalScriptFormatter_FormatDetail_Golden), so it is checked as the suffix.
+	const lastStep = "\n3. device action (domain: light, type: turn_off, device_id: d1)"
+	if !strings.HasSuffix(result, lastStep) {
+		t.Errorf("expected output to end with %q, got: %s", lastStep, result)
+	}
+	if strings.Contains(result, "more)") {
+		t.Errorf("targets must not collapse into \"more)\", got: %s", result)
+	}
+}
+
 func TestJSONScriptFormatter_FormatList(t *testing.T) {
 	ctx := context.Background()
 	f := NewJSONScriptFormatter()
@@ -377,4 +437,124 @@ func TestNaturalScriptFormatter_FormatDetail_Max(t *testing.T) {
 			t.Errorf("expected no max in output for zero Max, got: %s", result)
 		}
 	})
+}
+
+// TestNaturalScriptFormatter_FormatDetail_Golden is a guard: it pins today's natural script
+// detail output byte for byte, so later sections (targets, variables, blueprints) cannot
+// shift the plain parts.
+func TestNaturalScriptFormatter_FormatDetail_Golden(t *testing.T) {
+	t.Parallel()
+
+	f := &NaturalScriptFormatter{now: goldenNow}
+	script := homeassistant.Script{
+		EntityID:      "script.bedtime",
+		State:         "off",
+		FriendlyName:  "Bedtime",
+		LastTriggered: goldenNow.Add(-5 * time.Minute).Format(time.RFC3339),
+		Config: &homeassistant.ScriptConfig{
+			Alias:       "Bedtime",
+			Description: "Dim and wait",
+			Icon:        "mdi:bed",
+			Sequence: []any{
+				map[string]any{"action": "light.turn_off", "target": map[string]any{"entity_id": "light.bedroom"}},
+				map[string]any{"delay": "00:00:30"},
+			},
+		},
+	}
+
+	got, err := f.FormatDetail(context.Background(), script)
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+
+	want := "Script: Bedtime\n" +
+		"Mode: single | Last run: 5 mins ago\n" +
+		"Icon: mdi:bed\n" +
+		"\n" +
+		"Dim and wait\n" +
+		"\n" +
+		"Sequence (2 steps):\n" +
+		"1. light.turn_off: light.bedroom\n" +
+		"2. delay: 00:00:30"
+	if got != want {
+		t.Errorf("FormatDetail() =\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestNaturalScriptFormatter_FormatDetail_Variables pins the Variables section of the
+// natural script detail (#404): top-level variables with exact values, printed before the
+// Sequence section, which is still printed.
+func TestNaturalScriptFormatter_FormatDetail_Variables(t *testing.T) {
+	t.Parallel()
+
+	raw := `{"alias":"Vars script","variables":{"room":"kitchen","level":50,"flag":"true"},"sequence":[{"action":"light.turn_on","target":{"entity_id":"light.kitchen"}},{"delay":"00:00:05"}]}`
+	var cfg homeassistant.ScriptConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("decoding fixture: %v", err)
+	}
+
+	f := &NaturalScriptFormatter{now: goldenNow}
+	got, err := f.FormatDetail(context.Background(), homeassistant.Script{
+		EntityID: "script.vars_script", State: "off", Config: &cfg,
+	})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+
+	wantSection := "Variables (3):\n" +
+		"- room: kitchen\n" +
+		"- level: 50\n" +
+		"- flag: \"true\"\n"
+	varsAt := strings.Index(got, wantSection)
+	if varsAt < 0 {
+		t.Fatalf("FormatDetail() missing Variables section\n%s\nwant section:\n%s", got, wantSection)
+	}
+	seqAt := strings.Index(got, "Sequence (")
+	if seqAt < 0 {
+		t.Fatalf("FormatDetail() missing Sequence section\n%s", got)
+	}
+	if seqAt < varsAt {
+		t.Errorf("Variables section must come before Sequence\n%s", got)
+	}
+	if !strings.Contains(got, "1. light.turn_on: light.kitchen") {
+		t.Errorf("FormatDetail() missing first sequence step\n%s", got)
+	}
+}
+
+// TestNaturalScriptFormatter_FormatDetail_Blueprint pins the Blueprint section of the
+// natural script detail (#404, D2): a use_blueprint reference Home Assistant could not
+// expand renders its path and inputs and replaces the empty Sequence section with
+// msgScriptBlueprintNotExpanded.
+func TestNaturalScriptFormatter_FormatDetail_Blueprint(t *testing.T) {
+	t.Parallel()
+
+	raw := `{"alias":"s","use_blueprint":{"path":"homeassistant/confirmable_notification.yaml","input":{"notify_device":"d1"}},"sequence":[]}`
+	var cfg homeassistant.ScriptConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("decoding fixture: %v", err)
+	}
+
+	f := &NaturalScriptFormatter{now: goldenNow}
+	got, err := f.FormatDetail(context.Background(), homeassistant.Script{
+		EntityID: "script.s", State: "off", Config: &cfg,
+	})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+
+	from := 0
+	for _, want := range []string{
+		"Blueprint: homeassistant/confirmable_notification.yaml\n",
+		"- notify_device: d1\n",
+		msgScriptBlueprintNotExpanded,
+	} {
+		at := strings.Index(got[from:], want)
+		if at < 0 {
+			t.Fatalf("FormatDetail() missing %q after offset %d\n%s", want, from, got)
+		}
+		from += at + len(want)
+	}
+	if strings.Contains(got, "Sequence: (empty)") {
+		t.Errorf("output must not contain %q\n%s", "Sequence: (empty)", got)
+	}
 }

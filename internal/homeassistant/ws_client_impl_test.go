@@ -1814,6 +1814,37 @@ func TestWSClientImplWithSender_GetAutomation_WithPrefix(t *testing.T) {
 	}
 }
 
+// TestWSClientImplWithSender_GetAutomation_SendsOnlyConfigCommand is a guard: GetAutomation
+// sends only automation/config (never get_states) and leaves the runtime fields empty; the
+// handler fills them with one GetState (#423).
+func TestWSClientImplWithSender_GetAutomation_SendsOnlyConfigCommand(t *testing.T) {
+	t.Parallel()
+
+	var commands []string
+	mock := &mockWSClientSender{
+		sendCommandFunc: func(_ context.Context, cmdType string, _ map[string]any) (*WSResultMessage, error) {
+			commands = append(commands, cmdType)
+			return makeWSResultMsg(map[string]any{
+				"config": map[string]any{"id": "kitchen_night", "alias": "Kitchen Night"},
+			}), nil
+		},
+	}
+
+	client := newWSClientImplWithSender(mock)
+	automation, err := client.GetAutomation(context.Background(), "kitchen_night")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if len(commands) != 1 || commands[0] != "automation/config" {
+		t.Errorf("commands = %v, want exactly [automation/config]", commands)
+	}
+	if automation.State != "" || automation.FriendlyName != "" || automation.LastTriggered != "" {
+		t.Errorf("runtime fields set: State=%q FriendlyName=%q LastTriggered=%q, want all empty",
+			automation.State, automation.FriendlyName, automation.LastTriggered)
+	}
+}
+
 func TestWSClientImplWithSender_ToggleAutomation(t *testing.T) {
 	t.Parallel()
 
