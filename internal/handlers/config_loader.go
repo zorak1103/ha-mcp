@@ -15,9 +15,10 @@ import (
 
 // defaultConfigScanTimeout bounds one shared config load, and with it the
 // reference scans of analyze_entity and find_references. It must stay below the
-// HTTP server's write timeout (httpWriteTimeout in internal/mcp/server.go, 30 s):
-// a scan that outlasts it makes the server close the connection with an empty
-// reply instead of an explicit result, and leaves no time to render the response.
+// per-call budget (mcp.ToolCallBudget, which ends before the HTTP write timeout)
+// minus loadDeadlineHeadroom: a scan that outlasts the budget is cut off by the
+// server instead of delivering an explicit result, and leaves no time to render
+// the response.
 const defaultConfigScanTimeout = 25 * time.Second
 
 // loadDeadlineHeadroom is the time a load leaves its starting caller between the

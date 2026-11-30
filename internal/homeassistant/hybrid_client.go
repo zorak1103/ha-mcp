@@ -1666,6 +1666,10 @@ func (c *HybridClient) GetConfigEntry(ctx context.Context, entryID string) (*Con
 // as "<section>.<child>". A later step's top-level key overwrites an earlier
 // one. A submit failure while walking the steps is returned as an error.
 func (c *HybridClient) GetConfigEntryOptions(ctx context.Context, entryID string) (map[string]any, error) {
+	// The flow is walked only to read the options, so its POSTs (init, step
+	// submits) and the abort are read-only, never "outcome unknown".
+	ctx = withReadOnlyRequest(ctx)
+
 	// Initialize the options flow
 	result, err := c.rest.InitConfigEntryOptionsFlow(ctx, entryID)
 	if err != nil {
@@ -1676,7 +1680,7 @@ func (c *HybridClient) GetConfigEntryOptions(ctx context.Context, entryID string
 	// now: result is reassigned below and is nil on a navigation error.
 	flowID := result.FlowID
 	defer func() {
-		_ = c.rest.AbortConfigEntryOptionsFlow(context.Background(), flowID)
+		_ = c.rest.AbortConfigEntryOptionsFlow(withReadOnlyRequest(context.Background()), flowID)
 	}()
 
 	// If the response is a menu (e.g., template helpers show sensor/binary_sensor menu),

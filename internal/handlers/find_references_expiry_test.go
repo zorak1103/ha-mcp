@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
+	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
 // decodeFindReferencesJSON runs find_references with format=json and decodes the payload.
@@ -235,15 +236,14 @@ func TestHandleFindReferences_CallerDeadlineKeepsPartialHits(t *testing.T) {
 }
 
 // TestNewFindReferencesHandlers_ScanDeadlineLeavesWriteTimeoutHeadroom pins that the
-// default scan deadline ends before the server's 30s HTTP write timeout
-// (internal/mcp/server.go), leaving time to render the response; otherwise
+// default scan deadline, plus the load headroom, fits the server's per-call
+// budget (mcp.ToolCallBudget), leaving time to render the response; otherwise
 // the connection is closed with an empty reply instead of an explicit failure.
 func TestNewFindReferencesHandlers_ScanDeadlineLeavesWriteTimeoutHeadroom(t *testing.T) {
 	t.Parallel()
 
-	const httpWriteTimeout = 30 * time.Second
 	got := NewFindReferencesHandlers().scanTimeout
-	if got <= 0 || got >= httpWriteTimeout {
-		t.Errorf("default scanTimeout = %s, want 0 < timeout < %s", got, httpWriteTimeout)
+	if got <= 0 || got+loadDeadlineHeadroom > mcp.ToolCallBudget {
+		t.Errorf("default scanTimeout = %s, want 0 < timeout <= %s - %s", got, mcp.ToolCallBudget, loadDeadlineHeadroom)
 	}
 }

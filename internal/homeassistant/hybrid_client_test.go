@@ -4756,6 +4756,42 @@ func TestGetConfigEntryOptions_SubmitFailureMidWalkReturnsError(t *testing.T) {
 	}
 }
 
+// TestGetConfigEntryOptions_MarksRequestsReadOnly pins that the options-flow
+// navigation GetConfigEntryOptions runs purely to read (init, step submits,
+// abort) is marked read-only, so a timeout there is not "outcome unknown".
+func TestGetConfigEntryOptions_MarksRequestsReadOnly(t *testing.T) {
+	t.Parallel()
+
+	var initRO, submitRO, abortRO bool
+	mockREST := &mockRESTOperations{
+		initConfigEntryOptionsFlowFunc: func(ctx context.Context, _ string) (*OptionsFlowResult, error) {
+			initRO = isReadOnlyRequest(ctx)
+			return &OptionsFlowResult{
+				FlowID:     "flow-ro",
+				Type:       flowTypeForm,
+				StepID:     "init",
+				DataSchema: []OptionsFlowField{{Name: "heater", Description: map[string]any{"suggested_value": "switch.heater"}}},
+			}, nil
+		},
+		submitConfigEntryOptionsFlowStepFunc: func(ctx context.Context, _ string, _ map[string]any) (*OptionsFlowResult, error) {
+			submitRO = isReadOnlyRequest(ctx)
+			return &OptionsFlowResult{FlowID: "flow-ro", Type: "create_entry"}, nil
+		},
+		abortConfigEntryOptionsFlowFunc: func(ctx context.Context, _ string) error {
+			abortRO = isReadOnlyRequest(ctx)
+			return nil
+		},
+	}
+
+	client := NewHybridClientWithInterfaces(&mockWSOperations{}, mockREST)
+	if _, err := client.GetConfigEntryOptions(context.Background(), "config-ro"); err != nil {
+		t.Fatalf("GetConfigEntryOptions() error = %v", err)
+	}
+	if !initRO || !submitRO || !abortRO {
+		t.Errorf("read-only marker: init=%v submit=%v abort=%v, want all true", initRO, submitRO, abortRO)
+	}
+}
+
 // TestGetConfigEntryOptions_BenignWalkEndingsReturnMergedOptions pins that a
 // flow which finishes on submit (create_entry or abort) is the normal end of
 // the walk, not a failure.

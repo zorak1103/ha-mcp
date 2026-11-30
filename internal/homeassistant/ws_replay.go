@@ -6,11 +6,6 @@ import (
 	"strings"
 )
 
-// errOutcomeUnknown marks a write command that was sent but whose connection
-// closed before Home Assistant answered. Such a command is never re-sent
-// automatically, because it may already have been applied.
-var errOutcomeUnknown = errors.New("the command was sent but the connection closed before Home Assistant answered; it may or may not have been applied - check the current state before retrying")
-
 // replaySafeWSCommands lists the non-"/list" WebSocket commands that only read
 // state. Re-sending one after the connection dropped cannot duplicate a side
 // effect.
@@ -65,7 +60,7 @@ func wsRetryPredicate(msgType string) func(error) bool {
 }
 
 // markOutcomeUnknown tags a non-replay-safe command whose connection was lost
-// after it had been sent with errOutcomeUnknown (the original error stays in
+// after it had been sent with ErrOutcomeUnknown (the original error stays in
 // the chain). All other errors are returned unchanged.
 func markOutcomeUnknown(msgType string, err error) error {
 	if err == nil || isReplaySafeWSCommand(msgType) {
@@ -75,5 +70,5 @@ func markOutcomeUnknown(msgType string, err error) error {
 	if errors.As(err, &notSent) || !errors.Is(err, errConnectionLost) {
 		return err
 	}
-	return fmt.Errorf("%w: %w", errOutcomeUnknown, err)
+	return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
 }

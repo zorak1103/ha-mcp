@@ -59,8 +59,8 @@ func TestWSClient_DropAfterSend_ReplaysOnlyReads(t *testing.T) {
 				return
 			}
 
-			if !errors.Is(err, errOutcomeUnknown) {
-				t.Fatalf("SendCommand(%s) error = %v, want errOutcomeUnknown", tt.msgType, err)
+			if !errors.Is(err, ErrOutcomeUnknown) {
+				t.Fatalf("SendCommand(%s) error = %v, want ErrOutcomeUnknown", tt.msgType, err)
 			}
 			if !errors.Is(err, errConnectionLost) {
 				t.Errorf("SendCommand(%s) error = %v, want it to wrap errConnectionLost", tt.msgType, err)
@@ -117,8 +117,8 @@ func TestWSClient_DropWithMixedInFlight_ReplaysOnlyReads(t *testing.T) {
 					t.Errorf("get_states error = %v, want success after replay", res.err)
 				}
 			default:
-				if !errors.Is(res.err, errOutcomeUnknown) {
-					t.Errorf("%s error = %v, want errOutcomeUnknown", res.msgType, res.err)
+				if !errors.Is(res.err, ErrOutcomeUnknown) {
+					t.Errorf("%s error = %v, want ErrOutcomeUnknown", res.msgType, res.err)
 				}
 			}
 		case <-deadline:
@@ -153,8 +153,8 @@ func TestWSClient_WriteRequestTimeout_NotReplayed(t *testing.T) {
 	if !errors.Is(err, ErrRequestTimeout) {
 		t.Fatalf("SendCommand() error = %v, want ErrRequestTimeout", err)
 	}
-	if errors.Is(err, errOutcomeUnknown) {
-		t.Errorf("SendCommand() error = %v, must not be errOutcomeUnknown (the connection did not drop)", err)
+	if errors.Is(err, ErrOutcomeUnknown) {
+		t.Errorf("SendCommand() error = %v, must not be ErrOutcomeUnknown (the connection did not drop)", err)
 	}
 
 	// Allow a (wrong) retry to reach the server before counting.

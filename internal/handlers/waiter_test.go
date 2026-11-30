@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -403,4 +404,92 @@ func TestWaitForNewTrace(t *testing.T) {
 			t.Errorf("took %v after cancel", elapsed)
 		}
 	})
+}
+
+// errReloadRejected mimics Home Assistant explicitly rejecting the targeted reload's "id" field.
+var errReloadRejected = fmt.Errorf("%w: invalid_format - extra keys not allowed @ data['id']", homeassistant.ErrCommandRejected)
+
+func TestReloadDomainTargeted_Classification(t *testing.T) {
+	t.Parallel()
+
+	otherErr := errors.New("other reload failure")
+	tests := []struct {
+		name      string
+		configID  string
+		targeted  error // result of the call carrying data["id"]
+		full      error // result of the full reload call (data == nil)
+		want      reloadOutcome
+		wantShape []bool // per call: true = targeted (data["id"] set), false = full reload
+	}{
+		{"targeted succeeds", "cfg", nil, nil, reloadDone, []bool{true}},
+		{"rejected then full reload succeeds", "cfg", errReloadRejected, nil, reloadDone, []bool{true, false}},
+		{"rejected then full reload rejected", "cfg", errReloadRejected, errReloadRejected, reloadFailed, []bool{true, false}},
+		{"rejected then full reload other error", "cfg", errReloadRejected, otherErr, reloadPending, []bool{true, false}},
+		{"deadline exceeded does not fall back", "cfg", context.DeadlineExceeded, nil, reloadPending, []bool{true}},
+		{"request timeout does not fall back", "cfg", homeassistant.ErrRequestTimeout, nil, reloadPending, []bool{true}},
+		{"outcome unknown does not fall back", "cfg", homeassistant.ErrOutcomeUnknown, nil, reloadPending, []bool{true}},
+		{"other error does not fall back", "cfg", otherErr, nil, reloadPending, []bool{true}},
+		{"empty id goes straight to full reload (success)", "", nil, nil, reloadDone, []bool{false}},
+		{"empty id full reload rejected", "", nil, errReloadRejected, reloadFailed, []bool{false}},
+		{"empty id full reload other error", "", nil, otherErr, reloadPending, []bool{false}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var shape []bool
+			client := &UniversalMockClient{
+				CallServiceFn: func(_ context.Context, domain, service string, data map[string]any) ([]homeassistant.Entity, error) {
+					if domain != "automation" || service != "reload" {
+						t.Errorf("unexpected service call %s.%s", domain, service)
+					}
+					targeted := data != nil && data["id"] != nil
+					shape = append(shape, targeted)
+					if targeted {
+						return nil, tt.targeted
+					}
+					return nil, tt.full
+				},
+			}
+
+			got := reloadDomainTargeted(context.Background(), client, "automation", tt.configID)
+			if got != tt.want {
+				t.Errorf("outcome = %v, want %v", got, tt.want)
+			}
+			if len(shape) != len(tt.wantShape) {
+				t.Fatalf("calls = %v, want %v", shape, tt.wantShape)
+			}
+			for i := range shape {
+				if shape[i] != tt.wantShape[i] {
+					t.Errorf("call %d targeted = %v, want %v", i, shape[i], tt.wantShape[i])
+				}
+			}
+		})
+	}
+}
+
+func TestAutomationReloadNote(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		outcome     reloadOutcome
+		hasForTimer bool
+		want        string
+	}{
+		{"done without for", reloadDone, false, ""},
+		{"done with for", reloadDone, true, automationForTimerReloadWarning},
+		{"pending without for", reloadPending, false, automationReloadPendingWarning},
+		{"pending with for", reloadPending, true, automationReloadPendingWarning + automationForTimerReloadWarning},
+		{"failed without for", reloadFailed, false, automationReloadFailedWarning},
+		{"failed with for", reloadFailed, true, automationReloadFailedWarning},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := automationReloadNote(tt.outcome, tt.hasForTimer); got != tt.want {
+				t.Errorf("note = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }

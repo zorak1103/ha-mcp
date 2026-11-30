@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -553,6 +554,29 @@ func TestWSClient_WaitForResponse_Error(t *testing.T) {
 	}
 }
 
+func TestWSClient_CommandRejectedIsTyped(t *testing.T) {
+	t.Parallel()
+
+	client := NewWSClient("http://example.com", "token")
+
+	responseChan := make(chan wsResponse, 1)
+	responseChan <- wsResponse{msg: &WSResultMessage{
+		Success: false,
+		Error:   &WSError{Code: "invalid_format", Message: "extra keys"},
+	}}
+
+	_, err := client.waitForResponse(context.Background(), responseChan)
+	if !errors.Is(err, ErrCommandRejected) {
+		t.Fatalf("waitForResponse() error = %v, want ErrCommandRejected", err)
+	}
+	if !strings.Contains(err.Error(), "command failed: invalid_format - extra keys") {
+		t.Errorf("waitForResponse() error = %q, want it to contain %q", err.Error(), "command failed: invalid_format - extra keys")
+	}
+	if errors.Is(err, ErrOutcomeUnknown) {
+		t.Errorf("waitForResponse() error = %v, a rejection must not be ErrOutcomeUnknown", err)
+	}
+}
+
 func TestWSClient_WaitForResponse_RequestTimeout(t *testing.T) {
 	t.Parallel()
 
@@ -652,8 +676,8 @@ func TestWSClient_SendCommand_WriteNotConnected_NotOutcomeUnknown(t *testing.T) 
 	if err == nil {
 		t.Fatal("SendCommand() error is nil, want error")
 	}
-	if errors.Is(err, errOutcomeUnknown) {
-		t.Errorf("SendCommand() error = %v, must not be errOutcomeUnknown (nothing was sent)", err)
+	if errors.Is(err, ErrOutcomeUnknown) {
+		t.Errorf("SendCommand() error = %v, must not be ErrOutcomeUnknown (nothing was sent)", err)
 	}
 }
 

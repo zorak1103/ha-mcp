@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2336,5 +2337,378 @@ func TestTokenMinLength_RejectsShortTokens(t *testing.T) {
 	msg, _ := errMap["message"].(string)
 	if !strings.Contains(msg, "token") && !strings.Contains(msg, "Home Assistant") {
 		t.Errorf("unexpected error message for short token: %q", msg)
+	}
+}
+
+// budgetTextResult builds a one-block text result for the tool call budget tests.
+func budgetTextResult(text string, isError bool) *ToolsCallResult {
+	return &ToolsCallResult{Content: []ContentBlock{NewTextContent(text)}, IsError: isError}
+}
+
+// budgetToolRequest builds a tools/call JSON-RPC request body for toolName.
+func budgetToolRequest(t *testing.T, toolName string) []byte {
+	t.Helper()
+
+	paramsJSON, err := json.Marshal(ToolsCallParams{Name: toolName})
+	if err != nil {
+		t.Fatalf("json.Marshal(params) error = %v", err)
+	}
+	body, err := json.Marshal(Request{
+		JSONRPC: JSONRPCVersion,
+		ID:      json.RawMessage(`1`),
+		Method:  MethodToolsCall,
+		Params:  paramsJSON,
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal(request) error = %v", err)
+	}
+	return body
+}
+
+// newBudgetServer returns a server with one registered tool and the given budget.
+func newBudgetServer(handler ToolHandler, budget time.Duration) *Server {
+	return newBudgetServerWithClient(&mockHAClient{}, handler, budget)
+}
+
+// newBudgetServerWithClient is newBudgetServer with the given default client.
+func newBudgetServerWithClient(client homeassistant.Client, handler ToolHandler, budget time.Duration) *Server {
+	registry := NewRegistry()
+	registry.RegisterTool(Tool{Name: "budget_tool", InputSchema: JSONSchema{}}, handler)
+	s := newTestServer(client, registry, 8080, logging.New(logging.LevelOff))
+	s.toolCallBudget = budget
+	return s
+}
+
+// reconnectingClient is a default client that reports itself disconnected;
+// WaitForConnection returns after wait, or with the context error when ctx
+// ends first (like WSClient.WaitForConnection while it is reconnecting).
+type reconnectingClient struct {
+	*mockHAClient
+	wait time.Duration
+}
+
+func (*reconnectingClient) IsConnected() bool { return false }
+
+func (c *reconnectingClient) WaitForConnection(ctx context.Context) error {
+	select {
+	case <-time.After(c.wait):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// callBudgetTool dispatches budget_tool through handleToolsCall with ctx.
+func callBudgetTool(ctx context.Context, t *testing.T, s *Server) *Response {
+	t.Helper()
+
+	body := budgetToolRequest(t, "budget_tool")
+	var req Request
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("json.Unmarshal(request) error = %v", err)
+	}
+	httpReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", bytes.NewReader(body))
+	return s.handleToolsCall(ctx, &req, httpReq)
+}
+
+// budgetResultOf extracts the tools/call result of a successful JSON-RPC response.
+func budgetResultOf(t *testing.T, resp *Response) *ToolsCallResult {
+	t.Helper()
+
+	if resp.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error: %+v", resp.Error)
+	}
+	result, ok := resp.Result.(*ToolsCallResult)
+	if !ok {
+		t.Fatalf("Result type = %T, want *ToolsCallResult", resp.Result)
+	}
+	return result
+}
+
+// TestServer_ToolCallBudget_ResponseBeatsWriteTimeout reproduces #380: a handler
+// that only finishes once its context ends must still answer before the HTTP
+// server's write timeout closes the connection.
+func TestServer_ToolCallBudget_ResponseBeatsWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	const want = "saved (warning: reload pending)"
+	s := newBudgetServer(func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+		return budgetTextResult(want, false), nil
+	}, 100*time.Millisecond)
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(s.handleMCP))
+	ts.Config.WriteTimeout = 300 * time.Millisecond
+	ts.Start()
+	defer ts.Close()
+
+	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL,
+		bytes.NewReader(budgetToolRequest(t, "budget_tool")))
+	if err != nil {
+		t.Fatalf("NewRequestWithContext() error = %v", err)
+	}
+	httpResp, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		t.Fatalf("response lost before the write timeout: %v", err)
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", httpResp.StatusCode, http.StatusOK)
+	}
+	var rpc struct {
+		Result ToolsCallResult `json:"result"`
+		Error  *ErrorObject    `json:"error"`
+	}
+	if err := json.NewDecoder(httpResp.Body).Decode(&rpc); err != nil {
+		t.Fatalf("json.Decode() error = %v", err)
+	}
+	if rpc.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error: %+v", rpc.Error)
+	}
+	if len(rpc.Result.Content) != 1 || rpc.Result.Content[0].Text != want {
+		t.Errorf("content = %+v, want single block %q", rpc.Result.Content, want)
+	}
+}
+
+func TestServer_ToolCallBudget_ErrorGetsNote(t *testing.T) {
+	t.Parallel()
+
+	assertNote := func(t *testing.T, text string) {
+		t.Helper()
+		for _, want := range []string{"time budget", "may already have been applied"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("text %q does not contain %q", text, want)
+			}
+		}
+	}
+
+	t.Run("error result", func(t *testing.T) {
+		t.Parallel()
+
+		s := newBudgetServer(func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+			<-ctx.Done()
+			return budgetTextResult("error saving: "+ctx.Err().Error(), true), nil
+		}, 50*time.Millisecond)
+
+		result := budgetResultOf(t, callBudgetTool(context.Background(), t, s))
+		if !result.IsError {
+			t.Fatal("IsError = false, want true")
+		}
+		text := result.Content[len(result.Content)-1].Text
+		if !strings.HasPrefix(text, "error saving: ") {
+			t.Errorf("original error text lost: %q", text)
+		}
+		assertNote(t, text)
+	})
+
+	t.Run("handler error", func(t *testing.T) {
+		t.Parallel()
+
+		s := newBudgetServer(func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, 50*time.Millisecond)
+
+		resp := callBudgetTool(context.Background(), t, s)
+		if resp.Error == nil {
+			t.Fatal("expected a JSON-RPC error")
+		}
+		if !strings.Contains(resp.Error.Message, "tool execution failed") {
+			t.Errorf("original message lost: %q", resp.Error.Message)
+		}
+		assertNote(t, resp.Error.Message)
+	})
+}
+
+func TestServer_ToolCallBudget_SuccessUntouched(t *testing.T) {
+	t.Parallel()
+
+	s := newBudgetServer(func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+		<-ctx.Done()
+		return budgetTextResult("ok (warning: x)", false), nil
+	}, 50*time.Millisecond)
+
+	result := budgetResultOf(t, callBudgetTool(context.Background(), t, s))
+	if result.IsError {
+		t.Error("IsError = true, want false")
+	}
+	if len(result.Content) != 1 || result.Content[0].Text != "ok (warning: x)" {
+		t.Errorf("content = %+v, want the unchanged success text", result.Content)
+	}
+}
+
+func TestServer_ToolCallBudget_EarlyErrorUntouched(t *testing.T) {
+	t.Parallel()
+
+	s := newBudgetServer(func(context.Context, homeassistant.Client, map[string]any) (*ToolsCallResult, error) {
+		return budgetTextResult("alias is required", true), nil
+	}, time.Second)
+
+	result := budgetResultOf(t, callBudgetTool(context.Background(), t, s))
+	if !result.IsError {
+		t.Error("IsError = false, want true")
+	}
+	if len(result.Content) != 1 || result.Content[0].Text != "alias is required" {
+		t.Errorf("content = %+v, want the unchanged error text", result.Content)
+	}
+}
+
+func TestServer_ToolCallBudget_ClientCancelIsNotBudget(t *testing.T) {
+	t.Parallel()
+
+	s := newBudgetServer(func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+		return budgetTextResult(ctx.Err().Error(), true), nil
+	}, time.Second)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	result := budgetResultOf(t, callBudgetTool(ctx, t, s))
+	if text := result.Content[0].Text; strings.Contains(text, "time budget") {
+		t.Errorf("client cancellation was reported as a budget overrun: %q", text)
+	}
+}
+
+func TestServer_ToolCallBudget_HandlerSeesDeadline(t *testing.T) {
+	t.Parallel()
+
+	var (
+		deadline    time.Time
+		hasDeadline bool
+	)
+	s := newBudgetServer(func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+		deadline, hasDeadline = ctx.Deadline()
+		return budgetTextResult("ok", false), nil
+	}, 5*time.Second)
+
+	budgetResultOf(t, callBudgetTool(context.Background(), t, s))
+
+	if !hasDeadline {
+		t.Fatal("handler context has no deadline")
+	}
+	if remaining := time.Until(deadline); remaining > s.toolCallBudget {
+		t.Errorf("remaining = %s, want <= %s", remaining, s.toolCallBudget)
+	}
+}
+
+// TestServer_ToolCallBudget_CoversConnectionWait pins that the budget also
+// bounds the wait for a reconnecting default client: the call answers within
+// the budget with the budget note instead of waiting for the reconnect.
+func TestServer_ToolCallBudget_CoversConnectionWait(t *testing.T) {
+	t.Parallel()
+
+	var handlerRan atomic.Bool
+	client := &reconnectingClient{mockHAClient: &mockHAClient{}, wait: 10 * time.Second}
+	s := newBudgetServerWithClient(client, func(context.Context, homeassistant.Client, map[string]any) (*ToolsCallResult, error) {
+		handlerRan.Store(true)
+		return budgetTextResult("ok", false), nil
+	}, 100*time.Millisecond)
+
+	done := make(chan *Response, 1)
+	go func() { done <- callBudgetTool(context.Background(), t, s) }()
+
+	var resp *Response
+	select {
+	case resp = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tools/call still waiting for the reconnect after 2s (budget 100ms)")
+	}
+	if resp.Error == nil {
+		t.Fatalf("expected a JSON-RPC error, got %+v", resp.Result)
+	}
+	for _, want := range []string{"home assistant connection failed", "time budget", "may already have been applied"} {
+		if !strings.Contains(resp.Error.Message, want) {
+			t.Errorf("message %q does not contain %q", resp.Error.Message, want)
+		}
+	}
+	if handlerRan.Load() {
+		t.Error("handler ran although the client never connected")
+	}
+}
+
+// TestServer_ToolCallBudget_ConnectionWaitCancelIsNotBudget pins that a client
+// cancellation during the reconnect wait gets no budget note.
+func TestServer_ToolCallBudget_ConnectionWaitCancelIsNotBudget(t *testing.T) {
+	t.Parallel()
+
+	client := &reconnectingClient{mockHAClient: &mockHAClient{}, wait: 10 * time.Second}
+	s := newBudgetServerWithClient(client, func(context.Context, homeassistant.Client, map[string]any) (*ToolsCallResult, error) {
+		return budgetTextResult("ok", false), nil
+	}, time.Second)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	resp := callBudgetTool(ctx, t, s)
+	if resp.Error == nil {
+		t.Fatalf("expected a JSON-RPC error, got %+v", resp.Result)
+	}
+	if strings.Contains(resp.Error.Message, "time budget") {
+		t.Errorf("client cancellation was reported as a budget overrun: %q", resp.Error.Message)
+	}
+}
+
+// TestServer_ToolCallBudget_SharedWithConnectionWait pins that the handler gets
+// what is left of the budget after the connection wait, not a fresh budget.
+func TestServer_ToolCallBudget_SharedWithConnectionWait(t *testing.T) {
+	t.Parallel()
+
+	const (
+		budget = time.Second
+		wait   = 300 * time.Millisecond
+	)
+	var remaining time.Duration
+	client := &reconnectingClient{mockHAClient: &mockHAClient{}, wait: wait}
+	s := newBudgetServerWithClient(client, func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining = time.Until(deadline)
+		}
+		return budgetTextResult("ok", false), nil
+	}, budget)
+
+	budgetResultOf(t, callBudgetTool(context.Background(), t, s))
+
+	if remaining <= 0 || remaining > budget-wait+50*time.Millisecond {
+		t.Errorf("handler budget left = %s, want <= %s (budget minus the connection wait)", remaining, budget-wait)
+	}
+}
+
+// TestServer_ToolCallBudget_AnchoredAtRequestStart pins that the budget runs
+// from the request start handleMCP records, not from tools/call dispatch.
+func TestServer_ToolCallBudget_AnchoredAtRequestStart(t *testing.T) {
+	t.Parallel()
+
+	const (
+		budget = time.Second
+		spent  = 300 * time.Millisecond
+	)
+	var remaining time.Duration
+	s := newBudgetServer(func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining = time.Until(deadline)
+		}
+		return budgetTextResult("ok", false), nil
+	}, budget)
+
+	ctx := withRequestStart(context.Background(), time.Now().Add(-spent))
+	budgetResultOf(t, callBudgetTool(ctx, t, s))
+
+	if remaining <= 0 || remaining > budget-spent+50*time.Millisecond {
+		t.Errorf("handler budget left = %s, want <= %s (measured from the request start)", remaining, budget-spent)
+	}
+}
+
+func TestToolCallBudget_BelowWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	if ToolCallBudget <= 0 {
+		t.Errorf("ToolCallBudget = %s, want > 0", ToolCallBudget)
+	}
+	if headroom := httpWriteTimeout - ToolCallBudget; headroom < 2*time.Second {
+		t.Errorf("write timeout headroom = %s, want >= 2s", headroom)
 	}
 }

@@ -3184,7 +3184,7 @@ func TestManageAutomation_PatchReload(t *testing.T) {
 		client.CallServiceFn = func(_ context.Context, _, _ string, data map[string]any) ([]homeassistant.Entity, error) {
 			calls = append(calls, data)
 			if data != nil && data["id"] != nil {
-				return nil, errors.New("id field not supported on this HA version")
+				return nil, errReloadRejected
 			}
 			return nil, nil
 		}
@@ -3211,7 +3211,7 @@ func TestManageAutomation_PatchReload(t *testing.T) {
 		}
 	})
 
-	t.Run("patch reports a warning when the reload call fails", func(t *testing.T) {
+	t.Run("patch reports a warning when both reload calls are rejected", func(t *testing.T) {
 		t.Parallel()
 		client := &UniversalMockClient{}
 		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
@@ -3220,7 +3220,7 @@ func TestManageAutomation_PatchReload(t *testing.T) {
 		}
 		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
 		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			return nil, errors.New("ws down")
+			return nil, errReloadRejected
 		}
 		client.GetEntityRegistryFn = storageManagedRegistry("automation.morning_routine")
 
@@ -3233,6 +3233,73 @@ func TestManageAutomation_PatchReload(t *testing.T) {
 		}
 		if !strings.Contains(result.Content[0].Text, "reload after save failed") {
 			t.Errorf("expected reload-failed warning, got: %s", result.Content[0].Text)
+		}
+	})
+
+	t.Run("patch does not fall back to a full reload when the targeted reload times out", func(t *testing.T) {
+		t.Parallel()
+		calls := 0
+		client := &UniversalMockClient{}
+		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
+			cfg := *baseConfig
+			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
+		}
+		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
+		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
+			calls++
+			return nil, context.DeadlineExceeded
+		}
+		client.GetEntityRegistryFn = storageManagedRegistry("automation.morning_routine")
+
+		result, err := h.handleManageAutomation(fastCtx(), client, patchArgs)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result.IsError {
+			t.Fatalf("expected success (patch persisted even if reload timed out), got error: %s", result.Content[0].Text)
+		}
+		if calls != 1 {
+			t.Errorf("expected exactly 1 reload call (no full-reload fallback after a timeout), got %d", calls)
+		}
+		text := result.Content[0].Text
+		if !strings.Contains(text, "had not finished reloading") {
+			t.Errorf("expected reload-pending warning, got: %s", text)
+		}
+		if strings.Contains(text, "reload after save failed") {
+			t.Errorf("a timed-out reload is pending, not failed: %s", text)
+		}
+		if strings.Contains(text, "resets any in-flight 'for:'") {
+			t.Errorf("no for: trigger present, for: warning must not appear: %s", text)
+		}
+	})
+
+	t.Run("patch with for: triggers shows the pending and the for: warning when the reload times out", func(t *testing.T) {
+		t.Parallel()
+		client := &UniversalMockClient{}
+		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
+			cfg := *baseConfig
+			cfg.Triggers = []any{map[string]any{"trigger": "state", "entity_id": "binary_sensor.door", "to": "on", "for": "00:05:00"}}
+			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
+		}
+		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
+		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
+			return nil, context.DeadlineExceeded
+		}
+		client.GetEntityRegistryFn = storageManagedRegistry("automation.morning_routine")
+
+		result, err := h.handleManageAutomation(fastCtx(), client, patchArgs)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result.IsError {
+			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+		}
+		text := result.Content[0].Text
+		if !strings.Contains(text, "had not finished reloading") {
+			t.Errorf("expected reload-pending warning, got: %s", text)
+		}
+		if !strings.Contains(text, "resets any in-flight 'for:'") {
+			t.Errorf("expected for: timer warning, got: %s", text)
 		}
 	})
 
@@ -3514,7 +3581,7 @@ func TestManageAutomation_UpdateReload(t *testing.T) {
 		client.CallServiceFn = func(_ context.Context, _, _ string, data map[string]any) ([]homeassistant.Entity, error) {
 			calls = append(calls, data)
 			if data != nil && data["id"] != nil {
-				return nil, errors.New("id field not supported on this HA version")
+				return nil, errReloadRejected
 			}
 			return nil, nil
 		}
@@ -3541,13 +3608,13 @@ func TestManageAutomation_UpdateReload(t *testing.T) {
 		}
 	})
 
-	t.Run("update reports a warning when the reload call fails", func(t *testing.T) {
+	t.Run("update reports a warning when both reload calls are rejected", func(t *testing.T) {
 		t.Parallel()
 		client := &UniversalMockClient{}
 		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) { return makeAuto(), nil }
 		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
 		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
-			return nil, errors.New("ws down")
+			return nil, errReloadRejected
 		}
 		client.GetEntityRegistryFn = storageManagedRegistry("automation.test_automation")
 
@@ -3560,6 +3627,37 @@ func TestManageAutomation_UpdateReload(t *testing.T) {
 		}
 		if !strings.Contains(result.Content[0].Text, "reload after save failed") {
 			t.Errorf("expected reload-failed warning, got: %s", result.Content[0].Text)
+		}
+	})
+
+	t.Run("update does not fall back to a full reload when the targeted reload times out", func(t *testing.T) {
+		t.Parallel()
+		calls := 0
+		client := &UniversalMockClient{}
+		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) { return makeAuto(), nil }
+		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
+		client.CallServiceFn = func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
+			calls++
+			return nil, context.DeadlineExceeded
+		}
+		client.GetEntityRegistryFn = storageManagedRegistry("automation.test_automation")
+
+		result, err := h.handleManageAutomation(fastCtx(), client, updateArgs)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result.IsError {
+			t.Fatalf("expected success (update persisted even if reload timed out), got error: %s", result.Content[0].Text)
+		}
+		if calls != 1 {
+			t.Errorf("expected exactly 1 reload call (no full-reload fallback after a timeout), got %d", calls)
+		}
+		text := result.Content[0].Text
+		if !strings.Contains(text, "had not finished reloading") {
+			t.Errorf("expected reload-pending warning, got: %s", text)
+		}
+		if strings.Contains(text, "reload after save failed") {
+			t.Errorf("a timed-out reload is pending, not failed: %s", text)
 		}
 	})
 
@@ -3637,7 +3735,7 @@ func TestManageAutomation_CreateReload(t *testing.T) {
 		client.CallServiceFn = func(_ context.Context, _, _ string, data map[string]any) ([]homeassistant.Entity, error) {
 			calls = append(calls, data)
 			if data != nil && data["id"] != nil {
-				return nil, errors.New("id field not supported on this HA version")
+				return nil, errReloadRejected
 			}
 			return nil, nil
 		}
