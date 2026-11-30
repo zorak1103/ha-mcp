@@ -182,17 +182,6 @@ func reloadAndWaitForEntity(ctx context.Context, client homeassistant.Client, do
 	return waitForEntityAppear(ctx, client, entityID)
 }
 
-// reloadDomain triggers a config reload for the given domain so a REST-written config
-// change (update/patch) becomes immediately live and readable. Home Assistant processes
-// the reload service call synchronously, so a nil error means the new config is already
-// visible to a subsequent get. Used by update/patch handlers, which — unlike create/delete —
-// write config via REST without any other reload step.
-// Returns true when the reload service call succeeded.
-func reloadDomain(ctx context.Context, client homeassistant.Client, domain string) bool {
-	_, err := client.CallService(ctx, domain, "reload", nil)
-	return err == nil
-}
-
 // reloadOutcome classifies how the wait for a saved config ended, so callers can tell a config
 // Home Assistant could not load from one whose reload is simply not finished yet.
 type reloadOutcome int

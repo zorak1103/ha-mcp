@@ -32,12 +32,54 @@ const (
 	scriptActionPatch   = "patch"
 )
 
-// scriptReloadFailedWarning is appended to update/patch success messages when the post-write
-// script.reload service call itself fails. The config write to REST already succeeded, so the
-// change is not lost — but until a reload succeeds (manual or automatic retry), get() may keep
-// returning the pre-change config.
-const scriptReloadFailedWarning = " (warning: reload after save failed; changes may not be " +
-	"visible or active until a manual script.reload)"
+// scriptReloadPendingWarning is appended to update/patch success messages when the poll of
+// script/config ended (call budget or Smart Wait bound reached) before the new config was live.
+// Nothing is known to have failed: Home Assistant reloads a script after every config write on
+// its own, so the new config normally becomes live a moment later.
+const scriptReloadPendingWarning = " (warning: saved, but Home Assistant had not finished reloading the " +
+	"script when this call returned; it reloads it after every save on its own, so a get in the " +
+	"next seconds may still show the previous config)"
+
+// scriptLoadFailedWarning is appended to update/patch success messages when the saved config
+// became the running one but the script entity is unavailable: Home Assistant could not load it
+// (usually a validation error). The write itself succeeded.
+const scriptLoadFailedWarning = " (warning: saved, but Home Assistant could not load the new config - the script is unavailable; check the Home Assistant log for the validation error)"
+
+// scriptOrderOnlyWarning is appended to update/patch success messages when the written config
+// differs from the running one only in key order. Home Assistant compares scripts as dicts (key
+// order ignored) before it replaces one, so the previous order keeps running until Home
+// Assistant restarts.
+const scriptOrderOnlyWarning = " (warning: saved, but the change only reorders keys; Home Assistant " +
+	"compares configs without key order, so its post-save reload does not apply it - the script " +
+	"keeps running the previous order until Home Assistant restarts)"
+
+// scriptReloadNote returns the warning text for the outcome of waiting on a saved script config.
+func scriptReloadNote(outcome reloadOutcome) string {
+	switch outcome {
+	case reloadFailed:
+		return scriptLoadFailedWarning
+	case reloadPending:
+		return scriptReloadPendingWarning
+	case reloadDone:
+	}
+	return ""
+}
+
+// scriptConfigFetcher reads entityID's running config (script/config) and encodes it with
+// json.Marshal, the same path the handlers use for the pre-write encoding. It uses
+// GetScriptConfig only: GetScript also dumps every state per call. A nil config is an error.
+func scriptConfigFetcher(client homeassistant.Client, entityID string) configFetcher {
+	return func(ctx context.Context) ([]byte, error) {
+		cfg, err := client.GetScriptConfig(ctx, entityID)
+		if err != nil {
+			return nil, err
+		}
+		if cfg == nil {
+			return nil, errors.New("script has no config")
+		}
+		return json.Marshal(cfg)
+	}
+}
 
 // ScriptHandlers provides handlers for script-related MCP tools.
 type ScriptHandlers struct{}
@@ -520,8 +562,9 @@ func (h *ScriptHandlers) handleCreate(ctx context.Context, client homeassistant.
 
 	entityID, _ := normalizeScriptID(scriptID)
 	successMsg := fmt.Sprintf("Script '%s' created successfully", scriptID)
-	if _, appeared := reloadAndWaitForEntity(ctx, client, "script", entityID); !appeared {
-		successMsg += " (warning: script entity not yet visible, reload may be pending)"
+	// Home Assistant reloads the new script after the write on its own; wait for its entity.
+	if _, appeared := homeassistant.WaitForEntityAppear(ctx, client.GetState, entityID, postWritePollerConfig(ctx)); !appeared {
+		successMsg += " (warning: script entity not yet visible, Home Assistant has not loaded it yet)"
 	}
 
 	return successResult(successMsg), nil
@@ -598,9 +641,15 @@ func (h *ScriptHandlers) handleUpdate(ctx context.Context, client homeassistant.
 		return errorResult(fmt.Sprintf("script %s has no configuration to update (missing sequence)", target)), nil
 	}
 	config := *current.Config
+	// The running config's encoding, taken before applyScriptUpdateOrdered changes it: the
+	// post-save poll compares script/config against it.
+	before, err := json.Marshal(config)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error encoding current script: %v", err)), nil
+	}
 
 	// Detect no-op updates on the ordered encoding: no-op writes cause a
-	// needless script.reload.
+	// needless reload.
 	if !applyScriptUpdateOrdered(ctx, &config, args) {
 		return successResult(fmt.Sprintf("Script %s: no changes detected, skipping write (reload avoided)", target)), nil
 	}
@@ -612,16 +661,33 @@ func (h *ScriptHandlers) handleUpdate(ctx context.Context, client homeassistant.
 		return guardErr, nil
 	}
 
-	if err := client.UpdateScript(ctx, configID, config); err != nil {
+	if err = client.UpdateScript(ctx, configID, config); err != nil {
 		return scriptSaveFailure(scriptActionUpdate, scriptID, "Error updating script", err), nil
 	}
 
-	successMsg := fmt.Sprintf("Script %s updated successfully", target) +
-		keptKeysNote(config, scriptOwnedKeys)
-	if !reloadDomain(ctx, client, "script") {
-		successMsg += scriptReloadFailedWarning
+	note, err := scriptWriteNote(ctx, client, checkEntityID, before, config)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Script %s updated, but %v", target, err)), nil
 	}
-	return successResult(successMsg), nil
+	return successResult(fmt.Sprintf("Script %s updated successfully", target) +
+		keptKeysNote(config, scriptOwnedKeys) + note), nil
+}
+
+// scriptWriteNote waits until Home Assistant's own post-save reload made cfg the running config
+// of entityID (see waitForSavedConfig) and returns the warning text for the outcome. before is
+// the encoding of the running config taken before the write. A write that only reorders keys
+// skips the wait and returns scriptOrderOnlyWarning: Home Assistant ignores key order when it
+// decides whether to replace a script, so that config never goes live without a restart. Only
+// encoding cfg can fail.
+func scriptWriteNote(ctx context.Context, client homeassistant.Client, entityID string, before []byte, cfg homeassistant.ScriptConfig) (string, error) {
+	written, err := json.Marshal(cfg)
+	if err != nil {
+		return "", fmt.Errorf("encoding the saved config for the post-save check failed: %w", err)
+	}
+	if sameJSONIgnoringKeyOrder(before, written) {
+		return scriptOrderOnlyWarning, nil
+	}
+	return scriptReloadNote(waitForSavedConfig(ctx, client, entityID, scriptConfigFetcher(client, entityID), before, written)), nil
 }
 
 func (h *ScriptHandlers) handleDelete(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
@@ -768,6 +834,12 @@ func (h *ScriptHandlers) handlePatch(ctx context.Context, client homeassistant.C
 			describeScriptTarget(scriptID, entityID))), nil
 	}
 
+	// The running config's encoding for the post-save poll (see scriptWriteNote).
+	before, err := json.Marshal(current.Config)
+	if err != nil {
+		return errorResult(fmt.Sprintf("error encoding script config: %v", err)), nil
+	}
+
 	configMap, err := configToMap(current.Config)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error processing script config: %v", err)), nil
@@ -788,21 +860,24 @@ func (h *ScriptHandlers) handlePatch(ctx context.Context, client homeassistant.C
 	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
 
 	return applyPatchedScriptWrite(ctx, client, scriptID, checkEntityID, configID,
-		configMap, patchedMap, configOrder, patchedOrder, len(ops))
+		configMap, patchedMap, configOrder, patchedOrder, before, len(ops))
 }
 
 // applyPatchedScriptWrite writes the patched config to HA and returns the success result. It
 // skips the write entirely when configMap and patchedMap encode to the same bytes in their key
 // orders (configOrder, patchedOrder) — otherwise every no-op patch would trigger a needless
-// script.reload; a pure key reorder is a real change (issue #311) — and refuses to write a
+// reload; a pure key reorder is a real change (issue #311) — and refuses to write a
 // script whose id is absent from scripts.yaml, which the config API would otherwise silently
-// duplicate into an orphan entity. Mirrors applyPatchedAutomationWrite in automations.go.
+// duplicate into an orphan entity. After the write it waits for the new config to be live
+// (before is the running config's encoding taken before the patch). Mirrors
+// applyPatchedAutomationWrite in automations.go.
 func applyPatchedScriptWrite(
 	ctx context.Context,
 	client homeassistant.Client,
 	scriptID, entityID, configID string,
 	configMap, patchedMap map[string]any,
 	configOrder, patchedOrder *jsonorder.Order,
+	before []byte,
 	numOps int,
 ) (*mcp.ToolsCallResult, error) {
 	target := describeScriptTarget(scriptID, entityID)
@@ -826,11 +901,11 @@ func applyPatchedScriptWrite(
 		return scriptSaveFailure(scriptActionPatch, scriptID, "error saving patched script", err), nil
 	}
 
-	successMsg := fmt.Sprintf("Script %s patched successfully (%d operations applied)", target, numOps)
-	if !reloadDomain(ctx, client, "script") {
-		successMsg += scriptReloadFailedWarning
+	note, err := scriptWriteNote(ctx, client, entityID, before, newConfig)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Script %s patched, but %v", target, err)), nil
 	}
-	return successResult(successMsg), nil
+	return successResult(fmt.Sprintf("Script %s patched successfully (%d operations applied)", target, numOps) + note), nil
 }
 
 // =============================================================================

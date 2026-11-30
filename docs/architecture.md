@@ -43,7 +43,7 @@ ha-mcp uses a hybrid approach combining WebSocket and REST APIs:
 
 Some Home Assistant operations have limitations:
 
-- **Scripts**: REST API works, but `script.reload` service call is needed after create/update for entity to appear immediately
+- **Scripts**: REST API works; Home Assistant reloads the script after every write on its own, so the handlers poll `script/config` (update/patch) or the entity state (create) instead of calling `script.reload`
 - **Automations/Scenes**: REST API stores config, but entity may not appear until Home Assistant restart or reload
 - **Config Entry helpers**: Template, threshold, derivative, integration, and group helpers use HTTP-based Config Entry Flow (automatically handled by ha-mcp)
 - **Entity/Device Registry CREATE operations**: `manage_entity` and `manage_device` support UPDATE and DELETE but not CREATE. This is by design—entities and devices are created by integrations (Zigbee, Z-Wave, MQTT, etc.), not manually. Creating registry entries without a backing integration produces orphaned entries that cause errors. UPDATE operations (renaming, area assignment, icons, device class, enable/disable) are safe as they modify metadata only. DELETE operations are essential for cleaning up stale/orphaned entries via `query_entities` health mode and `query_devices` health mode.
