@@ -625,6 +625,22 @@ func TestManageAutomationSchema_AutomationIDExactForToggleAndTrigger(t *testing.
 	}
 }
 
+// update/patch/delete resolve exactly (issue #438): the description must keep the partial alias
+// match to get and name the exact friendly-name rule for writes.
+func TestManageAutomationSchema_AutomationIDExactForWrites(t *testing.T) {
+	t.Parallel()
+
+	desc := NewAutomationHandlers().manageAutomationTool().InputSchema.Properties["automation_id"].Description
+	for _, want := range []string{
+		"get also accepts an alias/friendly_name (case-insensitive partial match)",
+		"update/patch/delete also accept a friendly name equal to exactly one automation's",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("automation_id description must contain %q, got %q", want, desc)
+		}
+	}
+}
+
 func TestManageAutomationSchema_TriggerAction(t *testing.T) {
 	t.Parallel()
 

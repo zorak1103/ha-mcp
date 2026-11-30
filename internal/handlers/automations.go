@@ -187,7 +187,7 @@ Trigger shape: legacy types (state, numeric_state, ...) use flat keys (entity_id
 				},
 				"automation_id": {
 					Type:        "string",
-					Description: "Automation identifier. For create: optional config/storage ID (e.g. 'my_automation') — controls the REST API key, not the entity_id (HA always derives entity_id from the slugified alias). Useful when you need a stable config ID independent of the display name. For other actions: accepts the entity ID (automation.xyz), config.id (UUID), or alias/friendly_name (case-insensitive partial match); toggle/trigger take an exact entity_id or config id (no alias). Required for get/update/delete/toggle/trigger/patch unless entity_id is given.",
+					Description: "Automation identifier. For create: optional config/storage ID (e.g. 'my_automation') — controls the REST API key, not the entity_id (HA always derives entity_id from the slugified alias). Useful when you need a stable config ID independent of the display name. For other actions: accepts the entity ID (automation.xyz) or config.id (UUID); get also accepts an alias/friendly_name (case-insensitive partial match); update/patch/delete also accept a friendly name equal to exactly one automation's (case-insensitive, no partial match: a fragment or a shared name is refused with candidates); toggle/trigger take an exact entity_id or config id (no alias). Required for get/update/delete/toggle/trigger/patch unless entity_id is given.",
 				},
 				"alias": {
 					Type:        "string",
@@ -554,20 +554,21 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 		return errResult, nil
 	}
 
-	entityID, configID := normalizeAutomationID(automationID)
+	entityID, _ := normalizeAutomationID(automationID)
 
-	// Fetch current automation with fallback search
-	current, err := client.GetAutomation(ctx, configID)
+	// A write resolves its target exactly (issue #438): never through findAutomationByID's substring match.
+	current, err := resolveAutomationForWrite(ctx, client, automationID)
 	if err != nil {
-		// Fallback: try comprehensive search by entity_id, UUID, or alias
-		current, err = h.findAutomationByID(ctx, client, automationID)
-		if err != nil {
-			return errorResult(fmt.Sprintf("Error getting current automation: %v", err)), nil
-		}
+		return errorResult(fmt.Sprintf("Error getting current automation: %v", err)), nil
+	}
+	// The REST id comes from the resolved automation only, never from the typed input.
+	actualConfigID, err := automationWriteConfigID(current)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error getting current automation: %v", err)), nil
 	}
 
 	if current.Config == nil {
-		current.Config = &homeassistant.AutomationConfig{ID: configID}
+		current.Config = &homeassistant.AutomationConfig{ID: actualConfigID}
 	}
 	// The running config's encoding, taken before applyAutomationUpdateOrdered mutates it: the
 	// post-save poll compares automation/config against it.
@@ -583,14 +584,8 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 		return successResult(fmt.Sprintf("Automation '%s': no changes detected, skipping write (reload and for: timer reset avoided)", automationID)), nil
 	}
 
-	// Resolve actual config ID for REST API (may differ from entity_id suffix)
-	actualConfigID := configID
-	if current.Config.ID != "" && current.Config.ID != configID {
-		actualConfigID = current.Config.ID
-	}
-
-	// current.EntityID reflects the entity actually resolved above (findAutomationByID may have
-	// matched a different entity than a bare entityID guess). Refuse to write an automation
+	// current.EntityID reflects the entity actually resolved above (an exact friendly name or
+	// config id names a different entity than a bare entityID guess). Refuse to write an automation
 	// whose id is not present in automations.yaml: the config API silently creates a duplicate
 	// orphan entity instead of updating the existing one.
 	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
@@ -650,22 +645,14 @@ func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassist
 		return errResult, nil
 	}
 
-	_, configID := normalizeAutomationID(automationID)
-
-	// Fetch automation to resolve actual config ID
-	current, err := client.GetAutomation(ctx, configID)
+	// Resolve the target exactly (issue #438) and take its REST id from the resolved automation only.
+	current, err := resolveAutomationForWrite(ctx, client, automationID)
 	if err != nil {
-		// Fallback: try comprehensive search by entity_id, UUID, or alias
-		current, err = h.findAutomationByID(ctx, client, automationID)
-		if err != nil {
-			return errorResult(fmt.Sprintf("Error getting automation for deletion: %v", err)), nil
-		}
+		return errorResult(fmt.Sprintf("Error getting automation for deletion: %v", err)), nil
 	}
-
-	// Resolve actual config ID for REST API (may differ from entity_id suffix)
-	deleteID := configID
-	if current.Config != nil && current.Config.ID != "" && current.Config.ID != configID {
-		deleteID = current.Config.ID
+	deleteID, err := automationWriteConfigID(current)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error getting automation for deletion: %v", err)), nil
 	}
 
 	if err := client.DeleteAutomation(ctx, deleteID); err != nil {
@@ -675,7 +662,7 @@ func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassist
 		return errorResult(fmt.Sprintf("Error deleting automation: %v", err)), nil
 	}
 
-	// current.EntityID is set by both GetAutomation and findAutomationByID; the typed input
+	// current.EntityID is set by resolveAutomationForWrite; the typed input
 	// (alias, UUID) only normalizes to a usable entity ID when it already is one.
 	entityID := current.EntityID
 	if entityID == "" {
@@ -732,18 +719,15 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 	}
 	attachValueOrders(ops, mcp.ArgumentOrderFromContext(ctx).Field("operations"))
 
-	entityID, configID := normalizeAutomationID(automationID)
+	entityID, _ := normalizeAutomationID(automationID)
 
-	current, err := client.GetAutomation(ctx, configID)
+	current, err := resolveAutomationForWrite(ctx, client, automationID)
 	if err != nil {
-		current, err = h.findAutomationByID(ctx, client, automationID)
-		if err != nil {
-			return errorResult(fmt.Sprintf("error getting automation: %v", err)), nil
-		}
+		return errorResult(fmt.Sprintf("error getting automation: %v", err)), nil
 	}
 
 	if current.Config == nil {
-		current.Config = &homeassistant.AutomationConfig{ID: configID}
+		current.Config = &homeassistant.AutomationConfig{ID: current.ConfigID}
 	}
 	// The running config for the post-save check (see automationWriteNote).
 	before, err := json.Marshal(current.Config)
@@ -767,13 +751,15 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 		return dryRunPatchResult(configMap, resolvedOps, "automation", automationID, len(ops))
 	}
 
-	actualConfigID := configID
-	if current.Config.ID != "" && current.Config.ID != configID {
-		actualConfigID = current.Config.ID
+	// Looked up after the dry run on purpose: a dry run writes nothing, so it still serves a YAML
+	// automation without an id (to get the patched config to paste into its source file).
+	actualConfigID, err := automationWriteConfigID(current)
+	if err != nil {
+		return errorResult(fmt.Sprintf("error getting automation: %v", err)), nil
 	}
 
-	// current.EntityID reflects the entity actually resolved above (findAutomationByID may have
-	// matched a different entity than a bare entityID guess).
+	// current.EntityID reflects the entity actually resolved above (an exact friendly name or
+	// config id names a different entity than a bare entityID guess).
 	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
 
 	return applyPatchedAutomationWrite(ctx, client, automationID, checkEntityID, actualConfigID,
@@ -899,6 +885,9 @@ func withAutomationRuntimeState(ctx context.Context, client homeassistant.Client
 
 // findAutomationByID searches for an automation by various ID formats.
 // Search order: entity_id, config.id (UUID), alias, friendly_name (case-insensitive partial match).
+// It serves the read-only get action only and must never back a write: its substring match would
+// retarget an update, patch or delete onto an automation the caller did not name (issue #438);
+// writes use resolveAutomationForWrite.
 func (h *AutomationHandlers) findAutomationByID(ctx context.Context, client homeassistant.Client, searchID string) (*homeassistant.Automation, error) {
 	automations, err := client.ListAutomations(ctx)
 	if err != nil {

@@ -30,6 +30,9 @@ func outcomeUnknownErr() error {
 func newAutomationWriteMock(writeErr error) (*UniversalMockClient, *atomic.Int32) {
 	var serviceCalls atomic.Int32
 	m := &UniversalMockClient{}
+	m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine", FriendlyName: "Morning routine"}}, nil
+	}
 	m.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 		return &homeassistant.Automation{
 			EntityID: "automation.morning_routine",

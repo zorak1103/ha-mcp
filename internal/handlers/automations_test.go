@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -1046,6 +1047,7 @@ func TestManageAutomation_Update(t *testing.T) {
 			args: map[string]any{"action": "update", "automation_id": "test_automation", "alias": "Updated"},
 			setupClient: func() *mockAutomationClient {
 				return &mockAutomationClient{
+					automations:         []homeassistant.Automation{{EntityID: "automation.test_automation", ConfigID: "test_automation"}},
 					automation:          newExistingAutomation(),
 					getEntityRegistryFn: storageManagedRegistry("automation.test_automation"),
 				}
@@ -1057,6 +1059,7 @@ func TestManageAutomation_Update(t *testing.T) {
 			args: map[string]any{"action": "update", "entity_id": "automation.test_automation", "alias": "Updated"},
 			setupClient: func() *mockAutomationClient {
 				return &mockAutomationClient{
+					automations:         []homeassistant.Automation{{EntityID: "automation.test_automation", ConfigID: "test_automation"}},
 					automation:          newExistingAutomation(),
 					getEntityRegistryFn: storageManagedRegistry("automation.test_automation"),
 				}
@@ -1082,6 +1085,7 @@ func TestManageAutomation_Update(t *testing.T) {
 			args: map[string]any{"action": "update", "automation_id": "test_automation", "alias": "New"},
 			setupClient: func() *mockAutomationClient {
 				return &mockAutomationClient{
+					automations:         []homeassistant.Automation{{EntityID: "automation.test_automation", ConfigID: "test_automation"}},
 					automation:          newExistingAutomation(),
 					updateErr:           errors.New("failed"),
 					getEntityRegistryFn: storageManagedRegistry("automation.test_automation"),
@@ -1121,6 +1125,9 @@ func TestManageAutomation_Delete_SendsNoReload(t *testing.T) {
 
 	var calls []string
 	client := &UniversalMockClient{}
+	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		return []homeassistant.Automation{{EntityID: "automation.test", ConfigID: "test"}}, nil
+	}
 	client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 		return &homeassistant.Automation{
 			EntityID: "automation.test",
@@ -1166,7 +1173,7 @@ func TestManageAutomation_Delete_WaitsOnResolvedEntityID(t *testing.T) {
 		return nil, errors.New("automation not found")
 	}
 	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
-		return []homeassistant.Automation{{EntityID: "automation.kitchen_lights_v2"}}, nil
+		return []homeassistant.Automation{{EntityID: "automation.kitchen_lights_v2", FriendlyName: "Kitchen Lights"}}, nil
 	}
 	client.DeleteAutomationFn = func(context.Context, string) error { return nil }
 	client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
@@ -1197,6 +1204,9 @@ func TestManageAutomation_Delete_StillVisible_Warns(t *testing.T) {
 	t.Parallel()
 
 	client := &UniversalMockClient{}
+	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		return []homeassistant.Automation{{EntityID: "automation.test", ConfigID: "test"}}, nil
+	}
 	client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 		return &homeassistant.Automation{
 			EntityID: "automation.test",
@@ -1246,13 +1256,13 @@ func TestManageAutomation_Delete(t *testing.T) {
 		{
 			name:         "success",
 			args:         map[string]any{"action": "delete", "automation_id": "test_automation"},
-			client:       &mockAutomationClient{automation: defaultAutomation},
+			client:       &mockAutomationClient{automations: []homeassistant.Automation{{EntityID: "automation.test_automation", ConfigID: "test_automation"}}, automation: defaultAutomation},
 			wantContains: []string{"deleted successfully"},
 		},
 		{
 			name:         "success - entity_id alias",
 			args:         map[string]any{"action": "delete", "entity_id": "automation.test_automation"},
-			client:       &mockAutomationClient{automation: defaultAutomation},
+			client:       &mockAutomationClient{automations: []homeassistant.Automation{{EntityID: "automation.test_automation", ConfigID: "test_automation"}}, automation: defaultAutomation},
 			wantContains: []string{"deleted successfully"},
 		},
 		{
@@ -1265,7 +1275,7 @@ func TestManageAutomation_Delete(t *testing.T) {
 		{
 			name:         "error - client error",
 			args:         map[string]any{"action": "delete", "automation_id": "test"},
-			client:       &mockAutomationClient{automation: defaultAutomation, deleteErr: errors.New("failed")},
+			client:       &mockAutomationClient{automations: []homeassistant.Automation{{EntityID: "automation.test", ConfigID: "test"}}, automation: defaultAutomation, deleteErr: errors.New("failed")},
 			wantError:    true,
 			wantContains: []string{"Error deleting automation"},
 		},
@@ -1479,6 +1489,9 @@ func TestManageAutomation_Patch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1519,6 +1532,9 @@ func TestManageAutomation_Patch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1541,6 +1557,9 @@ func TestManageAutomation_Patch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1563,6 +1582,9 @@ func TestManageAutomation_Patch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1581,6 +1603,9 @@ func TestManageAutomation_Patch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1632,6 +1657,9 @@ func TestManageAutomation_SemanticPatch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1660,6 +1688,9 @@ func TestManageAutomation_SemanticPatch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1688,6 +1719,9 @@ func TestManageAutomation_SemanticPatch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1711,6 +1745,9 @@ func TestManageAutomation_SemanticPatch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -1734,6 +1771,9 @@ func TestManageAutomation_SemanticPatch(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *baseConfig
 					return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -2377,8 +2417,8 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 				// probes ConfigFileEntryExists, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("automation.test_auto"),
 			}
-			if tt.action == "toggle" {
-				// toggle resolves the input against the automation list before acting.
+			if tt.action != "get" {
+				// toggle, update and delete resolve the input against the automation list before acting.
 				client.automations = []homeassistant.Automation{{EntityID: "automation.test_auto", ConfigID: "test_auto"}}
 			}
 
@@ -2473,7 +2513,7 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 			inputID:      "1702630691980",
 			entityID:     "automation.office_light_motion",
 			configID:     "1702630691980",
-			wantGetID:    "1702630691980",
+			wantGetID:    "office_light_motion",
 			wantUpdateID: "1702630691980",
 			additionalArgs: map[string]any{
 				"alias": "Updated via Config ID",
@@ -2516,6 +2556,7 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 			}
 
 			client := &mockAutomationClient{
+				automations:   []homeassistant.Automation{{EntityID: tt.entityID, ConfigID: tt.configID}},
 				automation:    testAutomation,
 				automationMap: automationMap,
 				// Vestigial: GetEntityRegistry is no longer consulted by the write guard (which now
@@ -3214,6 +3255,7 @@ func TestManageAutomation_PatchDryRun(t *testing.T) {
 	}
 
 	client := &mockAutomationClient{
+		automations: []homeassistant.Automation{{EntityID: "automation.test", ConfigID: "test"}},
 		automationMap: map[string]*homeassistant.Automation{
 			"test": automation,
 		},
@@ -3291,7 +3333,7 @@ func TestManageAutomation_Update_MaxPreservation(t *testing.T) {
 			Max:   10,
 		},
 	}
-	client := &mockAutomationClient{automation: existing, getEntityRegistryFn: storageManagedRegistry("automation.test")}
+	client := &mockAutomationClient{automations: []homeassistant.Automation{{EntityID: "automation.test", ConfigID: "test"}}, automation: existing, getEntityRegistryFn: storageManagedRegistry("automation.test")}
 	h := &AutomationHandlers{}
 	args := map[string]any{
 		"action":        "update",
@@ -3324,7 +3366,7 @@ func TestManageAutomation_Update_MaxSet(t *testing.T) {
 		State:    "on",
 		Config:   &homeassistant.AutomationConfig{ID: "test", Alias: "Test", Mode: "parallel", Max: 10},
 	}
-	client := &mockAutomationClient{automation: existing, getEntityRegistryFn: storageManagedRegistry("automation.test")}
+	client := &mockAutomationClient{automations: []homeassistant.Automation{{EntityID: "automation.test", ConfigID: "test"}}, automation: existing, getEntityRegistryFn: storageManagedRegistry("automation.test")}
 	h := &AutomationHandlers{}
 	args := map[string]any{
 		"action":        "update",
@@ -3419,6 +3461,9 @@ func TestManageAutomation_PatchForTimerWarning(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.motion_lights", ConfigID: "motion_lights"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *withForTrigger
 					return &homeassistant.Automation{EntityID: "automation.motion_lights", Config: &cfg}, nil
@@ -3439,6 +3484,9 @@ func TestManageAutomation_PatchForTimerWarning(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.simple", ConfigID: "simple"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *withoutForTrigger
 					return &homeassistant.Automation{EntityID: "automation.simple", Config: &cfg}, nil
@@ -3460,6 +3508,9 @@ func TestManageAutomation_PatchForTimerWarning(t *testing.T) {
 				},
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.motion_lights", ConfigID: "motion_lights"}}, nil
+				}
 				m.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 					cfg := *withForTrigger
 					return &homeassistant.Automation{EntityID: "automation.motion_lights", Config: &cfg}, nil
@@ -3492,6 +3543,9 @@ func TestManageAutomation_PatchNoOp(t *testing.T) {
 
 	updateCalled := false
 	client := &UniversalMockClient{}
+	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		return []homeassistant.Automation{{EntityID: "automation.motion_lights", ConfigID: "motion_lights"}}, nil
+	}
 	client.GetAutomationFn = func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 		cfg := *baseConfig
 		return &homeassistant.Automation{EntityID: "automation.motion_lights", Config: &cfg}, nil
@@ -3552,6 +3606,7 @@ func TestManageAutomation_UpdateForTimerWarning(t *testing.T) {
 		t.Parallel()
 		h := &AutomationHandlers{}
 		client := &mockAutomationClient{
+			automations:         []homeassistant.Automation{{EntityID: "automation.motion_lights", ConfigID: "motion_lights"}},
 			automation:          makeAuto(),
 			getEntityRegistryFn: storageManagedRegistry("automation.motion_lights"),
 		}
@@ -3577,7 +3632,7 @@ func TestManageAutomation_UpdateForTimerWarning(t *testing.T) {
 		t.Parallel()
 		h := &AutomationHandlers{}
 		// resubmit the exact same alias — no net change to the config
-		client := &mockAutomationClient{automation: makeAuto()}
+		client := &mockAutomationClient{automations: []homeassistant.Automation{{EntityID: "automation.motion_lights", ConfigID: "motion_lights"}}, automation: makeAuto()}
 		args := map[string]any{
 			"action":        "update",
 			"automation_id": "motion_lights",
@@ -3634,6 +3689,9 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 		t.Parallel()
 		updateCalled := false
 		client := &UniversalMockClient{}
+		client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+			return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+		}
 		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 			cfg := *baseConfig
 			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -3665,6 +3723,9 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 		t.Parallel()
 		updateCalled := false
 		client := &UniversalMockClient{}
+		client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+			return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+		}
 		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 			cfg := *baseConfig
 			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -3695,6 +3756,9 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 	t.Run("update proceeds when the probe fails (graceful degradation)", func(t *testing.T) {
 		t.Parallel()
 		client := &UniversalMockClient{}
+		client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+			return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+		}
 		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 			cfg := *baseConfig
 			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -3720,6 +3784,9 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 		t.Parallel()
 		var probedConfigID string
 		client := &UniversalMockClient{}
+		client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+			return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
+		}
 		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 			cfg := *baseConfig
 			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
@@ -3755,6 +3822,9 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 		var probedConfigID string
 		var updateCalledWith string
 		client := &UniversalMockClient{}
+		client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+			return []homeassistant.Automation{{EntityID: "automation.office_light_motion", ConfigID: resolvedConfigID}}, nil
+		}
 		client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 			cfg := *baseConfig
 			cfg.ID = resolvedConfigID
@@ -3807,6 +3877,9 @@ func postSaveAutomationClient(t *testing.T, baseJSON string, goesLive bool, stat
 	t.Helper()
 	var live []byte
 	client := &UniversalMockClient{}
+	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		return []homeassistant.Automation{{EntityID: "automation.test_automation", ConfigID: "test_automation"}}, nil
+	}
 	client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 		raw := []byte(baseJSON)
 		if live != nil {
@@ -4071,6 +4144,9 @@ func orderedAutomationPatch(t *testing.T, cfgJSON, rawArgs string, withOrder boo
 	t.Helper()
 	var writes []string
 	client := &UniversalMockClient{}
+	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		return []homeassistant.Automation{{EntityID: "automation.heating", ConfigID: "heating", FriendlyName: "Heating"}}, nil
+	}
 	client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
 		var cfg homeassistant.AutomationConfig
 		if err := json.Unmarshal([]byte(cfgJSON), &cfg); err != nil {
@@ -4547,4 +4623,213 @@ func TestManageAutomation_Create_FindsEntityByConfigID(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Errorf("create took %v; it must return once the entity is listed, not wait for the budget", elapsed)
 	}
+}
+
+// TestManageAutomation_WriteTargetsExactly pins issue #438: update, patch and delete act only on
+// an automation named exactly (entity_id, config id or a unique exact friendly name); a partial or
+// ambiguous name, or a failed listing, is refused before anything is written.
+func TestManageAutomation_WriteTargetsExactly(t *testing.T) {
+	t.Parallel()
+
+	actions := []struct {
+		action string
+		extra  map[string]any
+	}{
+		{action: "update", extra: map[string]any{"description": "x"}},
+		{action: "patch", extra: map[string]any{"operations": []any{
+			map[string]any{"op": "replace", "path": "/description", "value": "x"},
+		}}},
+		{action: "delete"},
+	}
+	refusals := []struct {
+		name    string
+		input   string
+		listErr error
+		want    []string
+	}{
+		{name: "partial name", input: "wake", want: []string{"did you mean automation.wake_up"}},
+		{name: "ambiguous exact name", input: "Night", want: []string{"automation.dup_a", "automation.dup_b"}},
+		{name: "list error", input: "automation.wake_up", listErr: errors.New("boom"), want: []string{"boom"}},
+	}
+
+	for _, a := range actions {
+		for _, rc := range refusals {
+			t.Run(a.action+"/"+rc.name, func(t *testing.T) {
+				t.Parallel()
+				client, writes := exactWriteClient(rc.listErr)
+				result := runExactWrite(t, client, a.action, rc.input, a.extra)
+				if !result.IsError {
+					t.Fatalf("expected refusal, got success: %s", result.Content[0].Text)
+				}
+				for _, want := range rc.want {
+					if !strings.Contains(result.Content[0].Text, want) {
+						t.Errorf("error %q does not contain %q", result.Content[0].Text, want)
+					}
+				}
+				if got := writes(); len(got) != 0 {
+					t.Errorf("writes = %v, want none", got)
+				}
+			})
+		}
+	}
+
+	t.Run("delete by exact friendly name", func(t *testing.T) {
+		t.Parallel()
+		client, writes := exactWriteClient(nil)
+		result := runExactWrite(t, client, "delete", "Wake Up Weekend", nil)
+		if result.IsError {
+			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+		}
+		if got := writes(); !slices.Equal(got, []string{"delete 1002"}) {
+			t.Errorf("writes = %v, want [delete 1002]", got)
+		}
+	})
+
+	t.Run("update by entity_id", func(t *testing.T) {
+		t.Parallel()
+		client, writes := exactWriteClient(nil)
+		result := runExactWrite(t, client, "update", "automation.wake_up", map[string]any{"description": "x"})
+		if result.IsError {
+			t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+		}
+		if got := writes(); !slices.Equal(got, []string{"update 1001"}) {
+			t.Errorf("writes = %v, want [update 1001]", got)
+		}
+	})
+}
+
+// exactWriteClient serves writeResolverFixture (listErr, when set, fails the listing) and records
+// every UpdateAutomation/DeleteAutomation call as "<verb> <config id>".
+func exactWriteClient(listErr error) (*UniversalMockClient, func() []string) {
+	return exactWriteClientFor(writeResolverFixture(), listErr, false)
+}
+
+// exactWriteClientFor is exactWriteClient over listing; blankConfigID makes GetAutomation return a
+// config without an id, as Home Assistant does for a YAML automation without one.
+func exactWriteClientFor(listing []homeassistant.Automation, listErr error, blankConfigID bool) (*UniversalMockClient, func() []string) {
+	var mu sync.Mutex
+	var writes []string
+	record := func(entry string) {
+		mu.Lock()
+		defer mu.Unlock()
+		writes = append(writes, entry)
+	}
+	client := &UniversalMockClient{
+		ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+			if listErr != nil {
+				return nil, listErr
+			}
+			return slices.Clone(listing), nil
+		},
+		GetAutomationFn: func(_ context.Context, id string) (*homeassistant.Automation, error) {
+			for _, a := range listing {
+				if a.EntityID == automationEntityPrefix+id {
+					cfgID := a.ConfigID
+					if blankConfigID {
+						cfgID = ""
+					}
+					return &homeassistant.Automation{
+						EntityID:     a.EntityID,
+						FriendlyName: a.FriendlyName,
+						Config:       &homeassistant.AutomationConfig{ID: cfgID, Alias: a.FriendlyName, Description: "old"},
+					}, nil
+				}
+			}
+			return nil, errors.New("automation not found")
+		},
+		UpdateAutomationFn: func(_ context.Context, id string, _ homeassistant.AutomationConfig) error {
+			record("update " + id)
+			return nil
+		},
+		DeleteAutomationFn: func(_ context.Context, id string) error {
+			record("delete " + id)
+			return nil
+		},
+		GetStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
+			return nil, errors.New("entity not found")
+		},
+	}
+	return client, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(writes)
+	}
+}
+
+func runExactWrite(t *testing.T, client *UniversalMockClient, action, automationID string, extra map[string]any) *mcp.ToolsCallResult {
+	t.Helper()
+	args := map[string]any{"action": action, "automation_id": automationID}
+	maps.Copy(args, extra)
+	ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+	result, err := (&AutomationHandlers{}).handleManageAutomation(ctx, client, args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return result
+}
+
+// TestManageAutomation_WriteRESTIDFromResolvedAutomation pins that update, patch and delete take the
+// REST config id only from the resolved automation (its config, else its listed config id), never
+// from the typed input: a YAML automation without an id is refused, because the input's slug can be
+// another automation's config id.
+func TestManageAutomation_WriteRESTIDFromResolvedAutomation(t *testing.T) {
+	t.Parallel()
+
+	patchOps := map[string]any{"operations": []any{
+		map[string]any{"op": "replace", "path": "/description", "value": "x"},
+	}}
+
+	t.Run("listed config id when the fetched config has none", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			action string
+			input  string
+			extra  map[string]any
+			want   string
+		}{
+			{action: "update", input: "Wake Up", extra: map[string]any{"description": "x"}, want: "update 1001"},
+			{action: "patch", input: "Wake Up", extra: patchOps, want: "update 1001"},
+			{action: "delete", input: "Wake Up Weekend", want: "delete 1002"},
+		}
+		for _, c := range cases {
+			client, writes := exactWriteClientFor(writeResolverFixture(), nil, true)
+			result := runExactWrite(t, client, c.action, c.input, c.extra)
+			if result.IsError {
+				t.Errorf("%s: expected success, got error: %s", c.action, result.Content[0].Text)
+				continue
+			}
+			if got := writes(); !slices.Equal(got, []string{c.want}) {
+				t.Errorf("%s: writes = %v, want [%s]", c.action, got, c.want)
+			}
+		}
+	})
+
+	t.Run("yaml automation without id is refused", func(t *testing.T) {
+		t.Parallel()
+		// automation.wake_up has no config id; another automation's config id is "wake_up", so
+		// falling back to the typed slug would write or delete that other automation.
+		listing := []homeassistant.Automation{
+			{EntityID: "automation.wake_up", FriendlyName: "Wake up"},
+			{EntityID: "automation.morning", FriendlyName: "Morning", ConfigID: "wake_up"},
+		}
+		for _, action := range []string{"update", "patch", "delete"} {
+			extra := map[string]any{"description": "x"}
+			switch action {
+			case "patch":
+				extra = patchOps
+			case "delete":
+				extra = nil
+			}
+			client, writes := exactWriteClientFor(listing, nil, true)
+			result := runExactWrite(t, client, action, "automation.wake_up", extra)
+			if !result.IsError {
+				t.Errorf("%s: expected refusal, got success: %s", action, result.Content[0].Text)
+			} else if !strings.Contains(result.Content[0].Text, "no config id") {
+				t.Errorf("%s: error %q should say the automation has no config id", action, result.Content[0].Text)
+			}
+			if got := writes(); len(got) != 0 {
+				t.Errorf("%s: writes = %v, want none", action, got)
+			}
+		}
+	})
 }
