@@ -17,6 +17,10 @@ import (
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
+// scriptDeleteVisibleWarning is appended to a delete success message when the entity is still
+// readable after the wait: HA drops it on its own after a storage delete, no reload is issued.
+const scriptDeleteVisibleWarning = " (warning: script entity may still be visible; Home Assistant removes it on its own shortly after the delete - if it persists, call script.reload)"
+
 // Script action constants.
 const (
 	scriptActionList    = "list"
@@ -459,6 +463,16 @@ func describeScriptTarget(scriptID, entityID string) string {
 	return fmt.Sprintf("'%s' (%s)", scriptID, entityID)
 }
 
+// scriptSaveFailure builds the error result of a failed create, update or patch write: the
+// unknown-outcome message when the write may have been applied, otherwise "<prefix>: <err>"
+// with the usual enrichment. Mirrors automationSaveFailure.
+func scriptSaveFailure(action, scriptID, prefix string, err error) *mcp.ToolsCallResult {
+	if res, ok := writeOutcomeUnknownResult(scriptWriteKind, action, scriptID, err); ok {
+		return res
+	}
+	return errorResult(enrichConfigError(fmt.Sprintf("%s: %v", prefix, err), err, scriptErrorHints))
+}
+
 func (h *ScriptHandlers) handleCreate(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
 	scriptID, ok := args["script_id"].(string)
 	if !ok || scriptID == "" {
@@ -501,7 +515,7 @@ func (h *ScriptHandlers) handleCreate(ctx context.Context, client homeassistant.
 	config.KeyOrder = scriptArgsOrder(nil, mcp.ArgumentOrderFromContext(ctx), args)
 
 	if err := client.CreateScript(ctx, scriptID, config); err != nil {
-		return errorResult(fmt.Sprintf("Error creating script: %v", err)), nil
+		return scriptSaveFailure(scriptActionCreate, scriptID, "Error creating script", err), nil
 	}
 
 	entityID, _ := normalizeScriptID(scriptID)
@@ -599,8 +613,7 @@ func (h *ScriptHandlers) handleUpdate(ctx context.Context, client homeassistant.
 	}
 
 	if err := client.UpdateScript(ctx, configID, config); err != nil {
-		msg := fmt.Sprintf("Error updating script: %v", err)
-		return errorResult(enrichConfigError(msg, err, scriptErrorHints)), nil
+		return scriptSaveFailure(scriptActionUpdate, scriptID, "Error updating script", err), nil
 	}
 
 	successMsg := fmt.Sprintf("Script %s updated successfully", target) +
@@ -620,18 +633,17 @@ func (h *ScriptHandlers) handleDelete(ctx context.Context, client homeassistant.
 	// Normalize ID to handle prefix variations - use configID for REST API
 	entityID, configID := normalizeScriptID(scriptID)
 
-	viaRegistry, errMsg := deleteScriptWithRegistryFallback(ctx, client, configID, entityID)
-	if errMsg != "" {
-		return errorResult(errMsg), nil
+	viaRegistry, failure := deleteScriptWithRegistryFallback(ctx, client, scriptID, configID, entityID)
+	if failure != nil {
+		return failure, nil
 	}
 
-	_, _ = client.CallService(ctx, "script", "reload", nil)
 	successMsg := fmt.Sprintf("Script '%s' deleted successfully", scriptID)
 	if viaRegistry {
 		successMsg += " (removed via entity registry; script was not storage-managed)"
 	}
 	if !waitForEntityDisappear(ctx, client, entityID) {
-		successMsg += " (warning: script entity may still be visible until reload completes)"
+		successMsg += scriptDeleteVisibleWarning
 	}
 
 	return successResult(successMsg), nil
@@ -642,19 +654,23 @@ func (h *ScriptHandlers) handleDelete(ctx context.Context, client homeassistant.
 // config API only knows storage-managed scripts; YAML-defined or orphan-duplicate scripts
 // (entity object_id differs from the storage key) 404/400 here even though the entity exists
 // and is readable via get/list. Returns viaRegistry=true if the fallback path was used,
-// or a non-empty errMsg describing the failure.
-func deleteScriptWithRegistryFallback(ctx context.Context, client homeassistant.Client, configID, entityID string) (viaRegistry bool, errMsg string) {
+// or a non-nil failure result. An unknown outcome is reported before the not-found check: the
+// delete may have been applied, and its cause text can mention "not found" (a proxy error page).
+func deleteScriptWithRegistryFallback(ctx context.Context, client homeassistant.Client, scriptID, configID, entityID string) (viaRegistry bool, failure *mcp.ToolsCallResult) {
 	err := client.DeleteScript(ctx, configID)
 	if err == nil {
-		return false, ""
+		return false, nil
+	}
+	if res, ok := writeOutcomeUnknownResult(scriptWriteKind, scriptActionDelete, scriptID, err); ok {
+		return false, res
 	}
 	if !isNotFoundError(err) {
-		return false, fmt.Sprintf("Error deleting script: %v", err)
+		return false, errorResult(fmt.Sprintf("Error deleting script: %v", err))
 	}
 	if regErr := deleteScriptViaRegistry(ctx, client, entityID); regErr != nil {
-		return false, fmt.Sprintf("Error deleting script: %v (registry fallback also failed: %v)", err, regErr)
+		return false, errorResult(fmt.Sprintf("Error deleting script: %v (registry fallback also failed: %v)", err, regErr))
 	}
-	return true, ""
+	return true, nil
 }
 
 // isNotFoundError reports whether err indicates the target resource does not exist. Covers
@@ -807,8 +823,7 @@ func applyPatchedScriptWrite(
 	newConfig.KeyOrder = patchedOrder
 
 	if err := client.UpdateScript(ctx, configID, newConfig); err != nil {
-		msg := fmt.Sprintf("error saving patched script: %v", err)
-		return errorResult(enrichConfigError(msg, err, scriptErrorHints)), nil
+		return scriptSaveFailure(scriptActionPatch, scriptID, "error saving patched script", err), nil
 	}
 
 	successMsg := fmt.Sprintf("Script %s patched successfully (%d operations applied)", target, numOps)

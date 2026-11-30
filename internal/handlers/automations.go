@@ -487,39 +487,11 @@ func (h *AutomationHandlers) handleCreate(ctx context.Context, client homeassist
 	return successResult(successMsg), nil
 }
 
-// automationOutcomeUnknownResult reports a write that may already have been
-// applied (err wraps homeassistant.ErrOutcomeUnknown) as an error result that
-// tells the caller to check the automation before retrying. It returns
-// (nil, false) for every other error so callers keep their existing error text.
-func automationOutcomeUnknownResult(action, automationID string, err error) (*mcp.ToolsCallResult, bool) {
-	if !errors.Is(err, homeassistant.ErrOutcomeUnknown) {
-		return nil, false
-	}
-	cause := ""
-	if c := outcomeUnknownCause(err); c != "" {
-		cause = " (" + c + ")"
-	}
-	return errorResult(fmt.Sprintf("Automation '%s': %s outcome unknown - Home Assistant did not confirm the write%s. "+
-		"The change may already be applied: check it with manage_automation action=get before retrying. "+
-		"get shows the change only after Home Assistant has reloaded the automation, which can take several seconds, "+
-		"so re-check after a short wait (a blind retry of create can add a duplicate)",
-		automationID, action, cause)), true
-}
-
-// outcomeUnknownCause returns err's text without homeassistant.ErrOutcomeUnknown's
-// own sentence, which the outcome-unknown result already says in its own words.
-func outcomeUnknownCause(err error) string {
-	sentinel := homeassistant.ErrOutcomeUnknown.Error()
-	text := strings.Replace(err.Error(), sentinel+": ", "", 1)
-	text = strings.Replace(text, sentinel, "", 1)
-	return strings.TrimSuffix(strings.TrimSpace(text), ":")
-}
-
 // automationSaveFailure builds the error result of a failed create, update or
 // patch write: the unknown-outcome message when the write may have been
 // applied, otherwise "<prefix>: <err>" with the usual enrichment.
 func automationSaveFailure(action, automationID, prefix string, err error) *mcp.ToolsCallResult {
-	if res, ok := automationOutcomeUnknownResult(action, automationID, err); ok {
+	if res, ok := writeOutcomeUnknownResult(automationWriteKind, action, automationID, err); ok {
 		return res
 	}
 	return errorResult(enrichAutomationError(fmt.Sprintf("%s: %v", prefix, err), err))
@@ -624,7 +596,7 @@ func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassist
 	}
 
 	if err := client.DeleteAutomation(ctx, deleteID); err != nil {
-		if res, ok := automationOutcomeUnknownResult(automationActionDelete, automationID, err); ok {
+		if res, ok := writeOutcomeUnknownResult(automationWriteKind, automationActionDelete, automationID, err); ok {
 			return res, nil
 		}
 		return errorResult(fmt.Sprintf("Error deleting automation: %v", err)), nil
