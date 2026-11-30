@@ -2,8 +2,8 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -406,65 +406,233 @@ func TestWaitForNewTrace(t *testing.T) {
 	})
 }
 
-// errReloadRejected mimics Home Assistant explicitly rejecting the targeted reload's "id" field.
-var errReloadRejected = fmt.Errorf("%w: invalid_format - extra keys not allowed @ data['id']", homeassistant.ErrCommandRejected)
-
-func TestReloadDomainTargeted_Classification(t *testing.T) {
+func TestPostWritePollerConfig(t *testing.T) {
 	t.Parallel()
 
-	otherErr := errors.New("other reload failure")
+	wc := mcp.WaitConfig{Timeout: 3 * time.Second, PollInterval: 7 * time.Millisecond}
 	tests := []struct {
-		name      string
-		configID  string
-		targeted  error // result of the call carrying data["id"]
-		full      error // result of the full reload call (data == nil)
-		want      reloadOutcome
-		wantShape []bool // per call: true = targeted (data["id"] set), false = full reload
+		name     string
+		deadline time.Duration // 0: no deadline
+		minWant  time.Duration
+		maxWant  time.Duration
 	}{
-		{"targeted succeeds", "cfg", nil, nil, reloadDone, []bool{true}},
-		{"rejected then full reload succeeds", "cfg", errReloadRejected, nil, reloadDone, []bool{true, false}},
-		{"rejected then full reload rejected", "cfg", errReloadRejected, errReloadRejected, reloadFailed, []bool{true, false}},
-		{"rejected then full reload other error", "cfg", errReloadRejected, otherErr, reloadPending, []bool{true, false}},
-		{"deadline exceeded does not fall back", "cfg", context.DeadlineExceeded, nil, reloadPending, []bool{true}},
-		{"request timeout does not fall back", "cfg", homeassistant.ErrRequestTimeout, nil, reloadPending, []bool{true}},
-		{"outcome unknown does not fall back", "cfg", homeassistant.ErrOutcomeUnknown, nil, reloadPending, []bool{true}},
-		{"other error does not fall back", "cfg", otherErr, nil, reloadPending, []bool{true}},
-		{"empty id goes straight to full reload (success)", "", nil, nil, reloadDone, []bool{false}},
-		{"empty id full reload rejected", "", nil, errReloadRejected, reloadFailed, []bool{false}},
-		{"empty id full reload other error", "", nil, otherErr, reloadPending, []bool{false}},
+		{"no deadline uses the Smart Wait timeout", 0, wc.Timeout, wc.Timeout},
+		{"deadline in 10s leaves the headroom", 10 * time.Second, 7900 * time.Millisecond, 8 * time.Second},
+		{"deadline inside the headroom floors at 0", 1 * time.Second, 0, 0},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			var shape []bool
-			client := &UniversalMockClient{
-				CallServiceFn: func(_ context.Context, domain, service string, data map[string]any) ([]homeassistant.Entity, error) {
-					if domain != "automation" || service != "reload" {
-						t.Errorf("unexpected service call %s.%s", domain, service)
-					}
-					targeted := data != nil && data["id"] != nil
-					shape = append(shape, targeted)
-					if targeted {
-						return nil, tt.targeted
-					}
-					return nil, tt.full
-				},
+			ctx := mcp.WithWaitConfig(context.Background(), wc)
+			if tt.deadline > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.deadline)
+				defer cancel()
 			}
+			got := postWritePollerConfig(ctx)
+			if got.Timeout < tt.minWant || got.Timeout > tt.maxWant {
+				t.Errorf("Timeout = %v, want within [%v, %v]", got.Timeout, tt.minWant, tt.maxWant)
+			}
+			if got.PollInterval != wc.PollInterval {
+				t.Errorf("PollInterval = %v, want %v", got.PollInterval, wc.PollInterval)
+			}
+		})
+	}
+}
 
-			got := reloadDomainTargeted(context.Background(), client, "automation", tt.configID)
+// fetchStep is one scripted answer of a configFetcher.
+type fetchStep struct {
+	body string
+	err  error
+}
+
+// scriptedFetcher answers with steps in order and repeats the last one forever, counting calls.
+func scriptedFetcher(steps []fetchStep, calls *atomic.Int32) configFetcher {
+	return func(context.Context) ([]byte, error) {
+		i := int(calls.Add(1)) - 1
+		if i >= len(steps) {
+			i = len(steps) - 1
+		}
+		if steps[i].err != nil {
+			return nil, steps[i].err
+		}
+		return []byte(steps[i].body), nil
+	}
+}
+
+func TestWaitForConfigLive(t *testing.T) {
+	t.Parallel()
+
+	const (
+		before  = `{"id":"a","mode":"single"}`
+		written = `{"id":"a","mode":"queued"}`
+		newCfg  = `{"mode":"queued","id":"a"}` // HA's own key order: differs from both
+	)
+	errFetch := errors.New("fetch failed")
+	tests := []struct {
+		name     string
+		steps    []fetchStep
+		canceled bool
+		want     reloadOutcome
+		minCalls int32
+		maxCalls int32 // 0: no upper bound
+		maxTime  time.Duration
+	}{
+		{"old twice then new", []fetchStep{{body: before}, {body: before}, {body: newCfg}}, false, reloadDone, 3, 3, 0},
+		{"written on the first poll", []fetchStep{{body: written}}, false, reloadDone, 1, 1, 0},
+		{"errors keep polling", []fetchStep{{err: errFetch}, {err: errFetch}, {body: newCfg}}, false, reloadDone, 3, 3, 0},
+		{"old forever is pending", []fetchStep{{body: before}}, false, reloadPending, 2, 0, 300 * time.Millisecond},
+		{"canceled ctx is pending", []fetchStep{{body: newCfg}}, true, reloadPending, 0, 1, 50 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 200 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+			if tt.canceled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			var calls atomic.Int32
+			start := time.Now()
+			got := waitForConfigLive(ctx, scriptedFetcher(tt.steps, &calls), []byte(before), []byte(written))
+			elapsed := time.Since(start)
 			if got != tt.want {
 				t.Errorf("outcome = %v, want %v", got, tt.want)
 			}
-			if len(shape) != len(tt.wantShape) {
-				t.Fatalf("calls = %v, want %v", shape, tt.wantShape)
+			n := calls.Load()
+			if n < tt.minCalls || (tt.maxCalls > 0 && n > tt.maxCalls) {
+				t.Errorf("fetch calls = %d, want within [%d, %d]", n, tt.minCalls, tt.maxCalls)
 			}
-			for i := range shape {
-				if shape[i] != tt.wantShape[i] {
-					t.Errorf("call %d targeted = %v, want %v", i, shape[i], tt.wantShape[i])
-				}
+			if tt.maxTime > 0 && elapsed > tt.maxTime {
+				t.Errorf("returned after %v, want within %v", elapsed, tt.maxTime)
 			}
 		})
+	}
+}
+
+func TestWaitForSavedConfig_UnavailableIsFailed(t *testing.T) {
+	t.Parallel()
+
+	const (
+		before  = `{"id":"a","mode":"single"}`
+		written = `{"id":"a","mode":"queued"}`
+	)
+	tests := []struct {
+		name     string
+		live     bool
+		state    string
+		stateErr error
+		want     reloadOutcome
+		attrs    map[string]any
+	}{
+		{"live and unavailable is failed", true, "unavailable", nil, reloadFailed, nil},
+		{"live and unavailable, restored false, is failed", true, "unavailable", nil, reloadFailed, map[string]any{"restored": false}},
+		// HA's placeholder for an entity removed while its registry entry remains (mid-reload).
+		{"live and restored-unavailable placeholder is done", true, "unavailable", nil, reloadDone, map[string]any{"restored": true}},
+		{"live and on is done", true, "on", nil, reloadDone, nil},
+		{"live and GetState error stays done", true, "", errors.New("state read failed"), reloadDone, nil},
+		{"not live is pending without a state read", false, "unavailable", nil, reloadPending, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+			body := before
+			if tt.live {
+				body = written
+			}
+			var calls atomic.Int32
+			var stateReads atomic.Int32
+			client := &UniversalMockClient{
+				GetStateFn: func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+					stateReads.Add(1)
+					if entityID != "automation.a" {
+						t.Errorf("GetState(%q), want automation.a", entityID)
+					}
+					if tt.stateErr != nil {
+						return nil, tt.stateErr
+					}
+					return &homeassistant.Entity{EntityID: entityID, State: tt.state, Attributes: tt.attrs}, nil
+				},
+			}
+			got := waitForSavedConfig(ctx, client, "automation.a", scriptedFetcher([]fetchStep{{body: body}}, &calls), []byte(before), []byte(written))
+			if got != tt.want {
+				t.Errorf("outcome = %v, want %v", got, tt.want)
+			}
+			if !tt.live && stateReads.Load() != 0 {
+				t.Errorf("state read %d times for a config that never went live", stateReads.Load())
+			}
+		})
+	}
+}
+
+// haAutomationConfigJSON is an automation as Home Assistant's automation/config command returns
+// it: singular list keys, keys out of alphabetical order (also nested) and unmodeled keys.
+const haAutomationConfigJSON = `{
+	"id": "kitchen",
+	"alias": "Kitchen",
+	"trigger": [{"platform": "state", "to": "on", "entity_id": "binary_sensor.door", "for": {"minutes": 2}}],
+	"mode": "single",
+	"variables": {"zeta": "1", "alpha": "{{ zeta }}"},
+	"action": [{"service": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
+	"initial_state": true,
+	"trace": {"stored_traces": 10}
+}`
+
+// TestAutomationConfigFetcher_MatchesHandlerEncoding pins that the poll's before bytes (encoded
+// by the handlers from the config GetAutomation returned) and the fetcher's bytes for the same,
+// unchanged config are identical, so an unchanged running config never counts as live.
+func TestAutomationConfigFetcher_MatchesHandlerEncoding(t *testing.T) {
+	t.Parallel()
+
+	var requested []string
+	client := &UniversalMockClient{}
+	client.GetAutomationFn = func(_ context.Context, id string) (*homeassistant.Automation, error) {
+		requested = append(requested, id)
+		var cfg homeassistant.AutomationConfig
+		if err := json.Unmarshal([]byte(haAutomationConfigJSON), &cfg); err != nil {
+			return nil, err
+		}
+		return &homeassistant.Automation{EntityID: "automation.kitchen", Config: &cfg}, nil
+	}
+
+	current, err := client.GetAutomation(context.Background(), "kitchen")
+	if err != nil {
+		t.Fatalf("GetAutomation: %v", err)
+	}
+	before, err := json.Marshal(current.Config)
+	if err != nil {
+		t.Fatalf("marshal before: %v", err)
+	}
+
+	fetch := automationConfigFetcher(client, "automation.kitchen")
+	got, err := fetch(context.Background())
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if string(got) != string(before) {
+		t.Fatalf("fetched encoding differs from the handler's before encoding:\nfetch:  %s\nbefore: %s", got, before)
+	}
+	if requested[len(requested)-1] != "automation.kitchen" {
+		t.Errorf("fetcher asked for %q, want automation.kitchen", requested[len(requested)-1])
+	}
+
+	ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 30 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+	if outcome := waitForConfigLive(ctx, fetch, before, []byte(`{"id":"kitchen"}`)); outcome != reloadPending {
+		t.Errorf("unchanged running config reported as %v, want reloadPending", outcome)
+	}
+}
+
+func TestAutomationConfigFetcher_NilConfigIsError(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{}
+	client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
+		return &homeassistant.Automation{EntityID: "automation.kitchen"}, nil
+	}
+	if _, err := automationConfigFetcher(client, "automation.kitchen")(context.Background()); err == nil {
+		t.Error("expected an error for a nil config")
 	}
 }
 
@@ -481,14 +649,40 @@ func TestAutomationReloadNote(t *testing.T) {
 		{"done with for", reloadDone, true, automationForTimerReloadWarning},
 		{"pending without for", reloadPending, false, automationReloadPendingWarning},
 		{"pending with for", reloadPending, true, automationReloadPendingWarning + automationForTimerReloadWarning},
-		{"failed without for", reloadFailed, false, automationReloadFailedWarning},
-		{"failed with for", reloadFailed, true, automationReloadFailedWarning},
+		{"failed without for", reloadFailed, false, automationLoadFailedWarning},
+		{"failed with for", reloadFailed, true, automationLoadFailedWarning},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			if got := automationReloadNote(tt.outcome, tt.hasForTimer); got != tt.want {
 				t.Errorf("note = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSameJSONIgnoringKeyOrder(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"identical", `{"a":1,"b":2}`, `{"a":1,"b":2}`, true},
+		{"top-level reorder", `{"a":1,"b":2}`, `{"b":2,"a":1}`, true},
+		{"nested reorder", `{"v":{"x":"1","y":"{{ x }}"}}`, `{"v":{"y":"{{ x }}","x":"1"}}`, true},
+		{"array order matters", `{"l":[1,2]}`, `{"l":[2,1]}`, false},
+		{"value change", `{"a":1}`, `{"a":2}`, false},
+		{"added key", `{"a":1}`, `{"a":1,"b":2}`, false},
+		{"invalid json", `{"a":1}`, `{"a":`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := sameJSONIgnoringKeyOrder([]byte(tt.a), []byte(tt.b)); got != tt.want {
+				t.Errorf("sameJSONIgnoringKeyOrder(%s, %s) = %v, want %v", tt.a, tt.b, got, tt.want)
 			}
 		})
 	}

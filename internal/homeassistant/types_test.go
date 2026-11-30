@@ -664,7 +664,7 @@ func TestAutomation_JSONRoundtrip(t *testing.T) {
 		t.Fatalf("Unmarshal failed: %v", err)
 	}
 
-	if diff := cmp.Diff(automation, got, cmpopts.IgnoreFields(AutomationConfig{}, "KeyOrder", "extra")); diff != "" {
+	if diff := cmp.Diff(automation, got, cmpopts.IgnoreFields(AutomationConfig{}, "KeyOrder", "extra", "source")); diff != "" {
 		t.Errorf("Roundtrip mismatch (-want +got):\n%s", diff)
 	}
 }
@@ -693,7 +693,7 @@ func TestAutomationConfig_JSONRoundtrip(t *testing.T) {
 		t.Fatalf("Unmarshal failed: %v", err)
 	}
 
-	if diff := cmp.Diff(config, got, cmpopts.IgnoreFields(AutomationConfig{}, "KeyOrder", "extra")); diff != "" {
+	if diff := cmp.Diff(config, got, cmpopts.IgnoreFields(AutomationConfig{}, "KeyOrder", "extra", "source")); diff != "" {
 		t.Errorf("Roundtrip mismatch (-want +got):\n%s", diff)
 	}
 }
@@ -759,7 +759,7 @@ func TestScriptConfig_JSONRoundtrip(t *testing.T) {
 		t.Fatalf("Unmarshal failed: %v", err)
 	}
 
-	if diff := cmp.Diff(config, got, cmpopts.IgnoreFields(ScriptConfig{}, "KeyOrder", "extra")); diff != "" {
+	if diff := cmp.Diff(config, got, cmpopts.IgnoreFields(ScriptConfig{}, "KeyOrder", "extra", "source")); diff != "" {
 		t.Errorf("Roundtrip mismatch (-want +got):\n%s", diff)
 	}
 }
@@ -2424,5 +2424,40 @@ func TestStatisticsResult_StartTime(t *testing.T) {
 				t.Errorf("StartTime() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestConfigSourceJSON pins that a decoded automation or script config keeps the exact bytes it
+// was decoded from (the post-save order-only check compares Home Assistant's raw config, not the
+// lossy struct encoding), that a config built in code has none, and that they are never written.
+func TestConfigSourceJSON(t *testing.T) {
+	t.Parallel()
+
+	const autoJSON = `{"id":"a","alias":"A","description":"","trigger":[{"platform":"state"}],"conditions":[],"action":[]}`
+	var auto AutomationConfig
+	if err := json.Unmarshal([]byte(autoJSON), &auto); err != nil {
+		t.Fatalf("decoding automation: %v", err)
+	}
+	if got := string(auto.SourceJSON()); got != autoJSON {
+		t.Errorf("automation SourceJSON() = %s, want %s", got, autoJSON)
+	}
+	if out, err := json.Marshal(auto); err != nil || string(out) != `{"id":"a","alias":"A","triggers":[{"platform":"state"}]}` {
+		t.Errorf("marshal = %s, %v; want the struct encoding without the source bytes", out, err)
+	}
+
+	const scriptJSON = `{"alias":"S","description":"","fields":{},"sequence":[{"action":"x.y"}]}`
+	var script ScriptConfig
+	if err := json.Unmarshal([]byte(scriptJSON), &script); err != nil {
+		t.Fatalf("decoding script: %v", err)
+	}
+	if got := string(script.SourceJSON()); got != scriptJSON {
+		t.Errorf("script SourceJSON() = %s, want %s", got, scriptJSON)
+	}
+	if out, err := json.Marshal(script); err != nil || string(out) != `{"alias":"S","sequence":[{"action":"x.y"}]}` {
+		t.Errorf("marshal = %s, %v; want the plain struct encoding without the source bytes", out, err)
+	}
+
+	if (AutomationConfig{ID: "a"}).SourceJSON() != nil || (ScriptConfig{Alias: "s"}).SourceJSON() != nil {
+		t.Error("a config built in code must have no source JSON")
 	}
 }

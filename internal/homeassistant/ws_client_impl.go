@@ -213,6 +213,7 @@ func (c *wsClientImpl) ListAutomations(ctx context.Context) ([]Automation, error
 				State:         entity.State,
 				FriendlyName:  getStringAttr(entity.Attributes, "friendly_name"),
 				LastTriggered: getStringAttr(entity.Attributes, "last_triggered"),
+				ConfigID:      getStringAttr(entity.Attributes, "id"),
 			})
 		}
 	}

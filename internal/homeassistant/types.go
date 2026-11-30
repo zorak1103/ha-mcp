@@ -147,6 +147,10 @@ type Automation struct {
 	FriendlyName  string            `json:"friendly_name,omitempty"`
 	LastTriggered string            `json:"last_triggered,omitempty"`
 	Config        *AutomationConfig `json:"config,omitempty"`
+
+	// ConfigID is the config id HA exposes as the state attribute "id". Only
+	// ListAutomations sets it; it stays out of JSON so list output is unchanged.
+	ConfigID string `json:"-"`
 }
 
 // AutomationConfig represents the configuration of an automation.
@@ -172,6 +176,18 @@ type AutomationConfig struct {
 	// delete them. Unexported so code cannot put a modeled key in here (it would
 	// be written twice); treat as immutable - struct copies share the map.
 	extra map[string]json.RawMessage `json:"-"`
+
+	// source is the JSON this config was decoded from, verbatim (see SourceJSON).
+	source []byte
+}
+
+// SourceJSON returns the JSON the config was decoded from, verbatim, or nil for a
+// config built in code. It is Home Assistant's raw config when the config came
+// from automation/config: HA replaces a running automation only when a saved
+// config differs from it as a dict, which the lossy struct encoding cannot tell.
+// Field changes after decoding do not update it; never modify the result.
+func (c AutomationConfig) SourceJSON() []byte {
+	return c.source
 }
 
 // automationKnownKeys are the top-level keys AutomationConfig models, derived
@@ -318,6 +334,7 @@ func (c *AutomationConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	c.extra = collectExtraKeys(raw, automationKnownKeys)
+	c.source = bytes.Clone(data)
 	return nil
 }
 
@@ -456,6 +473,17 @@ type ScriptConfig struct {
 	// cannot put a modeled key in here (it would be written twice); treat as
 	// immutable - struct copies share the map.
 	extra map[string]json.RawMessage `json:"-"`
+
+	// source is the JSON this config was decoded from, verbatim (see SourceJSON).
+	source []byte
+}
+
+// SourceJSON returns the JSON the config was decoded from, verbatim, or nil for a
+// config built in code. It is Home Assistant's raw config when the config came
+// from script/config (see AutomationConfig.SourceJSON). Field changes after
+// decoding do not update it; never modify the result.
+func (c ScriptConfig) SourceJSON() []byte {
+	return c.source
 }
 
 // scriptConfigAlias has ScriptConfig's fields and tags but none of its
@@ -481,6 +509,7 @@ func (c *ScriptConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	c.extra = collectExtraKeys(raw, scriptKnownKeys)
+	c.source = bytes.Clone(data)
 	return nil
 }
 

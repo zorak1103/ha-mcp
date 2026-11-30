@@ -17,6 +17,10 @@ import (
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
+// scriptDeleteVisibleWarning is appended to a delete success message when the entity is still
+// readable after the wait: HA drops it on its own after a storage delete, no reload is issued.
+const scriptDeleteVisibleWarning = " (warning: script entity may still be visible; Home Assistant removes it on its own shortly after the delete - if it persists, call script.reload)"
+
 // Script action constants.
 const (
 	scriptActionList    = "list"
@@ -28,12 +32,54 @@ const (
 	scriptActionPatch   = "patch"
 )
 
-// scriptReloadFailedWarning is appended to update/patch success messages when the post-write
-// script.reload service call itself fails. The config write to REST already succeeded, so the
-// change is not lost — but until a reload succeeds (manual or automatic retry), get() may keep
-// returning the pre-change config.
-const scriptReloadFailedWarning = " (warning: reload after save failed; changes may not be " +
-	"visible or active until a manual script.reload)"
+// scriptReloadPendingWarning is appended to update/patch success messages when the poll of
+// script/config ended (call budget or Smart Wait bound reached) before the new config was live.
+// Nothing is known to have failed: Home Assistant reloads a script after every config write on
+// its own, so the new config normally becomes live a moment later.
+const scriptReloadPendingWarning = " (warning: saved, but Home Assistant had not finished reloading the " +
+	"script when this call returned; it reloads it after every save on its own, so a get in the " +
+	"next seconds may still show the previous config)"
+
+// scriptLoadFailedWarning is appended to update/patch success messages when the saved config
+// became the running one but the script entity is unavailable: Home Assistant could not load it
+// (usually a validation error). The write itself succeeded.
+const scriptLoadFailedWarning = " (warning: saved, but Home Assistant could not load the new config - the script is unavailable; check the Home Assistant log for the validation error)"
+
+// scriptOrderOnlyWarning is appended to update/patch success messages when the written config
+// differs from the running one only in key order. Home Assistant compares scripts as dicts (key
+// order ignored) before it replaces one, so the previous order keeps running until Home
+// Assistant restarts.
+const scriptOrderOnlyWarning = " (warning: saved, but the change only reorders keys; Home Assistant " +
+	"compares configs without key order, so its post-save reload does not apply it - the script " +
+	"keeps running the previous order until Home Assistant restarts)"
+
+// scriptReloadNote returns the warning text for the outcome of waiting on a saved script config.
+func scriptReloadNote(outcome reloadOutcome) string {
+	switch outcome {
+	case reloadFailed:
+		return scriptLoadFailedWarning
+	case reloadPending:
+		return scriptReloadPendingWarning
+	case reloadDone:
+	}
+	return ""
+}
+
+// scriptConfigFetcher reads entityID's running config (script/config) and encodes it with
+// json.Marshal, the same path the handlers use for the pre-write encoding. It uses
+// GetScriptConfig only: GetScript also dumps every state per call. A nil config is an error.
+func scriptConfigFetcher(client homeassistant.Client, entityID string) configFetcher {
+	return func(ctx context.Context) ([]byte, error) {
+		cfg, err := client.GetScriptConfig(ctx, entityID)
+		if err != nil {
+			return nil, err
+		}
+		if cfg == nil {
+			return nil, errors.New("script has no config")
+		}
+		return json.Marshal(cfg)
+	}
+}
 
 // ScriptHandlers provides handlers for script-related MCP tools.
 type ScriptHandlers struct{}
@@ -311,9 +357,11 @@ func (h *ScriptHandlers) findScriptByID(ctx context.Context, client homeassistan
 	// 2. Search by alias/friendly_name (case-insensitive partial match)
 	searchLower := strings.ToLower(searchID)
 	for _, s := range scripts {
-		scriptID := strings.TrimPrefix(s.EntityID, "script.")
-		fullScript, getErr := client.GetScript(ctx, scriptID)
-		if getErr != nil {
+		fullScript, err := fetchScriptCandidate(ctx, client, strings.TrimPrefix(s.EntityID, "script."))
+		if err != nil {
+			return nil, err
+		}
+		if fullScript == nil {
 			continue
 		}
 
@@ -330,6 +378,23 @@ func (h *ScriptHandlers) findScriptByID(ctx context.Context, client homeassistan
 	}
 
 	return nil, fmt.Errorf("script not found: %s (tried as entity_id and alias/friendly_name)", searchID)
+}
+
+// fetchScriptCandidate fetches one candidate of an alias/friendly-name search. It returns
+// (nil, nil) when the candidate is skipped (its fetch failed) and an error when the search must
+// end because ctx is done (see searchAborted), so a spent budget never reads as "not found".
+func fetchScriptCandidate(ctx context.Context, client homeassistant.Client, scriptID string) (*homeassistant.Script, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, fmt.Errorf("searching scripts: %w", ctxErr)
+	}
+	script, err := client.GetScript(ctx, scriptID)
+	if err != nil {
+		if aborted := searchAborted(ctx, err); aborted != nil {
+			return nil, fmt.Errorf("searching scripts: %w", aborted)
+		}
+		return nil, nil //nolint:nilnil // nil, nil means skip this candidate
+	}
+	return script, nil
 }
 
 // resolveScriptForWrite fetches the current script config for a write operation (update/patch),
@@ -391,23 +456,19 @@ func (h *ScriptHandlers) findScriptForWrite(ctx context.Context, client homeassi
 	searchLower := strings.ToLower(searchID)
 	var substringMatches, exactMatches []*homeassistant.Script
 	for _, s := range scripts {
-		full, getErr := client.GetScript(ctx, s.EntityID)
-		if getErr != nil {
+		full, err := fetchScriptCandidate(ctx, client, s.EntityID)
+		if err != nil {
+			return nil, err
+		}
+		if full == nil {
 			continue
 		}
 
-		alias := ""
-		if full.Config != nil {
-			alias = full.Config.Alias
+		substring, exact := scriptNameMatch(full, searchID, searchLower)
+		if substring {
+			substringMatches = append(substringMatches, full)
 		}
-		friendly := full.FriendlyName
-
-		if !strings.Contains(strings.ToLower(alias), searchLower) &&
-			!strings.Contains(strings.ToLower(friendly), searchLower) {
-			continue
-		}
-		substringMatches = append(substringMatches, full)
-		if strings.EqualFold(alias, searchID) || strings.EqualFold(friendly, searchID) {
+		if exact {
 			exactMatches = append(exactMatches, full)
 		}
 	}
@@ -423,6 +484,22 @@ func (h *ScriptHandlers) findScriptForWrite(ctx context.Context, client homeassi
 	default:
 		return nil, fmt.Errorf("script not found: %s (tried as entity_id and alias/friendly_name)", searchID)
 	}
+}
+
+// scriptNameMatch reports whether script's alias or friendly name contains searchLower (the
+// lowercased searchID) and whether one of them equals searchID case-insensitively; an exact match
+// is always a substring match too.
+func scriptNameMatch(script *homeassistant.Script, searchID, searchLower string) (substring, exact bool) {
+	alias := ""
+	if script.Config != nil {
+		alias = script.Config.Alias
+	}
+	friendly := script.FriendlyName
+	if !strings.Contains(strings.ToLower(alias), searchLower) &&
+		!strings.Contains(strings.ToLower(friendly), searchLower) {
+		return false, false
+	}
+	return true, strings.EqualFold(alias, searchID) || strings.EqualFold(friendly, searchID)
 }
 
 // joinScriptCandidates renders a comma-separated "Name (entity_id)" list for the ambiguous-match
@@ -451,6 +528,16 @@ func describeScriptTarget(scriptID, entityID string) string {
 		return fmt.Sprintf("'%s'", scriptID)
 	}
 	return fmt.Sprintf("'%s' (%s)", scriptID, entityID)
+}
+
+// scriptSaveFailure builds the error result of a failed create, update or patch write: the
+// unknown-outcome message when the write may have been applied, otherwise "<prefix>: <err>"
+// with the usual enrichment. Mirrors automationSaveFailure.
+func scriptSaveFailure(action, scriptID, prefix string, err error) *mcp.ToolsCallResult {
+	if res, ok := writeOutcomeUnknownResult(scriptWriteKind, action, scriptID, err); ok {
+		return res
+	}
+	return errorResult(enrichConfigError(fmt.Sprintf("%s: %v", prefix, err), err, scriptErrorHints))
 }
 
 func (h *ScriptHandlers) handleCreate(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
@@ -495,13 +582,14 @@ func (h *ScriptHandlers) handleCreate(ctx context.Context, client homeassistant.
 	config.KeyOrder = scriptArgsOrder(nil, mcp.ArgumentOrderFromContext(ctx), args)
 
 	if err := client.CreateScript(ctx, scriptID, config); err != nil {
-		return errorResult(fmt.Sprintf("Error creating script: %v", err)), nil
+		return scriptSaveFailure(scriptActionCreate, scriptID, "Error creating script", err), nil
 	}
 
 	entityID, _ := normalizeScriptID(scriptID)
 	successMsg := fmt.Sprintf("Script '%s' created successfully", scriptID)
-	if _, appeared := reloadAndWaitForEntity(ctx, client, "script", entityID); !appeared {
-		successMsg += " (warning: script entity not yet visible, reload may be pending)"
+	// Home Assistant reloads the new script after the write on its own; wait for its entity.
+	if _, appeared := homeassistant.WaitForEntityAppear(ctx, client.GetState, entityID, postWritePollerConfig(ctx)); !appeared {
+		successMsg += " (warning: script entity not yet visible, Home Assistant has not loaded it yet)"
 	}
 
 	return successResult(successMsg), nil
@@ -578,9 +666,16 @@ func (h *ScriptHandlers) handleUpdate(ctx context.Context, client homeassistant.
 		return errorResult(fmt.Sprintf("script %s has no configuration to update (missing sequence)", target)), nil
 	}
 	config := *current.Config
+	// The running config's encoding, taken before applyScriptUpdateOrdered changes it: the
+	// post-save poll compares script/config against it.
+	before, err := json.Marshal(config)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error encoding current script: %v", err)), nil
+	}
+	prev := preWriteConfig{enc: before, source: current.Config.SourceJSON()}
 
 	// Detect no-op updates on the ordered encoding: no-op writes cause a
-	// needless script.reload.
+	// needless reload.
 	if !applyScriptUpdateOrdered(ctx, &config, args) {
 		return successResult(fmt.Sprintf("Script %s: no changes detected, skipping write (reload avoided)", target)), nil
 	}
@@ -592,17 +687,33 @@ func (h *ScriptHandlers) handleUpdate(ctx context.Context, client homeassistant.
 		return guardErr, nil
 	}
 
-	if err := client.UpdateScript(ctx, configID, config); err != nil {
-		msg := fmt.Sprintf("Error updating script: %v", err)
-		return errorResult(enrichConfigError(msg, err, scriptErrorHints)), nil
+	if err = client.UpdateScript(ctx, configID, config); err != nil {
+		return scriptSaveFailure(scriptActionUpdate, scriptID, "Error updating script", err), nil
 	}
 
-	successMsg := fmt.Sprintf("Script %s updated successfully", target) +
-		keptKeysNote(config, scriptOwnedKeys)
-	if !reloadDomain(ctx, client, "script") {
-		successMsg += scriptReloadFailedWarning
+	note, err := scriptWriteNote(ctx, client, checkEntityID, prev, config)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Script %s updated, but %v", target, err)), nil
 	}
-	return successResult(successMsg), nil
+	return successResult(fmt.Sprintf("Script %s updated successfully", target) +
+		keptKeysNote(config, scriptOwnedKeys) + note), nil
+}
+
+// scriptWriteNote waits until Home Assistant's own post-save reload made cfg the running config
+// of entityID (see waitForSavedConfig) and returns the warning text for the outcome. prev
+// describes the config that ran before the write. A write whose body (Home Assistant stores it as
+// is) equals the running raw config as a dict skips the wait and returns scriptOrderOnlyWarning:
+// Home Assistant does not replace the script then, so the new key order never goes live without a
+// restart. Only encoding cfg can fail.
+func scriptWriteNote(ctx context.Context, client homeassistant.Client, entityID string, prev preWriteConfig, cfg homeassistant.ScriptConfig) (string, error) {
+	written, err := json.Marshal(cfg)
+	if err != nil {
+		return "", fmt.Errorf("encoding the saved config for the post-save check failed: %w", err)
+	}
+	if savedOrderOnly(prev.source, written) {
+		return scriptOrderOnlyWarning, nil
+	}
+	return scriptReloadNote(waitForSavedConfig(ctx, client, entityID, scriptConfigFetcher(client, entityID), prev.enc, written)), nil
 }
 
 func (h *ScriptHandlers) handleDelete(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
@@ -614,18 +725,17 @@ func (h *ScriptHandlers) handleDelete(ctx context.Context, client homeassistant.
 	// Normalize ID to handle prefix variations - use configID for REST API
 	entityID, configID := normalizeScriptID(scriptID)
 
-	viaRegistry, errMsg := deleteScriptWithRegistryFallback(ctx, client, configID, entityID)
-	if errMsg != "" {
-		return errorResult(errMsg), nil
+	viaRegistry, failure := deleteScriptWithRegistryFallback(ctx, client, scriptID, configID, entityID)
+	if failure != nil {
+		return failure, nil
 	}
 
-	_, _ = client.CallService(ctx, "script", "reload", nil)
 	successMsg := fmt.Sprintf("Script '%s' deleted successfully", scriptID)
 	if viaRegistry {
 		successMsg += " (removed via entity registry; script was not storage-managed)"
 	}
 	if !waitForEntityDisappear(ctx, client, entityID) {
-		successMsg += " (warning: script entity may still be visible until reload completes)"
+		successMsg += scriptDeleteVisibleWarning
 	}
 
 	return successResult(successMsg), nil
@@ -636,19 +746,23 @@ func (h *ScriptHandlers) handleDelete(ctx context.Context, client homeassistant.
 // config API only knows storage-managed scripts; YAML-defined or orphan-duplicate scripts
 // (entity object_id differs from the storage key) 404/400 here even though the entity exists
 // and is readable via get/list. Returns viaRegistry=true if the fallback path was used,
-// or a non-empty errMsg describing the failure.
-func deleteScriptWithRegistryFallback(ctx context.Context, client homeassistant.Client, configID, entityID string) (viaRegistry bool, errMsg string) {
+// or a non-nil failure result. An unknown outcome is reported before the not-found check: the
+// delete may have been applied, and its cause text can mention "not found" (a proxy error page).
+func deleteScriptWithRegistryFallback(ctx context.Context, client homeassistant.Client, scriptID, configID, entityID string) (viaRegistry bool, failure *mcp.ToolsCallResult) {
 	err := client.DeleteScript(ctx, configID)
 	if err == nil {
-		return false, ""
+		return false, nil
+	}
+	if res, ok := writeOutcomeUnknownResult(scriptWriteKind, scriptActionDelete, scriptID, err); ok {
+		return false, res
 	}
 	if !isNotFoundError(err) {
-		return false, fmt.Sprintf("Error deleting script: %v", err)
+		return false, errorResult(fmt.Sprintf("Error deleting script: %v", err))
 	}
 	if regErr := deleteScriptViaRegistry(ctx, client, entityID); regErr != nil {
-		return false, fmt.Sprintf("Error deleting script: %v (registry fallback also failed: %v)", err, regErr)
+		return false, errorResult(fmt.Sprintf("Error deleting script: %v (registry fallback also failed: %v)", err, regErr))
 	}
-	return true, ""
+	return true, nil
 }
 
 // isNotFoundError reports whether err indicates the target resource does not exist. Covers
@@ -746,6 +860,13 @@ func (h *ScriptHandlers) handlePatch(ctx context.Context, client homeassistant.C
 			describeScriptTarget(scriptID, entityID))), nil
 	}
 
+	// The running config for the post-save check (see scriptWriteNote).
+	before, err := json.Marshal(current.Config)
+	if err != nil {
+		return errorResult(fmt.Sprintf("error encoding script config: %v", err)), nil
+	}
+	prev := preWriteConfig{enc: before, source: current.Config.SourceJSON()}
+
 	configMap, err := configToMap(current.Config)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error processing script config: %v", err)), nil
@@ -766,21 +887,24 @@ func (h *ScriptHandlers) handlePatch(ctx context.Context, client homeassistant.C
 	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
 
 	return applyPatchedScriptWrite(ctx, client, scriptID, checkEntityID, configID,
-		configMap, patchedMap, configOrder, patchedOrder, len(ops))
+		configMap, patchedMap, configOrder, patchedOrder, prev, len(ops))
 }
 
 // applyPatchedScriptWrite writes the patched config to HA and returns the success result. It
 // skips the write entirely when configMap and patchedMap encode to the same bytes in their key
 // orders (configOrder, patchedOrder) — otherwise every no-op patch would trigger a needless
-// script.reload; a pure key reorder is a real change (issue #311) — and refuses to write a
+// reload; a pure key reorder is a real change (issue #311) — and refuses to write a
 // script whose id is absent from scripts.yaml, which the config API would otherwise silently
-// duplicate into an orphan entity. Mirrors applyPatchedAutomationWrite in automations.go.
+// duplicate into an orphan entity. After the write it waits for the new config to be live
+// (prev describes the config that ran before the patch). Mirrors
+// applyPatchedAutomationWrite in automations.go.
 func applyPatchedScriptWrite(
 	ctx context.Context,
 	client homeassistant.Client,
 	scriptID, entityID, configID string,
 	configMap, patchedMap map[string]any,
 	configOrder, patchedOrder *jsonorder.Order,
+	prev preWriteConfig,
 	numOps int,
 ) (*mcp.ToolsCallResult, error) {
 	target := describeScriptTarget(scriptID, entityID)
@@ -801,15 +925,14 @@ func applyPatchedScriptWrite(
 	newConfig.KeyOrder = patchedOrder
 
 	if err := client.UpdateScript(ctx, configID, newConfig); err != nil {
-		msg := fmt.Sprintf("error saving patched script: %v", err)
-		return errorResult(enrichConfigError(msg, err, scriptErrorHints)), nil
+		return scriptSaveFailure(scriptActionPatch, scriptID, "error saving patched script", err), nil
 	}
 
-	successMsg := fmt.Sprintf("Script %s patched successfully (%d operations applied)", target, numOps)
-	if !reloadDomain(ctx, client, "script") {
-		successMsg += scriptReloadFailedWarning
+	note, err := scriptWriteNote(ctx, client, entityID, prev, newConfig)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Script %s patched, but %v", target, err)), nil
 	}
-	return successResult(successMsg), nil
+	return successResult(fmt.Sprintf("Script %s patched successfully (%d operations applied)", target, numOps) + note), nil
 }
 
 // =============================================================================

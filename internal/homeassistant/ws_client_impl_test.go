@@ -225,6 +225,44 @@ func TestWSClientImpl_ListAutomations(t *testing.T) {
 	}
 }
 
+func TestListAutomations_ReadsConfigID(t *testing.T) {
+	t.Parallel()
+
+	entities := []Entity{
+		{EntityID: "automation.a", State: "on", Attributes: map[string]any{"friendly_name": "A", "id": "cfg_a"}},
+		{EntityID: "automation.b", State: "on", Attributes: map[string]any{"friendly_name": "B"}},
+	}
+	impl := newWSClientImplWithSender(&mockWSClientSender{
+		sendCommandFunc: func(_ context.Context, cmdType string, _ map[string]any) (*WSResultMessage, error) {
+			if cmdType == cmdGetStates {
+				return makeWSResultMsg(entities), nil
+			}
+			return nil, errors.New("unexpected command")
+		},
+	})
+
+	automations, err := impl.ListAutomations(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(automations) != 2 {
+		t.Fatalf("got %d automations, want 2", len(automations))
+	}
+	if automations[0].ConfigID != "cfg_a" {
+		t.Errorf("ConfigID = %q, want cfg_a", automations[0].ConfigID)
+	}
+	if automations[1].ConfigID != "" {
+		t.Errorf("ConfigID = %q, want empty when the attribute is absent", automations[1].ConfigID)
+	}
+	raw, err := json.Marshal(automations[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(raw), "cfg_a") || strings.Contains(string(raw), "ConfigID") {
+		t.Errorf("ConfigID must stay out of JSON output, got %s", raw)
+	}
+}
+
 func TestWSClientImpl_CallService(t *testing.T) {
 	t.Parallel()
 
