@@ -2,6 +2,8 @@ package homeassistant
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -892,4 +894,274 @@ func TestClientPool_MaxSize_EnforcedOnInsert(t *testing.T) {
 	if !t3present {
 		t.Error("expected t3 to be present after insert")
 	}
+}
+
+// TestClientPool_SlowDialDoesNotBlockOtherTokens pins that a slow dial for one
+// token does not hold the pool lock: another token connects meanwhile.
+func TestClientPool_SlowDialDoesNotBlockOtherTokens(t *testing.T) {
+	t.Parallel()
+
+	const slowToken, fastToken = "token-slow-dial", "token-fast-dial"
+	fake := newFakeHA(t, withAuthDelay(slowToken, time.Second))
+	pool := NewClientPool(fake.URL, time.Minute)
+	defer pool.Close()
+
+	slowErr := make(chan error, 1)
+	go func() {
+		_, err := pool.GetOrCreate(context.Background(), slowToken)
+		slowErr <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	start := time.Now()
+	if _, err := pool.GetOrCreate(context.Background(), fastToken); err != nil {
+		t.Fatalf("GetOrCreate(fast) error = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
+		t.Errorf("GetOrCreate(fast) took %v behind a slow dial, want < 300ms", elapsed)
+	}
+	if err := <-slowErr; err != nil {
+		t.Errorf("GetOrCreate(slow) error = %v", err)
+	}
+}
+
+// TestClientPool_WaiterHonorsOwnDeadline pins that a caller waiting on another
+// caller's dial for the same token gives up at its own deadline.
+func TestClientPool_WaiterHonorsOwnDeadline(t *testing.T) {
+	t.Parallel()
+
+	const token = "token-waiter-deadline"
+	fake := newFakeHA(t, withAuthDelay(token, time.Second))
+	pool := NewClientPool(fake.URL, time.Minute)
+	defer pool.Close()
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := pool.GetOrCreate(context.Background(), token)
+		firstErr <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := pool.GetOrCreate(ctx, token)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("waiter error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed >= 300*time.Millisecond {
+		t.Errorf("waiter returned after %v, want < 300ms", elapsed)
+	}
+	if err := <-firstErr; err != nil {
+		t.Errorf("first caller error = %v, want success", err)
+	}
+}
+
+// TestClientPool_ConcurrentSameTokenDialsOnce pins that concurrent callers for
+// one token share a single dial and get the same client.
+func TestClientPool_ConcurrentSameTokenDialsOnce(t *testing.T) {
+	t.Parallel()
+
+	const token = "token-dial-once"
+	fake := newFakeHA(t, withAuthDelay(token, 100*time.Millisecond))
+	pool := NewClientPool(fake.URL, time.Minute)
+	defer pool.Close()
+
+	const callers = 10
+	clients := make([]Client, callers)
+	errs := make([]error, callers)
+	startGate := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startGate
+			clients[i], errs[i] = pool.GetOrCreate(context.Background(), token)
+		}()
+	}
+	close(startGate)
+	wg.Wait()
+
+	for i := range callers {
+		if errs[i] != nil {
+			t.Fatalf("caller %d error = %v", i, errs[i])
+		}
+		if clients[i] != clients[0] {
+			t.Errorf("caller %d got a different client than caller 0", i)
+		}
+	}
+	if got := fake.authAttempts.Load(); got != 1 {
+		t.Errorf("auth handshakes = %d, want 1", got)
+	}
+}
+
+// TestClientPool_CancelledFirstCallerStillPools pins that a dial whose first
+// caller gave up still completes and is pooled for the next caller.
+func TestClientPool_CancelledFirstCallerStillPools(t *testing.T) {
+	t.Parallel()
+
+	const token = "token-canceled-first"
+	fake := newFakeHA(t, withAuthDelay(token, 300*time.Millisecond))
+	pool := NewClientPool(fake.URL, time.Minute)
+	defer pool.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := time.AfterFunc(50*time.Millisecond, cancel)
+	defer stop.Stop()
+	if _, err := pool.GetOrCreate(ctx, token); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first caller error = %v, want context.Canceled", err)
+	}
+
+	time.Sleep(500 * time.Millisecond)
+	if got := pool.Size(); got != 1 {
+		t.Fatalf("pool size after the abandoned dial = %d, want 1", got)
+	}
+	if _, err := pool.GetOrCreate(context.Background(), token); err != nil {
+		t.Fatalf("next GetOrCreate error = %v", err)
+	}
+	if got := fake.authAttempts.Load(); got != 1 {
+		t.Errorf("auth handshakes = %d, want 1 (the pooled client reused)", got)
+	}
+}
+
+// TestClientPool_CloseDuringConnect_ClosesLateClient pins that a dial that
+// finishes after Close is closed instead of pooled, and that the pool refuses
+// new clients after Close.
+func TestClientPool_CloseDuringConnect_ClosesLateClient(t *testing.T) {
+	t.Parallel()
+
+	const token = "token-close-during-connect"
+	fake := newFakeHA(t, withAuthDelay(token, 300*time.Millisecond))
+	pool := NewClientPool(fake.URL, time.Minute)
+
+	dialErr := make(chan error, 1)
+	go func() {
+		_, err := pool.GetOrCreate(context.Background(), token)
+		dialErr <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	if err := pool.Close(); err != nil {
+		t.Errorf("Close() error = %v", err)
+	}
+	select {
+	case err := <-dialErr:
+		if !errors.Is(err, errPoolClosed) {
+			t.Errorf("in-flight GetOrCreate error = %v, want errPoolClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight GetOrCreate did not return")
+	}
+
+	if got := pool.Size(); got != 0 {
+		t.Errorf("pool size after Close = %d, want 0", got)
+	}
+	if got := fake.authAttempts.Load(); got != 1 {
+		t.Errorf("auth handshakes = %d, want 1 (the late dial ran)", got)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for fake.activeConns() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := fake.activeConns(); got != 0 {
+		t.Errorf("server still sees %d open connection(s), want the late client closed", got)
+	}
+
+	if _, err := pool.GetOrCreate(context.Background(), "token-after-close"); !errors.Is(err, errPoolClosed) {
+		t.Errorf("GetOrCreate after Close error = %v, want errPoolClosed", err)
+	}
+}
+
+// TestClientPool_ConnectReplacesExistingEntry pins how connect treats an
+// entry another dial inserted for the same token while this dial ran: an
+// unusable entry is closed and replaced without evicting an unrelated client
+// from a full pool, and a usable entry wins over the new client, which is
+// closed.
+func TestClientPool_ConnectReplacesExistingEntry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unusable entry closed and replaced", func(t *testing.T) {
+		t.Parallel()
+
+		const token = "token-connect-unusable"
+		fake := newFakeHA(t)
+		pool := NewClientPoolWithFullConfig(fake.URL, time.Minute, 2, nil, nil, nil)
+		defer pool.Close()
+
+		other := &mockClientForPool{connected: true}
+		stale := &usabilityClientForPool{mockClientForPool: mockClientForPool{connected: false}, usable: false}
+		pool.mu.Lock()
+		// other is the LRU entry, so a wrong eviction would pick it.
+		pool.clients["token-connect-other"] = &pooledClient{client: other, lastUsed: time.Now().Add(-10 * time.Minute)}
+		pool.clients[token] = &pooledClient{client: stale, lastUsed: time.Now()}
+		pool.mu.Unlock()
+
+		got, err := pool.connect(context.Background(), token)
+		if err != nil {
+			t.Fatalf("connect() error = %v", err)
+		}
+		if got == Client(stale) {
+			t.Fatal("connect() returned the unusable entry, want the new client")
+		}
+		if !stale.closed {
+			t.Error("unusable entry was not closed")
+		}
+		if other.closed {
+			t.Error("unrelated client was evicted, want it left alone")
+		}
+		pool.mu.RLock()
+		pc, tokenPresent := pool.clients[token]
+		_, otherPresent := pool.clients["token-connect-other"]
+		size := len(pool.clients)
+		pool.mu.RUnlock()
+		if !tokenPresent || pc.client != got {
+			t.Error("new client is not pooled under its token")
+		}
+		if !otherPresent {
+			t.Error("unrelated client is no longer pooled")
+		}
+		if size != 2 {
+			t.Errorf("pool size = %d, want 2", size)
+		}
+	})
+
+	t.Run("usable entry kept and new client closed", func(t *testing.T) {
+		t.Parallel()
+
+		const token = "token-connect-usable"
+		fake := newFakeHA(t)
+		pool := NewClientPool(fake.URL, time.Minute)
+		defer pool.Close()
+
+		existing := &mockClientForPool{connected: true}
+		pool.mu.Lock()
+		pool.clients[token] = &pooledClient{client: existing, lastUsed: time.Now().Add(-time.Minute)}
+		pool.mu.Unlock()
+
+		got, err := pool.connect(context.Background(), token)
+		if err != nil {
+			t.Fatalf("connect() error = %v", err)
+		}
+		if got != Client(existing) {
+			t.Error("connect() did not return the existing usable client")
+		}
+		if existing.closed {
+			t.Error("existing usable client was closed")
+		}
+		if got := pool.Size(); got != 1 {
+			t.Errorf("pool size = %d, want 1", got)
+		}
+		if got := fake.authAttempts.Load(); got != 1 {
+			t.Errorf("auth handshakes = %d, want 1 (the new client dialed)", got)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for fake.activeConns() > 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := fake.activeConns(); got != 0 {
+			t.Errorf("server still sees %d open connection(s), want the new client closed", got)
+		}
+	})
 }

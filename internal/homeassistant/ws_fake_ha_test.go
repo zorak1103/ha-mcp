@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -37,6 +38,7 @@ type fakeHA struct {
 	pauseReads      <-chan struct{}
 	dropAfterAuthOn int32
 	acceptLimit     int32
+	authDelays      map[string]time.Duration
 
 	mu             sync.Mutex
 	active         map[*websocket.Conn]struct{}
@@ -86,6 +88,25 @@ func withDropAfterAuthOnConn(n int32) fakeHAOption {
 //nolint:unparam // n picks the attempt; every current test rejects the first reconnect (attempt 2).
 func withAuthInvalidOnAttempt(n int32) fakeHAOption {
 	return func(f *fakeHA) { f.authInvalidOn = n }
+}
+
+// withAuthDelay makes the server wait d before answering an auth message that
+// carries token (other tokens are answered at once). The wait ends early when
+// the connection or the server goes away.
+func withAuthDelay(token string, d time.Duration) fakeHAOption {
+	return func(f *fakeHA) {
+		if f.authDelays == nil {
+			f.authDelays = make(map[string]time.Duration)
+		}
+		f.authDelays[token] = d
+	}
+}
+
+// activeConns returns how many server connections are still open.
+func (f *fakeHA) activeConns() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.active)
 }
 
 // withAcceptLimit rejects connection attempts beyond n with HTTP 503.
@@ -198,12 +219,17 @@ func (f *fakeHA) handshake(ctx context.Context, conn *websocket.Conn) (int32, bo
 		return 0, false
 	}
 	var msg struct {
-		Type string `json:"type"`
+		Type        string `json:"type"`
+		AccessToken string `json:"access_token"`
 	}
 	if json.Unmarshal(data, &msg) != nil || msg.Type != "auth" {
 		return 0, false
 	}
-	if f.authAttempts.Add(1) == f.authInvalidOn {
+	attempt := f.authAttempts.Add(1)
+	if !f.waitAuthDelay(ctx, msg.AccessToken) {
+		return 0, false
+	}
+	if attempt == f.authInvalidOn {
 		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth_invalid","message":"Invalid access token or password"}`))
 		_ = conn.Close(websocket.StatusPolicyViolation, "auth invalid")
 		return 0, false
@@ -213,6 +239,25 @@ func (f *fakeHA) handshake(ctx context.Context, conn *websocket.Conn) (int32, bo
 		return 0, false
 	}
 	return num, true
+}
+
+// waitAuthDelay sleeps the auth delay configured for token. It reports false
+// when the connection or the server went away first.
+func (f *fakeHA) waitAuthDelay(ctx context.Context, token string) bool {
+	delay, ok := f.authDelays[token]
+	if !ok {
+		return true
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-f.stop:
+		return false
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // serve is the per-connection reader: it tracks the last id seen and replies.

@@ -9,8 +9,9 @@ import (
 )
 
 // ErrOutcomeUnknown marks a write that reached Home Assistant (or may have)
-// but got no definite answer: a dropped WebSocket connection, a REST timeout,
-// or a REST 500/502/503/504. The write may or may not have been applied, so it is never
+// but got no definite answer: a dropped WebSocket connection or a WebSocket
+// request timeout/deadline after the command was sent, a REST timeout, or a
+// REST 500/502/503/504. The write may or may not have been applied, so it is never
 // re-sent automatically and callers must check the current state first.
 var ErrOutcomeUnknown = errors.New("the request reached Home Assistant but no definite answer came back; it may or may not have been applied - check the current state before retrying")
 

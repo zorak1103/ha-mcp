@@ -146,6 +146,20 @@ func (e *notSentError) Unwrap() error { return e.err }
 // newNotSentError wraps err as a pre-send failure that is safe to retry.
 func newNotSentError(err error) error { return &notSentError{err: err} }
 
+// sentError marks a failure after the command reached the wire (response
+// timeout, ctx deadline, lost connection): Home Assistant may have applied it,
+// so a state-changing command must not be re-sent.
+type sentError struct{ err error }
+
+// Error returns the wrapped error's message unchanged.
+func (e *sentError) Error() string { return e.err.Error() }
+
+// Unwrap returns the wrapped error.
+func (e *sentError) Unwrap() error { return e.err }
+
+// newSentError wraps err as a post-send failure whose outcome is unknown.
+func newSentError(err error) error { return &sentError{err: err} }
+
 // IsRetryableError determines if an error is transient and should be retried.
 func IsRetryableError(err error) bool {
 	if err == nil {

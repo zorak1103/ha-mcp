@@ -148,8 +148,6 @@ func TestWSRetryPredicate(t *testing.T) {
 func TestMarkOutcomeUnknown(t *testing.T) {
 	t.Parallel()
 
-	notSent := newNotSentError(errConnectionLost)
-	timeout := ErrRequestTimeout
 	failed := errors.New("command failed: x - y")
 
 	t.Run("nil", func(t *testing.T) {
@@ -159,33 +157,41 @@ func TestMarkOutcomeUnknown(t *testing.T) {
 		}
 	})
 
-	t.Run("write connection lost is wrapped", func(t *testing.T) {
-		t.Parallel()
-		got := markOutcomeUnknown("call_service", errConnectionLost)
-		if !errors.Is(got, ErrOutcomeUnknown) {
-			t.Errorf("got %v, want ErrOutcomeUnknown", got)
-		}
-		if !errors.Is(got, errConnectionLost) {
-			t.Errorf("got %v, want errConnectionLost preserved", got)
-		}
-	})
-
-	t.Run("write wrapped connection lost is wrapped", func(t *testing.T) {
-		t.Parallel()
-		got := markOutcomeUnknown("call_service", fmt.Errorf("outer: %w", errConnectionLost))
-		if !errors.Is(got, ErrOutcomeUnknown) || !errors.Is(got, errConnectionLost) {
-			t.Errorf("got %v, want both ErrOutcomeUnknown and errConnectionLost", got)
-		}
-	})
+	tagged := []struct {
+		name string
+		err  error
+		also error
+	}{
+		{"sent request timeout", newSentError(ErrRequestTimeout), ErrRequestTimeout},
+		{"sent ctx deadline", newSentError(context.DeadlineExceeded), context.DeadlineExceeded},
+		{"sent connection lost", newSentError(errConnectionLost), errConnectionLost},
+		{"sent wrapped connection lost", newSentError(fmt.Errorf("outer: %w", errConnectionLost)), errConnectionLost},
+	}
+	for _, tt := range tagged {
+		t.Run("write "+tt.name+" is tagged", func(t *testing.T) {
+			t.Parallel()
+			got := markOutcomeUnknown("call_service", tt.err)
+			if !errors.Is(got, ErrOutcomeUnknown) {
+				t.Errorf("got %v, want ErrOutcomeUnknown", got)
+			}
+			if !errors.Is(got, tt.also) {
+				t.Errorf("got %v, want %v preserved", got, tt.also)
+			}
+		})
+	}
 
 	unchanged := []struct {
 		name    string
 		msgType string
 		err     error
 	}{
-		{"not sent write", "call_service", notSent},
-		{"read connection lost", "get_states", errConnectionLost},
-		{"write timeout", "call_service", timeout},
+		{"not sent write", "call_service", newNotSentError(errConnectionLost)},
+		{"read connection lost", "get_states", newSentError(errConnectionLost)},
+		{"read sent request timeout", "get_states", newSentError(ErrRequestTimeout)},
+		{"bare request timeout (not marked sent)", "call_service", ErrRequestTimeout},
+		// A bare value can only come from before the send: sendAttempt wraps
+		// every post-send failure in sentError.
+		{"write bare connection lost", "call_service", errConnectionLost},
 		{"write command failed", "call_service", failed},
 	}
 	for _, tt := range unchanged {

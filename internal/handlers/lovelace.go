@@ -14,6 +14,10 @@ import (
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
+// dashboardInitDelay is the pause between creating a dashboard and saving its
+// default layout, giving Home Assistant time to create the config entry.
+const dashboardInitDelay = 500 * time.Millisecond
+
 // Dashboard action constants.
 const (
 	dashboardActionList       = "list"
@@ -693,7 +697,12 @@ func (h *DashboardHandlers) initializeDashboardLayout(
 
 	// Wait briefly for dashboard to be fully initialized
 	// This gives Home Assistant time to create the config entry
-	time.Sleep(500 * time.Millisecond)
+	// A ctx that ends first skips the wait: the save below then fails, which is
+	// already the non-fatal note path.
+	select {
+	case <-ctx.Done():
+	case <-time.After(dashboardInitDelay):
+	}
 
 	// Save the default configuration with modern section layout
 	// Non-fatal if this fails - dashboard was created successfully
