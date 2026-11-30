@@ -323,7 +323,7 @@ Correlation groups need events from at least 2 distinct entities, so correlation
 
 Note: `clear` is a write action but is **not** matched by a `manage_*:delete` tool-filter pattern (the action name is `clear`, not `delete`) — block it explicitly via `manage_statistics:clear` if a filter policy needs to exclude it. `clear` cross-checks requested ids against the recorder's known ids and reports which were actually cleared vs. skipped as not present; pass `dry_run: true` to preview that split without purging anything. `dry_run` must be a real boolean — a stringified `"true"` is rejected rather than silently treated as `false`, since it is the only thing standing between a preview and an irreversible purge. An id that doesn't match HA's statistic_id shape no longer hard-fails the whole `clear` call by itself: it is reported back as "not a recognizable statistic id (skipped)" alongside ids the recorder doesn't know, as long as at least one requested id is well-formed.
 
-`list`/`validate` responses include `next_cursor` when more results exist beyond the current page (JSON format); pass it back as `cursor` on the next call to page through a large result set instead of the only prior escape hatch, `limit=0` (unlimited).
+`list`/`validate` responses include `next_cursor` when more results exist beyond the current page (JSON format); pass it back as `cursor` on the next call to page through a large result set. `limit=0` (unlimited) is not explicit pagination: an unlimited `format=json` read over the size limit falls back to natural (see [JSON size fallback](#json-size-fallback)).
 
 ### Guidance Tools
 
@@ -359,6 +359,16 @@ Most tools support two output formats via the `format` parameter:
 
 **Tools with format support**: `analyze_entity`, `analyze_target`, `call_service` (response-type payloads are complete in JSON; natural output is bounded with an overflow note), `find_references`, `get_entity_dependencies`, `get_logbook`, `get_registry`, `get_state`, `manage_area`, `manage_automation`, `manage_blueprint`, `manage_calendar`, `manage_camera`, `manage_config_entry`, `manage_dashboard`, `manage_device`, `manage_entity`, `manage_floor`, `manage_hacs`, `manage_helper`, `manage_label`, `manage_person`, `manage_scene`, `manage_script`, `manage_statistics`, `manage_system_log`, `manage_tag`, `manage_todo`, `manage_trace`, `manage_update`, `manage_zone`, `query_devices`, `query_entities`
 
+### JSON size fallback
+
+A `format=json` response larger than `HA_MCP_MAX_JSON_RESPONSE_BYTES` (default 20480 bytes, `0` disables the check) is handled by the server, so a large JSON read does not flood the client's context:
+
+- **Unpaginated read**: the server reruns the call in `format=natural` and prepends a note starting `[Note: Response was too large for format=json ...]`. The result carries `_meta["ha-mcp/format_fallback"]` (`requested_format`, `returned_format`, `json_bytes`, `limit_bytes`).
+- **`limit>0` or `cursor`**: always returns JSON, since the caller asked for a page. Page smaller (`limit`) and follow `next_cursor`. `offset` alone does not count; pass an explicit `limit` with `offset` to keep JSON.
+- **Writes and `return_response`**: never rerun, because a rerun would repeat side effects. The oversized JSON is returned as-is.
+- **Oversized JSON that is kept** (paginated, write, `return_response`, or a failed natural rerun) carries `_meta["ha-mcp/response_size"]` with `bytes`, `limit_bytes`, `over_limit` and `reason` (`paginated`, `write_action`, `return_response` or `natural_rerun_failed`).
+- Responses of exactly the limit or less, and error results, are never touched.
+
 ## Argument validation
 
 The server checks every tool call's argument names and values against the tool's input schema, and the multi-mode tools additionally check that each argument applies to the selected mode. A bad call fails with an error result (`isError: true`) instead of silently dropping the argument:
@@ -369,7 +379,7 @@ The server checks every tool call's argument names and values against the tool's
 - **`format` and `verbose`** are output options and are never rejected as inapplicable to the active mode. Like any other argument, `format` must still be one of its listed values (`natural` or `json`).
 - **Wrong-typed or out-of-enum values** are rejected before the handler runs, naming the argument, what it must be and what was received, e.g. `invalid argument(s) for tool "get_logbook": argument "limit" must be an integer, got string "many"` or `argument "mode" must be one of: entries, correlation; got "bogus"`. Only what cannot be coerced is rejected: a numeric string for an `integer`/`number`, a number for a `string` and `yes`/`no`/`on`/`off`/`1`/`0` for a `boolean` are not rejected by the server (a handler that reads the value with a plain type assertion may still ignore it), and `null`, `""` and `[]` count as not supplied. Up to 10 violations are listed, and received strings are cut to 64 characters. Array elements, object contents and ranges are not checked by the server; each handler validates what it reads and returns its own error. A few arguments that take several shapes (`manage_helper`'s `initial` and `window_size`, the template helper action arguments and `analyze_target`'s four target lists) are not type-checked centrally. `analyze_target` accepts a bare string for `entity_id`, `device_id`, `area_id` and `label_id` and treats it as a one-element list; a non-string element or a non-boolean `expand_group` is an error.
 
-Pagination: `query_entities` (modes `current`, `statistics`), `get_registry` (types `entities`, `devices`), `get_logbook` (mode `entries`), `manage_automation` (`list`) and `manage_statistics` (`list`, `validate`) accept `offset` (number of results to skip) as an alternative to `cursor`.
+Pagination: `query_entities` (modes `current`, `statistics`), `get_registry` (types `entities`, `devices`), `get_logbook` (mode `entries`), `manage_automation` (`list`) and `manage_statistics` (`list`, `validate`) accept `offset` (number of results to skip) as an alternative to `cursor`. With `format=json`, `limit>0` or `cursor` always returns JSON; `offset` alone does not count as explicit pagination, so pass an explicit `limit` with `offset` to keep JSON (see [JSON size fallback](#json-size-fallback)).
 
 ## Example Requests
 

@@ -833,8 +833,95 @@ func TestConfigStruct(t *testing.T) {
 // Helper functions
 
 func clearEnvVars() {
-	envVars := []string{"HA_URL", "HA_TOKEN", "HA_MCP_PORT", "HA_MCP_LOG_LEVEL"}
+	envVars := []string{"HA_URL", "HA_TOKEN", "HA_MCP_PORT", "HA_MCP_LOG_LEVEL", maxJSONEnv}
 	for _, v := range envVars {
 		_ = os.Unsetenv(v)
+	}
+}
+
+const maxJSONEnv = "HA_MCP_MAX_JSON_RESPONSE_BYTES"
+
+// loadMaxJSON loads the config through both loaders (Load and LoadWithViper)
+// and returns the resulting MaxJSONResponseBytes for each.
+func loadMaxJSON(t *testing.T) (viaLoad, viaViper int) {
+	t.Helper()
+
+	resetLoadEnvOnce()
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	resetLoadEnvOnce()
+	cfgViper, err := LoadWithViper(viper.New(), "")
+	if err != nil {
+		t.Fatalf("LoadWithViper() error = %v", err)
+	}
+
+	return cfg.Server.MaxJSONResponseBytes, cfgViper.Server.MaxJSONResponseBytes
+}
+
+func TestMaxJSONResponseBytesDefault(t *testing.T) {
+	clearEnvVars()
+	t.Setenv("HA_TOKEN", "test-token")
+
+	viaLoad, viaViper := loadMaxJSON(t)
+	if viaLoad != 20480 {
+		t.Errorf("Load() MaxJSONResponseBytes = %d, want 20480", viaLoad)
+	}
+	if viaViper != 20480 {
+		t.Errorf("LoadWithViper() MaxJSONResponseBytes = %d, want 20480", viaViper)
+	}
+}
+
+func TestMaxJSONResponseBytesEnv(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want int
+	}{
+		{name: "custom value", env: "65536", want: 65536},
+		{name: "zero disables the fallback", env: "0", want: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearEnvVars()
+			t.Setenv("HA_TOKEN", "test-token")
+			t.Setenv(maxJSONEnv, tt.env)
+
+			viaLoad, viaViper := loadMaxJSON(t)
+			if viaLoad != tt.want {
+				t.Errorf("Load() MaxJSONResponseBytes = %d, want %d", viaLoad, tt.want)
+			}
+			if viaViper != tt.want {
+				t.Errorf("LoadWithViper() MaxJSONResponseBytes = %d, want %d", viaViper, tt.want)
+			}
+		})
+	}
+}
+
+func TestMaxJSONResponseBytesNegativeRejected(t *testing.T) {
+	cfg := Config{
+		HomeAssistant: HomeAssistantConfig{URL: "http://test.local:8123"},
+		Server:        ServerConfig{Port: 8080, MaxJSONResponseBytes: -1},
+	}
+
+	err := cfg.validate()
+	if err == nil {
+		t.Fatal("validate() error = nil, want error for negative max_json_response_bytes")
+	}
+	want := "server.max_json_response_bytes must be >= 0 (0 disables the JSON size fallback)"
+	if err.Error() != want {
+		t.Errorf("validate() error = %q, want %q", err.Error(), want)
+	}
+
+	// Load() surfaces the same validation error for a negative env value.
+	clearEnvVars()
+	t.Setenv("HA_TOKEN", "test-token")
+	t.Setenv(maxJSONEnv, "-1")
+	resetLoadEnvOnce()
+	if _, err := Load(""); err == nil || err.Error() != want {
+		t.Errorf("Load() error = %v, want %q", err, want)
 	}
 }

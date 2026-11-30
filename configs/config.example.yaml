@@ -79,6 +79,9 @@ server:
   # Convenience flag equivalent to: tool_filter.blacklist: ["*:write"]
   read_only: false
 
+  # Max format=json response size in bytes before unpaginated reads fall back to natural (0 = off)
+  max_json_response_bytes: 20480
+
   # Tool filter: control which tools and actions are allowed
   # Whitelist and blacklist cannot both be non-empty
   tool_filter:

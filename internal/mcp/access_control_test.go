@@ -438,3 +438,99 @@ func TestLogbookModes(t *testing.T) {
 		}
 	}
 }
+
+// subActionFixture is a synthetic classification with a nested sub-action layout.
+// No production tool declares SubActions today, so sub-action handling is pinned against
+// this fixture (modeled on the query_entities mode=health action=remove example).
+func subActionFixture() map[string]ToolClassification {
+	return map[string]ToolClassification{
+		"query_fixture": {
+			ParamName: "mode",
+			Actions:   map[string]ActionCategory{"current": CategoryRead, "health": CategoryRead},
+			SubActions: map[string]map[string]ActionCategory{
+				"health": {"list": CategoryRead, "remove": CategoryWrite},
+			},
+		},
+		"pure_unset": {},
+	}
+}
+
+// TestClassifyCall verifies the per-call read/write classification.
+func TestClassifyCall(t *testing.T) {
+	t.Parallel()
+
+	accessMap := buildAccessControlMap()
+	fixture := subActionFixture()
+
+	tests := []struct {
+		name      string
+		accessMap map[string]ToolClassification
+		toolName  string
+		args      map[string]any
+		want      ActionCategory
+	}{
+		{"pure read tool", accessMap, "get_state", map[string]any{}, CategoryRead},
+		{"pure write tool", accessMap, "call_service", map[string]any{}, CategoryWrite},
+		{"read action", accessMap, "manage_automation", map[string]any{"action": "get"}, CategoryRead},
+		{"write action", accessMap, "manage_automation", map[string]any{"action": "update"}, CategoryWrite},
+		{"read type", accessMap, "get_registry", map[string]any{"type": "all"}, CategoryRead},
+		{"missing param, all actions read", accessMap, "get_registry", map[string]any{}, CategoryRead},
+		{"read mode", accessMap, "query_entities", map[string]any{"mode": "health"}, CategoryRead},
+		{"missing action on tool with a write action", accessMap, "manage_automation", map[string]any{}, CategoryWrite},
+		{"empty action on tool with a write action", accessMap, "manage_automation", map[string]any{"action": ""}, CategoryWrite},
+		{"unmapped action", accessMap, "manage_automation", map[string]any{"action": "bogus"}, CategoryWrite},
+		{"non-string action", accessMap, "manage_automation", map[string]any{"action": 42}, CategoryWrite},
+		{"unknown tool", accessMap, "no_such_tool", map[string]any{}, CategoryWrite},
+		{"pure tool without category", fixture, "pure_unset", map[string]any{}, CategoryWrite},
+		{"read sub-action", fixture, "query_fixture", map[string]any{"mode": "health", "action": "list"}, CategoryRead},
+		{"write sub-action", fixture, "query_fixture", map[string]any{"mode": "health", "action": "remove"}, CategoryWrite},
+		{"invalid sub-action falls back to mode", fixture, "query_fixture", map[string]any{"mode": "health", "action": "bogus"}, CategoryRead},
+		{"missing mode, sub-action is write", fixture, "query_fixture", map[string]any{}, CategoryWrite},
+		{"missing action, no actions mapped", map[string]ToolClassification{"empty_tool": {ParamName: "action"}}, "empty_tool", map[string]any{}, CategoryWrite},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := classifyCall(tt.accessMap, tt.toolName, tt.args); got != tt.want {
+				t.Errorf("classifyCall(%q, %v) = %q, want %q", tt.toolName, tt.args, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestResolveActionKey verifies the action key and category resolved for a call.
+func TestResolveActionKey(t *testing.T) {
+	t.Parallel()
+
+	c := subActionFixture()["query_fixture"]
+
+	tests := []struct {
+		name         string
+		args         map[string]any
+		wantKey      string
+		wantCategory ActionCategory
+		wantKnown    bool
+	}{
+		{"missing param", map[string]any{}, "", "", false},
+		{"non-string param", map[string]any{"mode": 1}, "", "", false},
+		{"plain mode", map[string]any{"mode": "current"}, "current", CategoryRead, true},
+		{"sub-action", map[string]any{"mode": "health", "action": "remove"}, "health:remove", CategoryWrite, true},
+		{"invalid sub-action", map[string]any{"mode": "health", "action": "bogus"}, "health", CategoryRead, true},
+		{"non-string sub-action", map[string]any{"mode": "health", "action": 7}, "health", CategoryRead, true},
+		{"unmapped mode", map[string]any{"mode": "bogus"}, "bogus", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			key, category, known := resolveActionKey(c, tt.args)
+			if key != tt.wantKey || category != tt.wantCategory || known != tt.wantKnown {
+				t.Errorf("resolveActionKey(%v) = (%q, %q, %v), want (%q, %q, %v)",
+					tt.args, key, category, known, tt.wantKey, tt.wantCategory, tt.wantKnown)
+			}
+		})
+	}
+}

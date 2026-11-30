@@ -159,6 +159,9 @@ type ToolsCallParams struct {
 type ToolsCallResult struct {
 	Content []ContentBlock `json:"content"`
 	IsError bool           `json:"isError,omitempty"`
+	// Meta carries server-side signals (e.g. the JSON size fallback); valid as
+	// result `_meta` under protocol 2024-11-05.
+	Meta map[string]any `json:"_meta,omitempty"`
 }
 
 // ContentBlock represents a content block in a tool result.

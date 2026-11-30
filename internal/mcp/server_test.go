@@ -28,12 +28,6 @@ func newTestServer(defaultClient homeassistant.Client, registry *Registry, port 
 	return NewServer(pool, defaultClient, registry, port, logger)
 }
 
-// formatOnlySchema declares just the `format` property, for test tools that are
-// called with `format` (the server rejects arguments a tool does not declare).
-func formatOnlySchema() JSONSchema {
-	return JSONSchema{Properties: map[string]JSONSchema{"format": {Type: "string"}}}
-}
-
 // mockHAClient implements homeassistant.Client for testing.
 type mockHAClient struct{}
 
@@ -990,67 +984,113 @@ func TestServer_HandleToolsCall(t *testing.T) {
 	})
 }
 
+// paginatedFormatSchema declares format plus the pagination and
+// return_response arguments the size-fallback tests send (the server rejects
+// arguments a tool does not declare).
+func paginatedFormatSchema() JSONSchema {
+	return JSONSchema{Properties: map[string]JSONSchema{
+		"format":          {Type: "string"},
+		"limit":           {Type: "integer"},
+		"cursor":          {Type: "string"},
+		"offset":          {Type: "integer"},
+		"return_response": {Type: "boolean"},
+	}}
+}
+
+// callToolForTest sends a tools/call request through handleMCP and decodes
+// the ToolsCallResult; a JSON-RPC error fails the test.
+func callToolForTest(t *testing.T, s *Server, name string, args map[string]any) ToolsCallResult {
+	t.Helper()
+
+	paramsJSON, err := json.Marshal(ToolsCallParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("json.Marshal(params) error = %v", err)
+	}
+	reqBodyJSON, err := json.Marshal(Request{
+		JSONRPC: JSONRPCVersion,
+		ID:      json.RawMessage(`1`),
+		Method:  MethodToolsCall,
+		Params:  paramsJSON,
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal(request) error = %v", err)
+	}
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(reqBodyJSON))
+	w := httptest.NewRecorder()
+	s.handleMCP(w, req)
+
+	resp := w.Result()
+	defer resp.Body.Close()
+
+	var jsonResp Response
+	if err := json.NewDecoder(resp.Body).Decode(&jsonResp); err != nil {
+		t.Fatalf("json.Decode() error = %v", err)
+	}
+	if jsonResp.Error != nil {
+		t.Fatalf("Unexpected error: %+v", jsonResp.Error)
+	}
+
+	var result ToolsCallResult
+	resultJSON, _ := json.Marshal(jsonResp.Result)
+	if err := json.Unmarshal(resultJSON, &result); err != nil {
+		t.Fatalf("failed to decode result: %v", err)
+	}
+	if len(result.Content) == 0 {
+		t.Fatal("expected content in result")
+	}
+	return result
+}
+
+// sizeTestRegistry registers a tool that returns jsonText for format=json and
+// delegates every other format to natural; the returned counter counts calls.
+func sizeTestRegistry(name, jsonText string, natural func() (*ToolsCallResult, error)) (*Registry, *int) {
+	calls := 0
+	registry := NewRegistry()
+	registry.RegisterTool(
+		Tool{Name: name, InputSchema: paginatedFormatSchema()},
+		func(_ context.Context, _ homeassistant.Client, args map[string]any) (*ToolsCallResult, error) {
+			calls++
+			if args["format"] == formatJSON {
+				return &ToolsCallResult{Content: []ContentBlock{NewTextContent(jsonText)}}, nil
+			}
+			return natural()
+		},
+	)
+	return registry, &calls
+}
+
+func compactNatural() (*ToolsCallResult, error) {
+	return &ToolsCallResult{Content: []ContentBlock{NewTextContent("compact natural output")}}, nil
+}
+
+// responseSizeReason returns the reason of the ha-mcp/response_size _meta
+// entry, or "" when the entry is absent.
+func responseSizeReason(result ToolsCallResult) string {
+	payload, ok := result.Meta[metaKeyResponseSize].(map[string]any)
+	if !ok {
+		return ""
+	}
+	reason, _ := payload["reason"].(string)
+	return reason
+}
+
 func TestServer_HandleToolsCall_SizeFallback(t *testing.T) {
 	t.Parallel()
 
-	// largeJSON returns a string longer than maxJSONResponseBytes when format=json.
-	largeJSON := strings.Repeat("x", maxJSONResponseBytes+1)
-
-	registry := NewRegistry()
-	registry.RegisterTool(
-		Tool{Name: "big_tool", InputSchema: formatOnlySchema()},
-		func(_ context.Context, _ homeassistant.Client, args map[string]any) (*ToolsCallResult, error) {
-			if args["format"] == formatJSON {
-				return &ToolsCallResult{Content: []ContentBlock{NewTextContent(largeJSON)}}, nil
-			}
-			return &ToolsCallResult{Content: []ContentBlock{NewTextContent("compact natural output")}}, nil
-		},
-	)
+	// largeJSON is one byte over the default limit.
+	largeJSON := strings.Repeat("x", DefaultMaxJSONResponseBytes+1)
+	readTool := ToolClassification{PureCategory: CategoryRead}
+	jsonArgs := map[string]any{"format": formatJSON}
 
 	t.Run("falls back to natural when json response too large", func(t *testing.T) {
 		t.Parallel()
 
+		registry, calls := sizeTestRegistry("big_tool", largeJSON, compactNatural)
 		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["big_tool"] = readTool
 
-		params := ToolsCallParams{
-			Name:      "big_tool",
-			Arguments: map[string]any{"format": "json"},
-		}
-		paramsJSON, _ := json.Marshal(params)
-
-		reqBody := Request{
-			JSONRPC: JSONRPCVersion,
-			ID:      json.RawMessage(`1`),
-			Method:  MethodToolsCall,
-			Params:  paramsJSON,
-		}
-		reqBodyJSON, _ := json.Marshal(reqBody)
-
-		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(reqBodyJSON))
-		w := httptest.NewRecorder()
-
-		s.handleMCP(w, req)
-
-		resp := w.Result()
-		defer resp.Body.Close()
-
-		var jsonResp Response
-		if err := json.NewDecoder(resp.Body).Decode(&jsonResp); err != nil {
-			t.Fatalf("json.Decode() error = %v", err)
-		}
-		if jsonResp.Error != nil {
-			t.Fatalf("Unexpected error: %+v", jsonResp.Error)
-		}
-
-		// Decode result
-		var result ToolsCallResult
-		resultJSON, _ := json.Marshal(jsonResp.Result)
-		if err := json.Unmarshal(resultJSON, &result); err != nil {
-			t.Fatalf("failed to decode result: %v", err)
-		}
-		if len(result.Content) == 0 {
-			t.Fatal("expected content in result")
-		}
+		result := callToolForTest(t, s, "big_tool", jsonArgs)
 		text := result.Content[0].Text
 		if !strings.Contains(text, "too large for format=json") {
 			t.Errorf("expected fallback note in response, got: %q", text[:min(100, len(text))])
@@ -1058,106 +1098,234 @@ func TestServer_HandleToolsCall_SizeFallback(t *testing.T) {
 		if !strings.Contains(text, "compact natural output") {
 			t.Errorf("expected natural content in response, got: %q", text[:min(100, len(text))])
 		}
+		if *calls != 2 {
+			t.Errorf("handler calls = %d, want 2", *calls)
+		}
+		payload, ok := result.Meta[metaKeyFormatFallback].(map[string]any)
+		if !ok {
+			t.Fatalf("Meta[%q] missing: %v", metaKeyFormatFallback, result.Meta)
+		}
+		if payload["json_bytes"] != float64(DefaultMaxJSONResponseBytes+1) {
+			t.Errorf("json_bytes = %v, want %d", payload["json_bytes"], DefaultMaxJSONResponseBytes+1)
+		}
+		if payload["limit_bytes"] != float64(DefaultMaxJSONResponseBytes) {
+			t.Errorf("limit_bytes = %v, want %d", payload["limit_bytes"], DefaultMaxJSONResponseBytes)
+		}
+		if payload["requested_format"] != formatJSON || payload["returned_format"] != formatNatural {
+			t.Errorf("formats = %v/%v, want json/natural", payload["requested_format"], payload["returned_format"])
+		}
 	})
 
 	t.Run("no fallback when format is natural", func(t *testing.T) {
 		t.Parallel()
 
+		registry, _ := sizeTestRegistry("big_tool", largeJSON, compactNatural)
 		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["big_tool"] = readTool
 
-		params := ToolsCallParams{
-			Name:      "big_tool",
-			Arguments: map[string]any{"format": "natural"},
-		}
-		paramsJSON, _ := json.Marshal(params)
-
-		reqBody := Request{
-			JSONRPC: JSONRPCVersion,
-			ID:      json.RawMessage(`1`),
-			Method:  MethodToolsCall,
-			Params:  paramsJSON,
-		}
-		reqBodyJSON, _ := json.Marshal(reqBody)
-
-		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(reqBodyJSON))
-		w := httptest.NewRecorder()
-
-		s.handleMCP(w, req)
-
-		resp := w.Result()
-		defer resp.Body.Close()
-
-		var jsonResp Response
-		if err := json.NewDecoder(resp.Body).Decode(&jsonResp); err != nil {
-			t.Fatalf("json.Decode() error = %v", err)
-		}
-		if jsonResp.Error != nil {
-			t.Fatalf("Unexpected error: %+v", jsonResp.Error)
-		}
-
-		var result ToolsCallResult
-		resultJSON, _ := json.Marshal(jsonResp.Result)
-		_ = json.Unmarshal(resultJSON, &result)
-		if len(result.Content) == 0 {
-			t.Fatal("expected content")
-		}
+		result := callToolForTest(t, s, "big_tool", map[string]any{"format": formatNatural})
 		if strings.Contains(result.Content[0].Text, "too large") {
-			t.Errorf("natural format should not trigger fallback, got: %q", result.Content[0].Text[:50])
+			t.Errorf("natural format should not trigger fallback, got: %q", result.Content[0].Text)
+		}
+		if result.Meta != nil {
+			t.Errorf("Meta = %v, want none", result.Meta)
 		}
 	})
 
 	t.Run("no fallback when json response is small", func(t *testing.T) {
 		t.Parallel()
 
-		smallRegistry := NewRegistry()
-		smallRegistry.RegisterTool(
-			Tool{Name: "small_tool", InputSchema: formatOnlySchema()},
-			func(_ context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
-				return &ToolsCallResult{Content: []ContentBlock{NewTextContent("small json")}}, nil
-			},
-		)
-		s := newTestServer(&mockHAClient{}, smallRegistry, 8080, logging.New(logging.LevelOff))
+		registry, _ := sizeTestRegistry("small_tool", "small json", compactNatural)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["small_tool"] = readTool
 
-		params := ToolsCallParams{
-			Name:      "small_tool",
-			Arguments: map[string]any{"format": "json"},
-		}
-		paramsJSON, _ := json.Marshal(params)
-
-		reqBody := Request{
-			JSONRPC: JSONRPCVersion,
-			ID:      json.RawMessage(`1`),
-			Method:  MethodToolsCall,
-			Params:  paramsJSON,
-		}
-		reqBodyJSON, _ := json.Marshal(reqBody)
-
-		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(reqBodyJSON))
-		w := httptest.NewRecorder()
-
-		s.handleMCP(w, req)
-
-		resp := w.Result()
-		defer resp.Body.Close()
-
-		var jsonResp Response
-		if err := json.NewDecoder(resp.Body).Decode(&jsonResp); err != nil {
-			t.Fatalf("json.Decode() error = %v", err)
-		}
-
-		var result ToolsCallResult
-		resultJSON, _ := json.Marshal(jsonResp.Result)
-		_ = json.Unmarshal(resultJSON, &result)
-		if len(result.Content) == 0 {
-			t.Fatal("expected content")
-		}
-		if strings.Contains(result.Content[0].Text, "too large") {
-			t.Errorf("small response should not trigger fallback")
-		}
+		result := callToolForTest(t, s, "small_tool", jsonArgs)
 		if result.Content[0].Text != "small json" {
 			t.Errorf("small response content should be unchanged, got: %q", result.Content[0].Text)
 		}
+		if result.Meta != nil {
+			t.Errorf("Meta = %v, want none", result.Meta)
+		}
 	})
+
+	t.Run("paginated request keeps JSON", func(t *testing.T) {
+		t.Parallel()
+
+		registry, calls := sizeTestRegistry("big_tool", largeJSON, compactNatural)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["big_tool"] = readTool
+
+		result := callToolForTest(t, s, "big_tool", map[string]any{"format": formatJSON, "limit": 100})
+		assertKeptJSON(t, result, *calls, largeJSON, oversizePaginated)
+	})
+
+	t.Run("write action is never rerun", func(t *testing.T) {
+		t.Parallel()
+
+		registry, calls := sizeTestRegistry("big_tool", largeJSON, compactNatural)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["big_tool"] = ToolClassification{PureCategory: CategoryWrite}
+
+		result := callToolForTest(t, s, "big_tool", jsonArgs)
+		assertKeptJSON(t, result, *calls, largeJSON, oversizeWriteAction)
+	})
+
+	t.Run("unknown tool is not rerun", func(t *testing.T) {
+		t.Parallel()
+
+		registry, calls := sizeTestRegistry("big_tool", largeJSON, compactNatural)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+
+		result := callToolForTest(t, s, "big_tool", jsonArgs)
+		assertKeptJSON(t, result, *calls, largeJSON, oversizeWriteAction)
+	})
+
+	t.Run("threshold 0 disables", func(t *testing.T) {
+		t.Parallel()
+
+		registry, calls := sizeTestRegistry("big_tool", largeJSON, compactNatural)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["big_tool"] = readTool
+		s.SetMaxJSONResponseBytes(0)
+
+		result := callToolForTest(t, s, "big_tool", jsonArgs)
+		if *calls != 1 {
+			t.Errorf("handler calls = %d, want 1", *calls)
+		}
+		if result.Content[0].Text != largeJSON {
+			t.Errorf("text changed (len %d), want the original JSON", len(result.Content[0].Text))
+		}
+		if result.Meta != nil {
+			t.Errorf("Meta = %v, want none", result.Meta)
+		}
+	})
+
+	t.Run("custom threshold", func(t *testing.T) {
+		t.Parallel()
+
+		registry, calls := sizeTestRegistry("big_tool", strings.Repeat("x", 11), compactNatural)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["big_tool"] = readTool
+		s.SetMaxJSONResponseBytes(10)
+
+		result := callToolForTest(t, s, "big_tool", jsonArgs)
+		if *calls != 2 {
+			t.Errorf("handler calls = %d, want 2", *calls)
+		}
+		if !strings.Contains(result.Content[0].Text, "too large for format=json") {
+			t.Errorf("expected fallback note, got: %q", result.Content[0].Text)
+		}
+		if _, ok := result.Meta[metaKeyFormatFallback]; !ok {
+			t.Errorf("Meta[%q] missing: %v", metaKeyFormatFallback, result.Meta)
+		}
+	})
+}
+
+func TestServer_SetMaxJSONResponseBytes(t *testing.T) {
+	t.Parallel()
+
+	s := newTestServer(&mockHAClient{}, NewRegistry(), 8080, logging.New(logging.LevelOff))
+	if s.maxJSONResponseBytes != DefaultMaxJSONResponseBytes {
+		t.Errorf("default = %d, want %d", s.maxJSONResponseBytes, DefaultMaxJSONResponseBytes)
+	}
+	s.SetMaxJSONResponseBytes(-5)
+	if s.maxJSONResponseBytes != 0 {
+		t.Errorf("after SetMaxJSONResponseBytes(-5) = %d, want 0", s.maxJSONResponseBytes)
+	}
+	s.SetMaxJSONResponseBytes(4096)
+	if s.maxJSONResponseBytes != 4096 {
+		t.Errorf("after SetMaxJSONResponseBytes(4096) = %d, want 4096", s.maxJSONResponseBytes)
+	}
+}
+
+func TestServer_HandleToolsCall_SizeFallback_RerunFails(t *testing.T) {
+	t.Parallel()
+
+	largeJSON := strings.Repeat("x", DefaultMaxJSONResponseBytes+1)
+	tests := []struct {
+		name    string
+		natural func() (*ToolsCallResult, error)
+	}{
+		{name: "rerun returns nil", natural: func() (*ToolsCallResult, error) { return nil, nil }},
+		{name: "rerun returns error", natural: func() (*ToolsCallResult, error) { return nil, errors.New("boom") }},
+		{name: "rerun returns error result", natural: func() (*ToolsCallResult, error) {
+			return &ToolsCallResult{IsError: true, Content: []ContentBlock{NewTextContent("transient ws error")}}, nil
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry, calls := sizeTestRegistry("big_tool", largeJSON, tt.natural)
+			s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+			s.accessMap["big_tool"] = ToolClassification{PureCategory: CategoryRead}
+
+			result := callToolForTest(t, s, "big_tool", map[string]any{"format": formatJSON})
+			if *calls != 2 {
+				t.Errorf("handler calls = %d, want 2", *calls)
+			}
+			if result.Content[0].Text != largeJSON {
+				t.Errorf("text changed (len %d), want the original JSON", len(result.Content[0].Text))
+			}
+			if got := responseSizeReason(result); got != oversizeRerunFailed {
+				t.Errorf("response_size reason = %q, want %q", got, oversizeRerunFailed)
+			}
+			if result.IsError {
+				t.Error("IsError = true, want the successful JSON read kept")
+			}
+			if _, ok := result.Meta[metaKeyFormatFallback]; ok {
+				t.Errorf("Meta[%q] present, want absent", metaKeyFormatFallback)
+			}
+		})
+	}
+}
+
+func TestNaturalRerunFailureCause(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		result *ToolsCallResult
+		err    error
+		want   string
+	}{
+		{"handler error", nil, errors.New("boom"), "boom"},
+		{"handler error wins over result", &ToolsCallResult{IsError: true}, errors.New("boom"), "boom"},
+		{"nil result", nil, nil, "nil result"},
+		{"error result", &ToolsCallResult{IsError: true}, nil, "error result"},
+		{"success", &ToolsCallResult{}, nil, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := naturalRerunFailureCause(tt.result, tt.err); got != tt.want {
+				t.Errorf("naturalRerunFailureCause() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// assertKeptJSON checks that an oversized JSON response was returned as-is
+// after a single handler call, tagged with the given response_size reason.
+func assertKeptJSON(t *testing.T, result ToolsCallResult, calls int, wantText, wantReason string) {
+	t.Helper()
+
+	if calls != 1 {
+		t.Errorf("handler calls = %d, want 1", calls)
+	}
+	if result.Content[0].Text != wantText {
+		t.Errorf("text changed (len %d), want the original JSON", len(result.Content[0].Text))
+	}
+	if got := responseSizeReason(result); got != wantReason {
+		t.Errorf("response_size reason = %q, want %q", got, wantReason)
+	}
+	payload, _ := result.Meta[metaKeyResponseSize].(map[string]any)
+	if payload["bytes"] != float64(len(wantText)) || payload["over_limit"] != true {
+		t.Errorf("response_size payload = %v, want bytes=%d over_limit=true", payload, len(wantText))
+	}
 }
 
 func TestServer_HandleToolsCall_ResponseTypeDoesNotRetry(t *testing.T) {
@@ -1173,64 +1341,42 @@ func TestServer_HandleToolsCall_ResponseTypeDoesNotRetry(t *testing.T) {
 		func(_ context.Context, _ homeassistant.Client, args map[string]any) (*ToolsCallResult, error) {
 			calls++
 			if args["format"] == formatJSON {
-				return &ToolsCallResult{Content: []ContentBlock{NewTextContent(strings.Repeat("x", maxJSONResponseBytes+1))}}, nil
+				return &ToolsCallResult{Content: []ContentBlock{NewTextContent(strings.Repeat("x", DefaultMaxJSONResponseBytes+1))}}, nil
 			}
 			return &ToolsCallResult{Content: []ContentBlock{NewTextContent("unexpected retry")}}, nil
 		},
 	)
 
 	s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
-	params := ToolsCallParams{
-		Name: "response_tool",
-		Arguments: map[string]any{
-			"format":          formatJSON,
-			"return_response": true,
-		},
-	}
-	paramsJSON, _ := json.Marshal(params)
-	reqBodyJSON, _ := json.Marshal(Request{
-		JSONRPC: JSONRPCVersion,
-		ID:      json.RawMessage(`1`),
-		Method:  MethodToolsCall,
-		Params:  paramsJSON,
+	s.accessMap["response_tool"] = ToolClassification{PureCategory: CategoryRead}
+	result := callToolForTest(t, s, "response_tool", map[string]any{
+		"format":          formatJSON,
+		"return_response": true,
 	})
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(reqBodyJSON))
-	w := httptest.NewRecorder()
-
-	s.handleMCP(w, req)
 	if calls != 1 {
 		t.Fatalf("handler calls = %d, want 1", calls)
+	}
+	if got := responseSizeReason(result); got != oversizeReturnResponse {
+		t.Errorf("response_size reason = %q, want %q", got, oversizeReturnResponse)
 	}
 }
 
 func TestServer_HandleToolsCall_SizeFallback_ExactLimit(t *testing.T) {
 	t.Parallel()
 
-	registry := NewRegistry()
-	registry.RegisterTool(
-		Tool{Name: "exact_tool", InputSchema: formatOnlySchema()},
-		func(_ context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
-			return &ToolsCallResult{Content: []ContentBlock{NewTextContent(strings.Repeat("x", maxJSONResponseBytes))}}, nil
-		},
-	)
+	registry, calls := sizeTestRegistry("exact_tool", strings.Repeat("x", DefaultMaxJSONResponseBytes), compactNatural)
 	s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
-	paramsJSON, _ := json.Marshal(ToolsCallParams{Name: "exact_tool", Arguments: map[string]any{"format": formatJSON}})
-	reqBodyJSON, _ := json.Marshal(Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage(`1`), Method: MethodToolsCall, Params: paramsJSON})
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(reqBodyJSON))
-	w := httptest.NewRecorder()
-	s.handleMCP(w, req)
+	s.accessMap["exact_tool"] = ToolClassification{PureCategory: CategoryRead}
 
-	var jsonResp Response
-	if err := json.NewDecoder(w.Result().Body).Decode(&jsonResp); err != nil {
-		t.Fatalf("json.Decode() error = %v", err)
-	}
-	var result ToolsCallResult
-	resultJSON, _ := json.Marshal(jsonResp.Result)
-	if err := json.Unmarshal(resultJSON, &result); err != nil {
-		t.Fatalf("json.Unmarshal() error = %v", err)
-	}
+	result := callToolForTest(t, s, "exact_tool", map[string]any{"format": formatJSON})
 	if strings.Contains(result.Content[0].Text, "too large for format=json") {
 		t.Error("exact-limit response incorrectly triggered natural fallback")
+	}
+	if *calls != 1 {
+		t.Errorf("handler calls = %d, want 1", *calls)
+	}
+	if result.Meta != nil {
+		t.Errorf("Meta = %v, want none", result.Meta)
 	}
 }
 
