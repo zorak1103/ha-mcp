@@ -467,35 +467,22 @@ func (f *ToolFilterEngine) IsActionAllowed(toolName string, args map[string]any)
 		return true
 	}
 
-	// Get action/mode from args
+	// Look up the tool's classification; resolveActionKey below reads the
+	// action/mode value (and sub-action) from args with it.
 	classification := f.accessMap[toolName]
 	if classification.ParamName == "" {
 		// Pure tool should have been handled above
 		return true
 	}
 
-	actionValue, _ := args[classification.ParamName].(string)
-	if actionValue == "" {
+	// Sub-action key ("mode:action") when valid, else the action value itself
+	key, _, _ := resolveActionKey(classification, args)
+	if key == "" {
 		// No action specified - allow if tool exists in map
 		return true
 	}
 
-	// Check for sub-action (query_entities mode=health action=remove)
-	if classification.SubActions != nil {
-		if subActionsMap, exists := classification.SubActions[actionValue]; exists {
-			if subActionValue, ok := args["action"].(string); ok && subActionValue != "" {
-				// Verify this is a valid sub-action
-				if _, validSubAction := subActionsMap[subActionValue]; validSubAction {
-					// Check if sub-action is allowed
-					subActionKey := actionValue + ":" + subActionValue
-					return allowedActions[subActionKey]
-				}
-			}
-		}
-	}
-
-	// Check if action is allowed
-	return allowedActions[actionValue]
+	return allowedActions[key]
 }
 
 // IsEnabled returns whether the filter is active.

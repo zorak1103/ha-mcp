@@ -148,6 +148,7 @@ homeassistant:
 server:
   port: 8080
   read_only: false  # Enable read-only mode (blocks all write operations)
+  max_json_response_bytes: 20480  # format=json size above which unpaginated reads fall back to natural (0 = off)
   tool_filter:
     whitelist: []   # If non-empty, ONLY these tools/actions are allowed
     blacklist: []   # Block specific tools/actions (only if whitelist is empty)
@@ -187,6 +188,9 @@ export HA_CACHE_AREA_REG_TTL_MIN=30        # Area registry TTL (default: 30)
 # Post-mutation polling settings (optional)
 export HA_WAIT_TIMEOUT_MS=5000             # Max wait for state confirmation (default: 5000)
 export HA_WAIT_POLL_INTERVAL_MS=100        # Poll interval in ms (default: 100)
+
+# Response size limit (optional)
+export HA_MCP_MAX_JSON_RESPONSE_BYTES=20480   # format=json size above which unpaginated reads fall back to natural (default: 20480, 0 = off)
 
 # Access control settings (optional)
 export HA_MCP_READ_ONLY=false              # Enable read-only mode (default: false)

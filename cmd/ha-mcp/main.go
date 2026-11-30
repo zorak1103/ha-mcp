@@ -390,6 +390,7 @@ func (a *App) initMCPServer(
 		Timeout:      time.Duration(cfg.HomeAssistant.Wait.WaitTimeoutMs) * time.Millisecond,
 		PollInterval: time.Duration(cfg.HomeAssistant.Wait.WaitPollIntervalMs) * time.Millisecond,
 	})
+	server.SetMaxJSONResponseBytes(cfg.Server.MaxJSONResponseBytes)
 
 	return server, nil
 }

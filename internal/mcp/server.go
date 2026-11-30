@@ -85,6 +85,9 @@ type Server struct {
 	initialized   bool
 	ipLimiters    map[string]*ipLimiterEntry
 	ipLimitersMu  sync.Mutex
+
+	maxJSONResponseBytes int                           // format=json size limit; 0 disables it
+	accessMap            map[string]ToolClassification // read/write classification for the size fallback
 }
 
 // NewServer creates a new MCP server instance.
@@ -108,6 +111,9 @@ func NewServer(
 		logger:        logger,
 		waitConfig:    DefaultWaitConfig(),
 		ipLimiters:    make(map[string]*ipLimiterEntry),
+
+		maxJSONResponseBytes: DefaultMaxJSONResponseBytes,
+		accessMap:            buildAccessControlMap(),
 	}
 	go s.cleanupIPLimiters()
 	return s
@@ -407,29 +413,35 @@ func (s *Server) handleToolsList(req *Request) *Response {
 	return NewSuccessResponse(req.ID, result)
 }
 
-// responseTooLargeForJSON reruns an ordinary tool in natural format when the
-// JSON response exceeds the MCP size threshold. Response-type calls are excluded
-// because rerunning a response-capable service could duplicate side effects.
+// responseTooLargeForJSON enforces the format=json size limit. An oversized
+// read result is rerun in format=natural with a note and format_fallback
+// _meta. Calls that must not be rerun (explicit pagination, write or
+// unclassified actions, return_response) keep their JSON, tagged with
+// response_size _meta, as does a read whose natural rerun fails.
 func (s *Server) responseTooLargeForJSON(ctx context.Context, handler ToolHandler, client homeassistant.Client, params ToolsCallParams, result *ToolsCallResult) *ToolsCallResult {
-	format, _ := params.Arguments["format"].(string)
-	returnResponse, _ := params.Arguments["return_response"].(bool)
-	if format != formatJSON || returnResponse {
+	limit := s.maxJSONResponseBytes
+	category := classifyCall(s.accessMap, params.Name, params.Arguments)
+	reason := classifyOversizeJSON(params.Arguments, result, limit, category)
+	if reason == oversizeNone {
 		return result
 	}
 
 	size := resultContentSize(result)
-	if size <= maxJSONResponseBytes {
-		return result
+	if reason != oversizeFallback {
+		s.logger.Info("Response too large for json format, returning json unchanged",
+			"tool", params.Name, "size_bytes", size, "limit_bytes", limit, "reason", reason)
+		return withResponseSizeMeta(result, size, limit, reason)
 	}
 
 	s.logger.Info("Response too large for json format, falling back to natural",
-		"tool", params.Name, "size_bytes", size)
-	naturalArgs := copyArgsWithFormat(params.Arguments, formatNatural)
-	naturalResult, err := handler(ctx, client, naturalArgs)
-	if err != nil {
-		return result
+		"tool", params.Name, "size_bytes", size, "limit_bytes", limit)
+	naturalResult, err := handler(ctx, client, copyArgsWithFormat(params.Arguments, formatNatural))
+	if cause := naturalRerunFailureCause(naturalResult, err); cause != "" {
+		s.logger.Warn("Natural rerun failed, returning oversized json",
+			"tool", params.Name, "size_bytes", size, "cause", cause)
+		return withResponseSizeMeta(result, size, limit, oversizeRerunFailed)
 	}
-	return prependSizeFallbackNote(naturalResult, size)
+	return withFormatFallbackMeta(prependSizeFallbackNote(naturalResult, size, limit), size, limit)
 }
 
 // handleToolsCall handles tools/call requests.
@@ -492,10 +504,6 @@ func (s *Server) handleToolsCall(ctx context.Context, req *Request, r *http.Requ
 }
 
 const (
-	// maxJSONResponseBytes is the maximum allowed size for format=json responses.
-	// Responses exceeding this threshold are automatically re-fetched in format=natural.
-	maxJSONResponseBytes = 20 * 1024
-
 	formatJSON    = "json"
 	formatNatural = "natural"
 )
@@ -518,20 +526,6 @@ func copyArgsWithFormat(args map[string]any, format string) map[string]any {
 	maps.Copy(out, args)
 	out["format"] = format
 	return out
-}
-
-// prependSizeFallbackNote prepends a notice to the first text block of result.
-func prependSizeFallbackNote(result *ToolsCallResult, originalBytes int) *ToolsCallResult {
-	note := fmt.Sprintf("[Note: Response was too large for format=json (%d KB).\nFalling back to format=natural.]\n\n",
-		originalBytes/1024)
-	newContent := make([]ContentBlock, len(result.Content))
-	copy(newContent, result.Content)
-	if len(newContent) > 0 && newContent[0].Type == "text" {
-		newContent[0] = NewTextContent(note + newContent[0].Text)
-	} else {
-		newContent = append([]ContentBlock{NewTextContent(note)}, newContent...)
-	}
-	return &ToolsCallResult{Content: newContent, IsError: result.IsError}
 }
 
 // summarizeArguments creates a brief summary of tool arguments for DEBUG logging.
@@ -768,6 +762,13 @@ func WaitConfigFromContext(ctx context.Context) WaitConfig {
 // Useful for testing handler functions that call WaitConfigFromContext.
 func WithWaitConfig(ctx context.Context, wc WaitConfig) context.Context {
 	return context.WithValue(ctx, waitContextKey{}, wc)
+}
+
+// SetMaxJSONResponseBytes sets the format=json response size limit in bytes.
+// 0 disables the limit; a negative value is treated as 0. It is not
+// synchronized: call it before Start, like SetWaitConfig.
+func (s *Server) SetMaxJSONResponseBytes(n int) {
+	s.maxJSONResponseBytes = max(n, 0)
 }
 
 // SetWaitConfig stores the WaitConfig on the server for injection into handler contexts.

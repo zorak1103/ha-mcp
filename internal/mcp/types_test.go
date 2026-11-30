@@ -3,6 +3,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -627,6 +628,39 @@ func TestToolsCallResult_JSONSerialization(t *testing.T) {
 	if decoded.IsError != result.IsError {
 		t.Errorf("IsError = %v, want %v", decoded.IsError, result.IsError)
 	}
+}
+
+func TestToolsCallResult_MetaSerialization(t *testing.T) {
+	t.Parallel()
+
+	t.Run("meta present", func(t *testing.T) {
+		t.Parallel()
+
+		result := ToolsCallResult{
+			Content: []ContentBlock{NewTextContent("x")},
+			Meta:    map[string]any{"ha-mcp/x": 1},
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		if want := `"_meta":{"ha-mcp/x":1}`; !strings.Contains(string(data), want) {
+			t.Errorf("output %s missing %s", data, want)
+		}
+	})
+
+	t.Run("meta nil omitted", func(t *testing.T) {
+		t.Parallel()
+
+		result := ToolsCallResult{Content: []ContentBlock{NewTextContent("x")}}
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		if strings.Contains(string(data), "_meta") {
+			t.Errorf("output %s must not contain _meta", data)
+		}
+	})
 }
 
 func TestResourcesReadResult_JSONSerialization(t *testing.T) {

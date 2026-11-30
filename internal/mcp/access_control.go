@@ -288,3 +288,83 @@ func buildQueryTools() map[string]ToolClassification {
 		},
 	}
 }
+
+// resolveActionKey resolves the action key a call addresses and its category.
+// key is "" when args[c.ParamName] is not a non-empty string. key is "<mode>:<sub>" when
+// c.SubActions[mode] contains args["action"]; otherwise it is the action value.
+// known reports whether a category was found for that key.
+func resolveActionKey(c ToolClassification, args map[string]any) (key string, category ActionCategory, known bool) {
+	actionValue, _ := args[c.ParamName].(string)
+	if actionValue == "" {
+		return "", "", false
+	}
+
+	if subActions, ok := c.SubActions[actionValue]; ok {
+		if subValue, _ := args["action"].(string); subValue != "" {
+			if subCategory, valid := subActions[subValue]; valid {
+				return actionValue + ":" + subValue, subCategory, true
+			}
+		}
+	}
+
+	category, known = c.Actions[actionValue]
+
+	return actionValue, category, known
+}
+
+// classifyCall returns the read/write category of a single tool call.
+// Anything that cannot be classified with certainty (unknown tool, unmapped or
+// non-string action, missing action on a tool with any write action) is write.
+func classifyCall(accessMap map[string]ToolClassification, toolName string, args map[string]any) ActionCategory {
+	c, exists := accessMap[toolName]
+	if !exists {
+		return CategoryWrite
+	}
+
+	if c.ParamName == "" {
+		if c.PureCategory == "" {
+			return CategoryWrite
+		}
+
+		return c.PureCategory
+	}
+
+	key, category, known := resolveActionKey(c, args)
+	if key == "" {
+		if allActionsRead(c) {
+			return CategoryRead
+		}
+
+		return CategoryWrite
+	}
+
+	if !known {
+		return CategoryWrite
+	}
+
+	return category
+}
+
+// allActionsRead reports whether every action and sub-action of c is read.
+// A classification with no actions and no sub-actions is not known to be read.
+func allActionsRead(c ToolClassification) bool {
+	if len(c.Actions) == 0 && len(c.SubActions) == 0 {
+		return false
+	}
+
+	for _, category := range c.Actions {
+		if category != CategoryRead {
+			return false
+		}
+	}
+
+	for _, subActions := range c.SubActions {
+		for _, category := range subActions {
+			if category != CategoryRead {
+				return false
+			}
+		}
+	}
+
+	return true
+}
