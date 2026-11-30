@@ -65,15 +65,23 @@ func (f *NaturalRegistryFormatter) FormatEntityRegistry(
 			if !opts.IncludeDisabled && e.DisabledBy != "" {
 				continue
 			}
-			f.writeEntityEntry(&result, e)
+			f.writeEntityEntry(&result, e, opts.Devices)
 		}
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
 }
 
-func (f *NaturalRegistryFormatter) writeEntityEntry(result *strings.Builder, e homeassistant.EntityRegistryEntry) {
-	name := e.Name
+func (f *NaturalRegistryFormatter) writeEntityEntry(
+	result *strings.Builder,
+	e homeassistant.EntityRegistryEntry,
+	devices map[string]homeassistant.DeviceRegistryEntry,
+) {
+	var device *homeassistant.DeviceRegistryEntry
+	if d, ok := devices[e.DeviceID]; ok && e.DeviceID != "" {
+		device = &d
+	}
+	name := SanitizeDisplayName(e.DisplayName(device))
 	if name == "" {
 		name = e.EntityID
 	}
@@ -233,7 +241,7 @@ func (f *NaturalRegistryFormatter) writeDeviceEntry(result *strings.Builder, d h
 			for _, entity := range entities {
 				displayName := entity.EntityID
 				if entity.FriendlyName != "" {
-					displayName = fmt.Sprintf("%s (%s)", entity.FriendlyName, entity.EntityID)
+					displayName = fmt.Sprintf("%s (%s)", SanitizeDisplayName(entity.FriendlyName), entity.EntityID)
 				}
 				fmt.Fprintf(result, "  - %s\n", displayName)
 			}

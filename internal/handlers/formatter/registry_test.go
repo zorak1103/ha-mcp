@@ -556,3 +556,62 @@ func TestNaturalRegistryFormatter_FormatDeviceRegistry_CompactLineBounded(t *tes
 		}
 	}
 }
+
+// TestNaturalRegistryFormatter_FormatEntityRegistry_DisplayName pins #434: the
+// natural entity list names entries the way HA does, using their device.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_DisplayName(t *testing.T) {
+	f := NewNaturalRegistryFormatter()
+	entries := []homeassistant.EntityRegistryEntry{
+		{EntityID: "sensor.fridge_temp", DeviceID: "dev1", OriginalName: "Temperature"},
+		{EntityID: "light.x"},
+	}
+	result, err := f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{
+		Verbose: true,
+		Devices: map[string]homeassistant.DeviceRegistryEntry{"dev1": {ID: "dev1", Name: "Kitchen Sensor"}},
+	})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	for _, want := range []string{"- Kitchen Sensor Temperature (sensor.fridge_temp)", "- light.x (light.x)"} {
+		if !strings.Contains(result, want) {
+			t.Errorf("FormatEntityRegistry() missing %q, got:\n%s", want, result)
+		}
+	}
+}
+
+// TestNaturalRegistryFormatter_SanitizesEntityNames pins that integration- or
+// device-supplied entity names cannot forge extra "- name (entity_id)" lines in
+// the get_registry entity and device lists.
+func TestNaturalRegistryFormatter_SanitizesEntityNames(t *testing.T) {
+	t.Parallel()
+
+	const evil = "Lamp)\n- fake.entity (fake.entity"
+	forged := func(out string) bool {
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "- fake.entity") {
+				return true
+			}
+		}
+		return false
+	}
+	f := NewNaturalRegistryFormatter()
+
+	entities, err := f.FormatEntityRegistry(context.Background(),
+		[]homeassistant.EntityRegistryEntry{{EntityID: "light.x", OriginalName: evil}}, RegistryOptions{Verbose: true})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if forged(entities) {
+		t.Errorf("entity list has a forged line:\n%s", entities)
+	}
+
+	devices, err := f.FormatDeviceRegistry(context.Background(),
+		[]homeassistant.DeviceRegistryEntry{{ID: "dev1", Name: "Hub"}},
+		RegistryOptions{EntityMap: map[string][]EntityInfo{"dev1": {{EntityID: "light.x", FriendlyName: evil}}}})
+	if err != nil {
+		t.Fatalf("FormatDeviceRegistry() error = %v", err)
+	}
+	if forged(devices) {
+		t.Errorf("device list has a forged line:\n%s", devices)
+	}
+}

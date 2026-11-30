@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
@@ -171,7 +172,7 @@ func (h *EntityManageHandlers) handleGetEntity(ctx context.Context, client homea
 			if format == formatJSON {
 				return h.formatEntityJSON(&entry)
 			}
-			return h.formatEntityNatural(&entry), nil
+			return h.formatEntityNatural(&entry, registryEntryDisplayName(ctx, client, &entry)), nil
 		}
 	}
 
@@ -389,12 +390,30 @@ func (h *EntityManageHandlers) buildEntityUpdateConfig(args map[string]any) (hom
 // Formatters
 // =============================================================================
 
-func (h *EntityManageHandlers) formatEntityNatural(entry *homeassistant.EntityRegistryEntry) *mcp.ToolsCallResult {
+// registryEntryDisplayName returns the HA display name of entry, looking up its
+// device (a failed device registry fetch degrades to the name without it).
+func registryEntryDisplayName(ctx context.Context, client homeassistant.Client, entry *homeassistant.EntityRegistryEntry) string {
+	var device *homeassistant.DeviceRegistryEntry
+	if entry.DeviceID != "" {
+		if d, ok := deviceRegistryByID(ctx, client)[entry.DeviceID]; ok {
+			device = &d
+		}
+	}
+	return entry.DisplayName(device)
+}
+
+// formatEntityNatural renders a registry entry. displayName, when non-empty, is
+// shown as a "Display name:" line after the user-set "Name:" field.
+func (h *EntityManageHandlers) formatEntityNatural(entry *homeassistant.EntityRegistryEntry, displayName string) *mcp.ToolsCallResult {
 	var parts []string
 	parts = append(parts, fmt.Sprintf("Entity ID: %s", entry.EntityID))
 
 	if entry.Name != "" {
 		parts = append(parts, fmt.Sprintf("Name: %s", entry.Name))
+	}
+
+	if displayName != "" {
+		parts = append(parts, fmt.Sprintf("Display name: %s", formatter.SanitizeDisplayName(displayName)))
 	}
 
 	if entry.Platform != "" {
@@ -437,7 +456,7 @@ func (h *EntityManageHandlers) formatEntityNatural(entry *homeassistant.EntityRe
 }
 
 func (h *EntityManageHandlers) formatEntityNaturalWithSuccess(entry *homeassistant.EntityRegistryEntry, oldEntityID string) *mcp.ToolsCallResult {
-	details := h.formatEntityNatural(entry).Content[0].Text
+	details := h.formatEntityNatural(entry, "").Content[0].Text
 
 	// Show rename info if entity ID changed
 	if oldEntityID != entry.EntityID {

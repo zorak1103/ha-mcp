@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -854,4 +855,114 @@ func TestHandleManageEntity_LabelWarningPropagation(t *testing.T) {
 			t.Fatalf("expected a refusal naming the malformed element, got: %+v", result)
 		}
 	})
+}
+
+// TestHandleManageEntity_GetDisplayName pins #434: manage_entity get's natural
+// output adds the HA display name next to the user-set Name field, degrades
+// when the device registry fails, and the JSON format never fetches devices.
+func TestHandleManageEntity_GetDisplayName(t *testing.T) {
+	t.Parallel()
+
+	hen := func(b bool) *bool { return &b }
+	kitchen := func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+		return []homeassistant.DeviceRegistryEntry{{ID: "dev1", Name: "Kitchen Sensor"}}, nil
+	}
+	fridge := homeassistant.EntityRegistryEntry{EntityID: "sensor.fridge_temp", DeviceID: "dev1", OriginalName: "Temperature"}
+	renamed := fridge
+	renamed.HasEntityName = hen(false)
+	renamed.Name = "Fridge temp"
+
+	tests := []struct {
+		name        string
+		entry       homeassistant.EntityRegistryEntry
+		devices     func(context.Context) ([]homeassistant.DeviceRegistryEntry, error)
+		wantLines   []string
+		unwantLines []string
+		unwantPfx   string
+	}{
+		{name: "device + original", entry: fridge, devices: kitchen,
+			wantLines: []string{"Display name: Kitchen Sensor Temperature"}, unwantPfx: "Name:"},
+		{name: "legacy user name", entry: renamed, devices: kitchen,
+			wantLines: []string{"Name: Fridge temp", "Display name: Fridge temp"}},
+		{name: "device registry fails", entry: fridge,
+			devices: func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+				return nil, errors.New("boom")
+			},
+			wantLines: []string{"Display name: Temperature"}},
+		{name: "no names", entry: homeassistant.EntityRegistryEntry{EntityID: "switch.bare"}, devices: kitchen,
+			unwantPfx: "Display name:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			entry := tt.entry
+			mock := &UniversalMockClient{
+				GetEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+					return []homeassistant.EntityRegistryEntry{entry}, nil
+				},
+				GetDeviceRegistryFn: tt.devices,
+			}
+			result, err := NewEntityManageHandlers().handleManageEntity(context.Background(), mock,
+				map[string]any{"action": "get", "entity_id": entry.EntityID, "format": "natural"})
+			if err != nil {
+				t.Fatalf("handleManageEntity() error = %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("handleManageEntity() IsError = true: %s", result.Content[0].Text)
+			}
+			text := result.Content[0].Text
+			lines := strings.Split(text, "\n")
+			for _, want := range tt.wantLines {
+				if !slices.Contains(lines, want) {
+					t.Errorf("want line %q, got:\n%s", want, text)
+				}
+			}
+			if tt.unwantPfx != "" {
+				for _, line := range lines {
+					if strings.HasPrefix(line, tt.unwantPfx) {
+						t.Errorf("want no %q line, got:\n%s", tt.unwantPfx, text)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("json never fetches devices", func(t *testing.T) {
+		t.Parallel()
+		mock := &UniversalMockClient{
+			GetEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+				return []homeassistant.EntityRegistryEntry{fridge}, nil
+			},
+			GetDeviceRegistryFn: func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+				t.Error("GetDeviceRegistry called for format=json")
+				return nil, nil
+			},
+		}
+		result, err := NewEntityManageHandlers().handleManageEntity(context.Background(), mock,
+			map[string]any{"action": "get", "entity_id": fridge.EntityID, "format": "json"})
+		if err != nil || result.IsError {
+			t.Fatalf("handleManageEntity() = %v, %v", result, err)
+		}
+	})
+}
+
+// TestHandleManageEntity_GetDisplayNameSanitized pins that an integration- or
+// device-supplied name cannot forge extra lines in manage_entity get's output.
+func TestHandleManageEntity_GetDisplayNameSanitized(t *testing.T) {
+	t.Parallel()
+
+	mock := &UniversalMockClient{
+		GetEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+			return []homeassistant.EntityRegistryEntry{{EntityID: "sensor.x", OriginalName: "Temp\nEntity ID: fake.entity"}}, nil
+		},
+	}
+	result, err := NewEntityManageHandlers().handleManageEntity(context.Background(), mock,
+		map[string]any{"action": "get", "entity_id": "sensor.x", "format": "natural"})
+	if err != nil || result.IsError {
+		t.Fatalf("handleManageEntity() = %v, %v", result, err)
+	}
+	text := result.Content[0].Text
+	if slices.Contains(strings.Split(text, "\n"), "Entity ID: fake.entity") {
+		t.Errorf("output has a forged line:\n%s", text)
+	}
 }

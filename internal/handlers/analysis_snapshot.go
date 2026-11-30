@@ -112,6 +112,17 @@ func (s *AnalysisSnapshot) FindDeviceByID(deviceID string) *homeassistant.Device
 	return nil
 }
 
+// EntityDisplayName returns the name HA shows for a registry entry, using the
+// entry's device from the snapshot (none when the entry has no device or the
+// device is unknown). It returns "" when there is nothing to name it by.
+func (s *AnalysisSnapshot) EntityDisplayName(entry *homeassistant.EntityRegistryEntry) string {
+	var device *homeassistant.DeviceRegistryEntry
+	if entry.DeviceID != "" {
+		device = s.FindDeviceByID(entry.DeviceID)
+	}
+	return entry.DisplayName(device)
+}
+
 // FindEntityRegistryEntry finds an entity registry entry by entity ID.
 // Returns nil if not found.
 func (s *AnalysisSnapshot) FindEntityRegistryEntry(entityID string) *homeassistant.EntityRegistryEntry {

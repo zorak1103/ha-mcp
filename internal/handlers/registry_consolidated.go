@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -205,7 +206,27 @@ func (h *ConsolidatedRegistryHandlers) handleEntities(
 	}
 
 	paginated := ApplyPagination(filtered, paginationParams)
-	return h.formatEntitiesResponse(ctx, paginated, args)
+	var devices map[string]homeassistant.DeviceRegistryEntry
+	if formatStr, _ := args["format"].(string); formatter.ParseFormat(formatStr) == formatter.FormatNatural {
+		devices = deviceRegistryByID(ctx, client)
+	}
+	return h.formatEntitiesResponse(ctx, paginated, args, devices)
+}
+
+// deviceRegistryByID fetches the device registry keyed by device id, for entity
+// display names. A failed fetch is logged and yields nil: names are then built
+// without the device instead of failing the tool.
+func deviceRegistryByID(ctx context.Context, client homeassistant.Client) map[string]homeassistant.DeviceRegistryEntry {
+	devices, err := client.GetDeviceRegistry(ctx)
+	if err != nil {
+		slog.DebugContext(ctx, "device registry lookup for entity display names failed", "error", err)
+		return nil
+	}
+	byID := make(map[string]homeassistant.DeviceRegistryEntry, len(devices))
+	for _, d := range devices {
+		byID[d.ID] = d
+	}
+	return byID
 }
 
 // formatEntitiesResponse renders the paginated entity registry using the requested format.
@@ -213,6 +234,7 @@ func (h *ConsolidatedRegistryHandlers) formatEntitiesResponse(
 	ctx context.Context,
 	paginated PaginatedResponse[homeassistant.EntityRegistryEntry],
 	args map[string]any,
+	devices map[string]homeassistant.DeviceRegistryEntry,
 ) (*mcp.ToolsCallResult, error) {
 	verbose, _ := args["verbose"].(bool)
 	includeDisabled, _ := args["include_disabled"].(bool)
@@ -227,6 +249,7 @@ func (h *ConsolidatedRegistryHandlers) formatEntitiesResponse(
 		Verbose:         verbose,
 		IncludeDisabled: includeDisabled,
 		Limit:           paginated.Pagination.Limit,
+		Devices:         devices,
 	}
 	output, err := f.FormatEntityRegistry(ctx, paginated.Items, opts)
 	if err != nil {
@@ -256,13 +279,22 @@ func (h *ConsolidatedRegistryHandlers) formatEntitiesResponse(
 	}, nil
 }
 
-// buildDeviceEntityMap loads entity registry and groups entities by device_id.
-func buildDeviceEntityMap(ctx context.Context, client homeassistant.Client) (map[string][]formatter.EntityInfo, error) {
+// buildDeviceEntityMap loads entity registry and groups entities by device_id,
+// naming each entity by its HA display name with its device from devices.
+func buildDeviceEntityMap(
+	ctx context.Context,
+	client homeassistant.Client,
+	devices []homeassistant.DeviceRegistryEntry,
+) (map[string][]formatter.EntityInfo, error) {
 	entities, err := client.GetEntityRegistry(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	deviceByID := make(map[string]*homeassistant.DeviceRegistryEntry, len(devices))
+	for i := range devices {
+		deviceByID[devices[i].ID] = &devices[i]
+	}
 	entityMap := make(map[string][]formatter.EntityInfo)
 	for _, entity := range entities {
 		if entity.DeviceID == "" {
@@ -270,7 +302,7 @@ func buildDeviceEntityMap(ctx context.Context, client homeassistant.Client) (map
 		}
 		entityMap[entity.DeviceID] = append(entityMap[entity.DeviceID], formatter.EntityInfo{
 			EntityID:     entity.EntityID,
-			FriendlyName: entity.Name,
+			FriendlyName: entity.DisplayName(deviceByID[entity.DeviceID]),
 		})
 	}
 
@@ -317,7 +349,7 @@ func (h *ConsolidatedRegistryHandlers) handleDevices(
 	// Build entity map if requested
 	var entityMap map[string][]formatter.EntityInfo
 	if includeEntities {
-		entityMap, err = buildDeviceEntityMap(ctx, client)
+		entityMap, err = buildDeviceEntityMap(ctx, client, entries)
 		if err != nil {
 			return errorResult(fmt.Sprintf("Error loading entities: %v", err)), nil
 		}

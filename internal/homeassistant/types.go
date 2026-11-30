@@ -604,6 +604,8 @@ type EntityRegistryEntry struct {
 	DisabledBy    string   `json:"disabled_by,omitempty"`
 	HiddenBy      string   `json:"hidden_by,omitempty"`
 	Name          string   `json:"name,omitempty"`
+	OriginalName  string   `json:"original_name,omitempty"`
+	HasEntityName *bool    `json:"has_entity_name,omitempty"`
 	Icon          string   `json:"icon,omitempty"`
 	UniqueID      string   `json:"unique_id,omitempty"`
 	Labels        []string `json:"labels,omitempty"`
