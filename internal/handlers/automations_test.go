@@ -785,6 +785,112 @@ func TestManageAutomation_Update(t *testing.T) {
 	}
 }
 
+func TestManageAutomation_Delete_SendsNoReload(t *testing.T) {
+	t.Parallel()
+
+	var calls []string
+	client := &UniversalMockClient{}
+	client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
+		return &homeassistant.Automation{
+			EntityID: "automation.test",
+			Config:   &homeassistant.AutomationConfig{ID: "test", Alias: "Test"},
+		}, nil
+	}
+	client.DeleteAutomationFn = func(context.Context, string) error { return nil }
+	client.GetStateFn = func(context.Context, string) (*homeassistant.Entity, error) {
+		return nil, errors.New("entity not found")
+	}
+	client.CallServiceFn = func(_ context.Context, domain, service string, _ map[string]any) ([]homeassistant.Entity, error) {
+		calls = append(calls, domain+"."+service)
+		return nil, nil
+	}
+
+	h := &AutomationHandlers{}
+	ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+	result, err := h.handleManageAutomation(ctx, client, map[string]any{"action": "delete", "automation_id": "test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+	}
+	if len(calls) != 0 {
+		t.Errorf("delete must not call any service (no full automation.reload), got %v", calls)
+	}
+}
+
+func TestManageAutomation_Delete_WaitsOnResolvedEntityID(t *testing.T) {
+	t.Parallel()
+
+	var stateIDs []string
+	client := &UniversalMockClient{}
+	client.GetAutomationFn = func(_ context.Context, id string) (*homeassistant.Automation, error) {
+		if id == "kitchen_lights_v2" {
+			return &homeassistant.Automation{
+				EntityID:     "automation.kitchen_lights_v2",
+				FriendlyName: "Kitchen Lights",
+				Config:       &homeassistant.AutomationConfig{ID: "1700000000001", Alias: "Kitchen Lights"},
+			}, nil
+		}
+		return nil, errors.New("automation not found")
+	}
+	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		return []homeassistant.Automation{{EntityID: "automation.kitchen_lights_v2"}}, nil
+	}
+	client.DeleteAutomationFn = func(context.Context, string) error { return nil }
+	client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+		stateIDs = append(stateIDs, entityID)
+		return nil, errors.New("entity not found")
+	}
+
+	h := &AutomationHandlers{}
+	ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+	result, err := h.handleManageAutomation(ctx, client, map[string]any{"action": "delete", "automation_id": "Kitchen Lights"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+	}
+	if len(stateIDs) == 0 {
+		t.Fatal("expected GetState to be polled for the deleted entity")
+	}
+	for _, id := range stateIDs {
+		if id != "automation.kitchen_lights_v2" {
+			t.Errorf("GetState called with %q, want only automation.kitchen_lights_v2", id)
+		}
+	}
+}
+
+func TestManageAutomation_Delete_StillVisible_Warns(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{}
+	client.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
+		return &homeassistant.Automation{
+			EntityID: "automation.test",
+			Config:   &homeassistant.AutomationConfig{ID: "test", Alias: "Test"},
+		}, nil
+	}
+	client.DeleteAutomationFn = func(context.Context, string) error { return nil }
+	client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+		return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
+	}
+
+	h := &AutomationHandlers{}
+	ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+	result, err := h.handleManageAutomation(ctx, client, map[string]any{"action": "delete", "automation_id": "test"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+	}
+	if text := result.Content[0].Text; !strings.Contains(text, automationDeleteVisibleWarning) {
+		t.Errorf("expected still-visible warning %q, got: %s", automationDeleteVisibleWarning, text)
+	}
+}
+
 func TestManageAutomation_Delete(t *testing.T) {
 	t.Parallel()
 

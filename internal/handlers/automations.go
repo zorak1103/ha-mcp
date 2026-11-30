@@ -63,6 +63,10 @@ const automationForTimerReloadWarning = " (warning: saving reloads the automatio
 const automationReloadFailedWarning = " (warning: reload after save failed; changes may not be " +
 	"visible or active until a manual automation.reload)"
 
+// automationDeleteVisibleWarning is appended to a delete success message when the entity is still
+// readable after the wait: HA drops it on its own after a storage delete, no reload is issued.
+const automationDeleteVisibleWarning = " (warning: automation entity may still be visible; Home Assistant removes it on its own shortly after the delete - if it persists, call automation.reload)"
+
 // automationReloadPendingWarning is appended to update/patch success messages when the reload
 // call returned without a definite answer (call budget exhausted, request timeout, unknown
 // outcome). Nothing is known to have failed: Home Assistant reloads an automation after every
@@ -626,11 +630,15 @@ func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassist
 		return errorResult(fmt.Sprintf("Error deleting automation: %v", err)), nil
 	}
 
-	entityID, _ := normalizeAutomationID(automationID)
-	_, _ = client.CallService(ctx, "automation", "reload", nil)
+	// current.EntityID is set by both GetAutomation and findAutomationByID; the typed input
+	// (alias, UUID) only normalizes to a usable entity ID when it already is one.
+	entityID := current.EntityID
+	if entityID == "" {
+		entityID, _ = normalizeAutomationID(automationID)
+	}
 	successMsg := fmt.Sprintf("Automation '%s' deleted successfully", automationID)
 	if !waitForEntityDisappear(ctx, client, entityID) {
-		successMsg += " (warning: automation entity may still be visible until reload completes)"
+		successMsg += automationDeleteVisibleWarning
 	}
 
 	return successResult(successMsg), nil
