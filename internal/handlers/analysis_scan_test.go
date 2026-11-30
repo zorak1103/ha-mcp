@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
+	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
 const scanTestArea = "living_room"
@@ -215,15 +216,14 @@ func TestHandleAnalyzeEntity_EnforcesOwnScanDeadline(t *testing.T) {
 }
 
 // TestNewAnalysisHandlers_ScanDeadlineLeavesWriteTimeoutHeadroom pins that the
-// default scan deadline ends before the server's 30s HTTP write timeout
-// (internal/mcp/server.go), leaving time to render the response.
+// default scan deadline, plus the load headroom, fits the server's per-call
+// budget (mcp.ToolCallBudget), leaving time to render the response.
 func TestNewAnalysisHandlers_ScanDeadlineLeavesWriteTimeoutHeadroom(t *testing.T) {
 	t.Parallel()
 
-	const httpWriteTimeout = 30 * time.Second
 	got := NewAnalysisHandlers().scanTimeout
-	if got <= 0 || got >= httpWriteTimeout {
-		t.Errorf("default scanTimeout = %s, want 0 < timeout < %s", got, httpWriteTimeout)
+	if got <= 0 || got+loadDeadlineHeadroom > mcp.ToolCallBudget {
+		t.Errorf("default scanTimeout = %s, want 0 < timeout <= %s - %s", got, mcp.ToolCallBudget, loadDeadlineHeadroom)
 	}
 }
 

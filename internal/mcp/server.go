@@ -56,6 +56,23 @@ const (
 	httpIdleTimeout       = 60 * time.Second
 )
 
+// ToolCallBudget bounds every tools/call. It ends 3 s before the HTTP write
+// timeout so the server can always render an explicit reply (a result or an
+// error naming the overrun) instead of the connection being closed with an
+// empty response while the handler's side effects still land. Handlers that
+// bound their own work (scans, reloads, waits) must stay below it.
+const ToolCallBudget = httpWriteTimeout - 3*time.Second
+
+// errToolCallBudget is the context cause of a tools/call that ran into
+// ToolCallBudget, as opposed to a client cancellation or a parent deadline.
+var errToolCallBudget = errors.New("tool call budget exceeded")
+
+// toolCallBudgetNote is appended to an error reply of a call that exceeded its
+// budget; the argument is the budget.
+const toolCallBudgetNote = " (the call exceeded the server's %s time budget and was stopped; " +
+	"a write it started may already have been applied - read the current state, " +
+	"e.g. action=get, before retrying)"
+
 // Rate limiting constants.
 const (
 	mcpRateLimitPerIP          = 10.0            // sustained req/s per client IP
@@ -86,6 +103,8 @@ type Server struct {
 	ipLimiters    map[string]*ipLimiterEntry
 	ipLimitersMu  sync.Mutex
 
+	toolCallBudget time.Duration // per tools/call context budget (ToolCallBudget; tests shorten it)
+
 	maxJSONResponseBytes int                           // format=json size limit; 0 disables it
 	accessMap            map[string]ToolClassification // read/write classification for the size fallback
 }
@@ -111,6 +130,8 @@ func NewServer(
 		logger:        logger,
 		waitConfig:    DefaultWaitConfig(),
 		ipLimiters:    make(map[string]*ipLimiterEntry),
+
+		toolCallBudget: ToolCallBudget,
 
 		maxJSONResponseBytes: DefaultMaxJSONResponseBytes,
 		accessMap:            buildAccessControlMap(),
@@ -253,9 +274,13 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// DEBUG: Log method and summary
 	s.logger.Debug("Request", "method", req.Method, "id", formatID(req.ID))
 
-	resp := s.handleRequest(r.Context(), &req, r)
+	resp := s.handleRequest(withRequestStart(r.Context(), startTime), &req, r)
 
 	duration := time.Since(startTime)
+	if duration >= httpWriteTimeout {
+		s.logger.Warn("Response likely lost: request outlived the HTTP write timeout",
+			"method", req.Method, "duration", duration)
+	}
 	s.logResponse(&req, resp, duration)
 
 	s.writeResponse(w, resp)
@@ -453,10 +478,19 @@ func (s *Server) handleToolsCall(ctx context.Context, req *Request, r *http.Requ
 
 	s.logger.Info("Tool call", "tool", params.Name)
 
+	// The budget runs from the request start, so the client lookup (a pool
+	// connect or a reconnect wait) and the handler share one deadline.
+	ctx, cancel := context.WithDeadlineCause(ctx, requestStart(ctx).Add(s.toolCallBudget), errToolCallBudget)
+	defer cancel()
+
 	client, err := s.getClientForRequest(ctx, r)
 	if err != nil {
 		s.logger.Error("Failed to get HA client", "tool", params.Name, "error", err)
-		return NewErrorResponse(req.ID, Unauthorized, err.Error(), nil)
+		msg := err.Error()
+		if s.budgetExceeded(ctx, params.Name) {
+			msg += s.budgetNote()
+		}
+		return NewErrorResponse(req.ID, Unauthorized, msg, nil)
 	}
 
 	if s.logger.IsDebugEnabled() {
@@ -490,17 +524,73 @@ func (s *Server) handleToolsCall(ctx context.Context, req *Request, r *http.Requ
 		return NewSuccessResponse(req.ID, rejected)
 	}
 
+	return s.executeTool(ctx, req, client, handler, params)
+}
+
+// executeTool runs a tool handler on ctx, which carries the per-call budget set
+// by handleToolsCall. The size-fallback natural rerun runs on the same ctx, so
+// both share one deadline.
+func (s *Server) executeTool(ctx context.Context, req *Request, client homeassistant.Client, handler ToolHandler, params ToolsCallParams) *Response {
 	ctx = context.WithValue(ctx, waitContextKey{}, s.waitConfig)
 	ctx = WithArgumentOrder(ctx, s.captureArgumentOrder(req.Params))
 	result, err := handler(ctx, client, params.Arguments)
 	if err != nil {
 		s.logger.Error("Tool execution failed", "tool", params.Name, "error", err)
-		return NewErrorResponse(req.ID, ToolExecutionErr, fmt.Sprintf("tool execution failed: %s", err.Error()), nil)
+		msg := fmt.Sprintf("tool execution failed: %s", err.Error())
+		if s.budgetExceeded(ctx, params.Name) {
+			msg += s.budgetNote()
+		}
+		return NewErrorResponse(req.ID, ToolExecutionErr, msg, nil)
 	}
 
 	result = s.responseTooLargeForJSON(ctx, handler, client, params, result)
+	if s.budgetExceeded(ctx, params.Name) && result != nil && result.IsError {
+		appendToLastTextBlock(result, s.budgetNote())
+	}
 	s.logger.Debug("Tool call successful", "tool", params.Name)
 	return NewSuccessResponse(req.ID, result)
+}
+
+// requestStartKey is the context key of the time handleMCP started a request.
+type requestStartKey struct{}
+
+// withRequestStart records start as the request's start time in ctx.
+func withRequestStart(ctx context.Context, start time.Time) context.Context {
+	return context.WithValue(ctx, requestStartKey{}, start)
+}
+
+// requestStart returns the start time recorded by withRequestStart, or now
+// when none was recorded (a call dispatched without handleMCP).
+func requestStart(ctx context.Context) time.Time {
+	if start, ok := ctx.Value(requestStartKey{}).(time.Time); ok {
+		return start
+	}
+	return time.Now()
+}
+
+// budgetExceeded reports whether ctx ended because of the server's own per-call
+// budget (not a client cancellation or the parent's deadline) and logs it.
+func (s *Server) budgetExceeded(ctx context.Context, tool string) bool {
+	if !errors.Is(context.Cause(ctx), errToolCallBudget) {
+		return false
+	}
+	s.logger.Warn("Tool call exceeded its time budget", "tool", tool, "budget", s.toolCallBudget)
+	return true
+}
+
+// budgetNote renders the note appended to error replies of over-budget calls.
+func (s *Server) budgetNote() string {
+	return fmt.Sprintf(toolCallBudgetNote, s.toolCallBudget)
+}
+
+// appendToLastTextBlock appends note to the last text block of result.
+func appendToLastTextBlock(result *ToolsCallResult, note string) {
+	for i := len(result.Content) - 1; i >= 0; i-- {
+		if result.Content[i].Type == "text" {
+			result.Content[i].Text += note
+			return
+		}
+	}
 }
 
 const (
