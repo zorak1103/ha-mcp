@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4841,5 +4843,157 @@ func TestGroupEntityDomains(t *testing.T) {
 	want := []string{"binary_sensor", "cover", "fan", "light", "lock", "sensor", "switch"}
 	if got := GroupEntityDomains(); !slices.Equal(got, want) {
 		t.Errorf("GroupEntityDomains() = %v, want %v", got, want)
+	}
+}
+
+// bufferingTransport reads each response body fully, then runs afterResponse,
+// so a test can cancel the caller's context between two requests of one call
+// without racing the body read of the response just received.
+type bufferingTransport struct {
+	next          http.RoundTripper
+	afterResponse func(*http.Request)
+}
+
+func (b *bufferingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := b.next.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	if b.afterResponse != nil {
+		b.afterResponse(req)
+	}
+	return resp, nil
+}
+
+// TestGetConfigEntryOptions_AbortIsBounded pins #417: the deferred options-flow
+// abort runs detached from the caller's ctx, so it must carry its own deadline
+// (optionsFlowAbortTimeout) - a Home Assistant that never answers the abort
+// DELETE must not hold the call past the tool-call budget.
+func TestGetConfigEntryOptions_AbortIsBounded(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		cancelInInit bool
+	}{
+		{name: "live parent ctx"},
+		{name: "parent ctx canceled after init", cancelInInit: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var abortSeen atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					abortSeen.Store(true)
+					// Block until the abort request's own context ends, capped
+					// so a regression fails the test instead of hanging it.
+					select {
+					case <-r.Context().Done():
+					case <-time.After(10 * time.Second):
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"flow_id":"flow-bound","type":"form","step_id":"init","last_step":true,"data_schema":[{"name":"heater","description":{"suggested_value":"switch.heater"}}]}`)
+			}))
+			defer server.Close()
+
+			rest := NewRESTClientWithConfig(server.URL, "token", DefaultRESTClientConfig())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tt.cancelInInit {
+				rest.httpClient.Transport = &bufferingTransport{
+					next: http.DefaultTransport,
+					afterResponse: func(req *http.Request) {
+						if req.Method == http.MethodPost {
+							cancel()
+						}
+					},
+				}
+			}
+			client := NewHybridClientWithInterfaces(&mockWSOperations{}, rest)
+
+			start := time.Now()
+			options, err := client.GetConfigEntryOptions(ctx, "config-bound")
+			elapsed := time.Since(start)
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(options, map[string]any{"heater": "switch.heater"}) {
+				t.Errorf("GetConfigEntryOptions() = %v, want heater=switch.heater", options)
+			}
+			if !abortSeen.Load() {
+				t.Error("the abort DELETE was never received")
+			}
+			if limit := optionsFlowAbortTimeout + time.Second; elapsed >= limit {
+				t.Errorf("GetConfigEntryOptions took %v, want < %v (abort must be bounded by optionsFlowAbortTimeout)", elapsed, limit)
+			}
+		})
+	}
+}
+
+// TestGetConfigEntryOptions_AbortContext pins what the detached abort context
+// keeps and drops: the caller's cancellation is dropped, the read-only marker
+// (a context value) is kept, and a deadline is added.
+func TestGetConfigEntryOptions_AbortContext(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Inspected inside the abort call: the ctx is canceled once the call returns.
+	var aborted, readOnly, hasDeadline bool
+	var ctxErr error
+	var remaining time.Duration
+	trueVal := true
+	mockREST := &mockRESTOperations{
+		initConfigEntryOptionsFlowFunc: func(context.Context, string) (*OptionsFlowResult, error) {
+			return &OptionsFlowResult{FlowID: "flow-ctx", Type: flowTypeForm, StepID: "init", LastStep: &trueVal}, nil
+		},
+		abortConfigEntryOptionsFlowFunc: func(c context.Context, _ string) error {
+			aborted = true
+			ctxErr = c.Err()
+			readOnly = isReadOnlyRequest(c)
+			if deadline, ok := c.Deadline(); ok {
+				hasDeadline = true
+				remaining = time.Until(deadline)
+			}
+			return nil
+		},
+	}
+	client := NewHybridClientWithInterfaces(&mockWSOperations{}, mockREST)
+
+	// Cancel the caller's ctx before the call returns: the abort must still
+	// run on a live context.
+	cancel()
+	if _, err := client.GetConfigEntryOptions(ctx, "config-ctx"); err != nil {
+		// init ignores ctx in the mock, so only the abort ctx is under test.
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !aborted {
+		t.Fatal("abort was not called")
+	}
+	if ctxErr != nil {
+		t.Errorf("abort ctx is already done (%v), want detached from the caller's cancellation", ctxErr)
+	}
+	if !readOnly {
+		t.Error("abort ctx lost the read-only marker")
+	}
+	if !hasDeadline {
+		t.Fatal("abort ctx has no deadline")
+	}
+	if remaining > optionsFlowAbortTimeout {
+		t.Errorf("abort deadline is %v away, want <= %v", remaining, optionsFlowAbortTimeout)
 	}
 }

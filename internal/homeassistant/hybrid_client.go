@@ -1655,6 +1655,10 @@ func (c *HybridClient) GetConfigEntry(ctx context.Context, entryID string) (*Con
 	return c.ws.GetConfigEntry(ctx, entryID)
 }
 
+// optionsFlowAbortTimeout bounds the options-flow abort that GetConfigEntryOptions
+// sends on a context detached from the caller's, so it stays inside the tool-call budget.
+const optionsFlowAbortTimeout = 2 * time.Second
+
 // GetConfigEntryOptions retrieves the current option values for a config entry
 // using the Options Flow REST API. This is necessary because the WebSocket API's
 // config_entries/get_single command does not populate the Options field.
@@ -1679,8 +1683,13 @@ func (c *HybridClient) GetConfigEntryOptions(ctx context.Context, entryID string
 	// Always abort the flow when we're done (cleanup). The id is captured
 	// now: result is reassigned below and is nil on a navigation error.
 	flowID := result.FlowID
+	// The abort must outlive a caller whose ctx already ended, but never the
+	// call budget: WithoutCancel keeps ctx's values (the read-only marker), and
+	// the deadline also bounds the REST retry backoff and rate-limiter waits.
 	defer func() {
-		_ = c.rest.AbortConfigEntryOptionsFlow(withReadOnlyRequest(context.Background()), flowID)
+		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), optionsFlowAbortTimeout)
+		defer cancel()
+		_ = c.rest.AbortConfigEntryOptionsFlow(abortCtx, flowID)
 	}()
 
 	// If the response is a menu (e.g., template helpers show sensor/binary_sensor menu),

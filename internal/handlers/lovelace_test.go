@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/jsonpatch"
@@ -1804,4 +1805,42 @@ func TestDashboardGet_RejectsNonStringView(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestCreateDashboard_InitDelayHonorsContext pins #417: the pause before the
+// layout save must end with the caller's ctx instead of sleeping the full
+// dashboardInitDelay past the tool-call budget.
+func TestCreateDashboard_InitDelayHonorsContext(t *testing.T) {
+	t.Parallel()
+
+	h := NewDashboardHandlers()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	mock := &UniversalMockClient{
+		CreateDashboardFn: func(context.Context, homeassistant.DashboardConfig) (*homeassistant.DashboardEntry, error) {
+			return &homeassistant.DashboardEntry{ID: "lovelace-test", URLPath: "test-dashboard", Title: "Test Dashboard", Mode: "storage"}, nil
+		},
+		SaveLovelaceConfigFn: func(c context.Context, _ string, _ map[string]any) error {
+			return c.Err()
+		},
+	}
+	args := map[string]any{"action": "create", "url_path": "test-dashboard", "title": "Test Dashboard", "mode": "storage"}
+
+	start := time.Now()
+	result, err := h.handleManageDashboard(ctx, mock, args)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("handleManageDashboard() error = %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("a failed layout save is a non-fatal note, got error result: %s", result.Content[0].Text)
+	}
+	if !strings.Contains(result.Content[0].Text, "Could not initialize default layout") {
+		t.Errorf("result lacks the layout-init note: %s", result.Content[0].Text)
+	}
+	if elapsed >= 200*time.Millisecond {
+		t.Errorf("create took %v with a canceled ctx, want < 200ms (init delay must honor ctx)", elapsed)
+	}
 }
