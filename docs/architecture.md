@@ -112,6 +112,7 @@ ha-mcp/
 │   │   ├── analysis_snapshot.go # Parallel data fetching for analysis
 │   │   ├── analysis_verbose.go  # Excerpt summaries for verbose entity analysis
 │   │   ├── entities.go          # Entity tool handlers (get_state)
+│   │   ├── entities_missing.go  # get_state registry lookup for entities without a state (e.g. disabled)
 │   │   ├── analysis.go          # Analysis tool handlers (analyze_entity, get_entity_dependencies)
 │   │   ├── analysis_paths.go    # RFC 6901 path walker for automation/script reference locations
 │   │   ├── arg_applicability.go # Mode/type selector parsing and rejection of arguments the active mode ignores

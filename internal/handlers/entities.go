@@ -4,6 +4,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -30,7 +31,7 @@ func (h *EntityHandlers) RegisterTools(registry *mcp.Registry) {
 func (h *EntityHandlers) getStateTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "get_state",
-		Description: "Get the state of one or more entities. By default returns natural language format optimized for LLMs. Use 'format=json' for structured data.",
+		Description: "Get the state of one or more entities. By default returns natural language format optimized for LLMs. Use 'format=json' for structured data. An entity without a state that is in the entity registry (e.g. disabled) is reported as 'disabled (by X), no state' instead of 'not found'; format=json batch results also list it under registry_only.",
 		InputSchema: mcp.JSONSchema{
 			Type:        "object",
 			Description: "Parameters for getting entity state(s)",
@@ -120,6 +121,15 @@ func (h *EntityHandlers) handleGetState(ctx context.Context, client homeassistan
 func (h *EntityHandlers) handleGetStateSingle(ctx context.Context, client homeassistant.Client, entityID string, args map[string]any) (*mcp.ToolsCallResult, error) {
 	state, err := client.GetState(ctx, entityID)
 	if err != nil {
+		if errors.Is(err, homeassistant.ErrEntityNotFound) {
+			registered := lookupRegistryOnly(ctx, client, []string{entityID})
+			if entry := registeredEntry(registered, entityID); entry != nil {
+				return &mcp.ToolsCallResult{
+					Content: []mcp.ContentBlock{mcp.NewTextContent("Error getting state: " + describeMissingState(entityID, entry))},
+					IsError: true,
+				}, nil
+			}
+		}
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{mcp.NewTextContent(fmt.Sprintf("Error getting state: %v", err))},
 			IsError: true,
@@ -176,13 +186,32 @@ func (h *EntityHandlers) handleGetStateBatch(ctx context.Context, client homeass
 		}, nil
 	}
 
-	// Build map for quick lookup
-	stateMap := make(map[string]homeassistant.Entity)
+	foundStates, notFound := splitBatchStates(allStates, entityIDs)
+
+	// Only misses need the registry: it tells disabled entities apart from unknown ids
+	var registered map[string]homeassistant.EntityRegistryEntry
+	if len(notFound) > 0 {
+		registered = lookupRegistryOnly(ctx, client, notFound)
+	}
+
+	// Use formatter based on format parameter
+	format := formatter.ParseFormat(getStringArg(args, "format"))
+
+	if format == formatter.FormatNatural {
+		return h.formatBatchNatural(ctx, foundStates, notFound, registered)
+	}
+
+	return h.formatBatchJSON(foundStates, notFound, registered)
+}
+
+// splitBatchStates returns the states of entityIDs in request order and the
+// IDs that have no state.
+func splitBatchStates(allStates []homeassistant.Entity, entityIDs []string) ([]homeassistant.Entity, []string) {
+	stateMap := make(map[string]homeassistant.Entity, len(allStates))
 	for _, state := range allStates {
 		stateMap[state.EntityID] = state
 	}
 
-	// Collect states in order requested
 	var foundStates []homeassistant.Entity
 	var notFound []string
 	for _, entityID := range entityIDs {
@@ -192,18 +221,10 @@ func (h *EntityHandlers) handleGetStateBatch(ctx context.Context, client homeass
 			notFound = append(notFound, entityID)
 		}
 	}
-
-	// Use formatter based on format parameter
-	format := formatter.ParseFormat(getStringArg(args, "format"))
-
-	if format == formatter.FormatNatural {
-		return h.formatBatchNatural(ctx, foundStates, notFound)
-	}
-
-	return h.formatBatchJSON(foundStates, notFound)
+	return foundStates, notFound
 }
 
-func (h *EntityHandlers) formatBatchNatural(ctx context.Context, states []homeassistant.Entity, notFound []string) (*mcp.ToolsCallResult, error) {
+func (h *EntityHandlers) formatBatchNatural(ctx context.Context, states []homeassistant.Entity, notFound []string, registered map[string]homeassistant.EntityRegistryEntry) (*mcp.ToolsCallResult, error) {
 	var output strings.Builder
 	f := formatter.New(formatter.FormatNatural)
 
@@ -219,9 +240,10 @@ func (h *EntityHandlers) formatBatchNatural(ctx context.Context, states []homeas
 		output.WriteString("\n")
 	}
 
-	// Add not found entities
+	// Add entities without a state: registered (e.g. disabled) or not found
 	for _, entityID := range notFound {
-		fmt.Fprintf(&output, "%s: not found\n", entityID)
+		output.WriteString(describeMissingState(entityID, registeredEntry(registered, entityID)))
+		output.WriteString("\n")
 	}
 
 	return &mcp.ToolsCallResult{
@@ -229,15 +251,17 @@ func (h *EntityHandlers) formatBatchNatural(ctx context.Context, states []homeas
 	}, nil
 }
 
-func (h *EntityHandlers) formatBatchJSON(states []homeassistant.Entity, notFound []string) (*mcp.ToolsCallResult, error) {
+func (h *EntityHandlers) formatBatchJSON(states []homeassistant.Entity, notFound []string, registered map[string]homeassistant.EntityRegistryEntry) (*mcp.ToolsCallResult, error) {
 	type batchResult struct {
-		States   []homeassistant.Entity `json:"states"`
-		NotFound []string               `json:"not_found,omitempty"`
+		States       []homeassistant.Entity `json:"states"`
+		NotFound     []string               `json:"not_found,omitempty"`
+		RegistryOnly []registryOnlyEntity   `json:"registry_only,omitempty"`
 	}
 
 	result := batchResult{
-		States:   states,
-		NotFound: notFound,
+		States:       states,
+		NotFound:     notFound,
+		RegistryOnly: registryOnlyEntities(notFound, registered),
 	}
 
 	data, err := json.MarshalIndent(result, "", "  ")
