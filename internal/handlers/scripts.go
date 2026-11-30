@@ -312,8 +312,14 @@ func (h *ScriptHandlers) findScriptByID(ctx context.Context, client homeassistan
 	searchLower := strings.ToLower(searchID)
 	for _, s := range scripts {
 		scriptID := strings.TrimPrefix(s.EntityID, "script.")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("searching scripts: %w", ctxErr)
+		}
 		fullScript, getErr := client.GetScript(ctx, scriptID)
 		if getErr != nil {
+			if aborted := searchAborted(ctx, getErr); aborted != nil {
+				return nil, fmt.Errorf("searching scripts: %w", aborted)
+			}
 			continue
 		}
 

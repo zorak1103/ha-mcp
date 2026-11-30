@@ -147,6 +147,10 @@ type Automation struct {
 	FriendlyName  string            `json:"friendly_name,omitempty"`
 	LastTriggered string            `json:"last_triggered,omitempty"`
 	Config        *AutomationConfig `json:"config,omitempty"`
+
+	// ConfigID is the config id HA exposes as the state attribute "id". Only
+	// ListAutomations sets it; it stays out of JSON so list output is unchanged.
+	ConfigID string `json:"-"`
 }
 
 // AutomationConfig represents the configuration of an automation.

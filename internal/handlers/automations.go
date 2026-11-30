@@ -834,24 +834,19 @@ func (h *AutomationHandlers) findAutomationByID(ctx context.Context, client home
 	}
 
 	// 2. Try as config.id (UUID)
-	for _, auto := range automations {
-		autoID := strings.TrimPrefix(auto.EntityID, "automation.")
-		fullAuto, getErr := client.GetAutomation(ctx, autoID)
-		if getErr != nil {
-			continue
-		}
-
-		if fullAuto.Config != nil && fullAuto.Config.ID == searchID {
-			return fullAuto, nil
-		}
+	if found, err := findAutomationByConfigID(ctx, client, automations, searchID); found != nil || err != nil {
+		return found, err
 	}
 
 	// 3. Search by alias/friendly_name (case-insensitive partial match)
 	searchLower := strings.ToLower(searchID)
 	for _, auto := range automations {
 		autoID := strings.TrimPrefix(auto.EntityID, "automation.")
-		fullAuto, getErr := client.GetAutomation(ctx, autoID)
+		fullAuto, getErr := fetchAutomationCandidate(ctx, client, autoID)
 		if getErr != nil {
+			return nil, getErr
+		}
+		if fullAuto == nil {
 			continue
 		}
 
@@ -868,6 +863,44 @@ func (h *AutomationHandlers) findAutomationByID(ctx context.Context, client home
 	}
 
 	return nil, fmt.Errorf("automation not found: %s (tried as automation_id, entity_id, config.id, and alias/friendly_name)", searchID)
+}
+
+// fetchAutomationCandidate fetches one automation during an ID search. A nil automation with a nil
+// error means the candidate is skipped; a non-nil error aborts the search (context done or failed).
+func fetchAutomationCandidate(ctx context.Context, client homeassistant.Client, autoID string) (*homeassistant.Automation, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("searching automations: %w", err)
+	}
+	fullAuto, err := client.GetAutomation(ctx, autoID)
+	if err != nil {
+		if aborted := searchAborted(ctx, err); aborted != nil {
+			return nil, fmt.Errorf("searching automations: %w", aborted)
+		}
+		return nil, nil //nolint:nilnil // nil, nil marks a skipped candidate
+	}
+	return fullAuto, nil
+}
+
+// findAutomationByConfigID matches searchID against config ids. Entries carrying ConfigID from
+// the list are compared in memory and fetched only on a match; entries without one are fetched
+// and compared on Config.ID. It returns nil, nil when nothing matches.
+func findAutomationByConfigID(ctx context.Context, client homeassistant.Client, automations []homeassistant.Automation, searchID string) (*homeassistant.Automation, error) {
+	for _, auto := range automations {
+		if auto.ConfigID != "" && auto.ConfigID != searchID {
+			continue
+		}
+		fullAuto, err := fetchAutomationCandidate(ctx, client, strings.TrimPrefix(auto.EntityID, "automation."))
+		if err != nil {
+			return nil, err
+		}
+		if fullAuto == nil {
+			continue
+		}
+		if auto.ConfigID != "" || (fullAuto.Config != nil && fullAuto.Config.ID == searchID) {
+			return fullAuto, nil
+		}
+	}
+	return nil, nil //nolint:nilnil // nil, nil means no match
 }
 
 // parseAutomationFilters extracts filter parameters from args. A present
