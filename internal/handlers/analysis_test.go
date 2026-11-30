@@ -2281,6 +2281,21 @@ func TestAnalysisHandlers_formatRegistry(t *testing.T) {
 			wantContains:    []string{"Platform: hue"},
 			wantNotContains: []string{"Device:", "Area:", "Labels:", "Aliases:"},
 		},
+		{
+			name: "device line carries the device id",
+			reg: &RegistryInfo{
+				DeviceID:     "dev1",
+				DeviceName:   "Hue Bulb",
+				Manufacturer: "Signify",
+				Model:        "LCA001",
+			},
+			wantContains: []string{"- Device: Hue Bulb [Signify LCA001] (dev1)"},
+		},
+		{
+			name:         "device id alone",
+			reg:          &RegistryInfo{DeviceID: "dev9"},
+			wantContains: []string{"- Device: dev9"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -3626,4 +3641,82 @@ func TestAnalysisHandlers_generateTriggerDescription_State(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGetEntityDependencies_AutomationNameFromAlias verifies that get_entity_dependencies
+// names an automation by its config alias when GetAutomation (automation/config) leaves
+// FriendlyName empty, as the real HA config endpoint does (#423). The guard row pins that a
+// nil Config still neither panics nor fails.
+func TestGetEntityDependencies_AutomationNameFromAlias(t *testing.T) {
+	t.Parallel()
+
+	aliasClient := &mockAnalysisClient{
+		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
+			return &homeassistant.Automation{
+				EntityID: "automation.kitchen_lights",
+				Config: &homeassistant.AutomationConfig{
+					Alias: "Kitchen Lights",
+					Triggers: []any{
+						map[string]any{"platform": "state", "entity_id": "binary_sensor.motion_kitchen", "to": "on"},
+					},
+				},
+			}, nil
+		},
+	}
+
+	call := func(t *testing.T, client homeassistant.Client, format string) string {
+		t.Helper()
+		result, err := NewAnalysisHandlers().handleGetEntityDependencies(context.Background(), client, map[string]any{
+			"entity_id": "automation.kitchen_lights",
+			"format":    format,
+		})
+		if err != nil {
+			t.Fatalf("handleGetEntityDependencies() returned error: %v", err)
+		}
+		if result == nil || len(result.Content) == 0 {
+			t.Fatal("handleGetEntityDependencies() returned no content")
+		}
+		if result.IsError {
+			t.Fatalf("handleGetEntityDependencies() IsError = true: %s", result.Content[0].Text)
+		}
+		return result.Content[0].Text
+	}
+
+	t.Run("natural", func(t *testing.T) {
+		t.Parallel()
+		text := call(t, aliasClient, "natural")
+		want := "automation.kitchen_lights (Kitchen Lights) - automation"
+		if !strings.Contains(text, want) {
+			t.Errorf("natural output = %q, want to contain %q", text, want)
+		}
+	})
+
+	t.Run("json", func(t *testing.T) {
+		t.Parallel()
+		text := call(t, aliasClient, "json")
+		var deps EntityDependencies
+		if err := json.Unmarshal([]byte(text), &deps); err != nil {
+			t.Fatalf("json.Unmarshal: %v\n%s", err, text)
+		}
+		if deps.FriendlyName != "Kitchen Lights" {
+			t.Errorf("friendly_name = %q, want %q", deps.FriendlyName, "Kitchen Lights")
+		}
+		if want := "'Kitchen Lights' (automation)"; !strings.Contains(deps.Summary, want) {
+			t.Errorf("summary = %q, want to contain %q", deps.Summary, want)
+		}
+	})
+
+	// Guard: passes today and must keep passing.
+	t.Run("nil config", func(t *testing.T) {
+		t.Parallel()
+		nilConfigClient := &mockAnalysisClient{
+			GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
+				return &homeassistant.Automation{EntityID: "automation.kitchen_lights"}, nil
+			},
+		}
+		text := call(t, nilConfigClient, "json")
+		if want := "Automation configuration not available"; !strings.Contains(text, want) {
+			t.Errorf("json output = %q, want to contain %q", text, want)
+		}
+	})
 }

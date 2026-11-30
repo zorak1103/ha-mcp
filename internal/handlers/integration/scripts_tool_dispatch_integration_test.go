@@ -93,3 +93,35 @@ func (s *ScriptToolDispatchTestSuite) TestScriptUpdateViaTool() {
 		s.Fail("sequence step is missing both \"action\" and \"service\" keys", "step: %#v", step)
 	}
 }
+
+// TestGetNaturalListsAllActionTargets pins issue #404 for scripts: natural manage_script get lists
+// every target of a step (entities, devices, areas) instead of collapsing them into "(+N more)".
+func (s *ScriptToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {
+	scriptID := GenerateTestID("script_targets")
+	scriptEntityID := BuildEntityID("script", scriptID)
+	step, want := allTargetsActionStep()
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteScript(s.Context(), scriptID)
+	})
+
+	err := s.Client().CreateScript(s.Context(), scriptID, homeassistant.ScriptConfig{
+		Alias:    scriptID,
+		Mode:     "single",
+		Sequence: []any{step},
+	})
+	s.Require().NoError(err, "Failed to create script")
+	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	s.Require().NoError(err, "Script did not appear")
+
+	result := s.CallTool("manage_script", map[string]any{
+		"action":    "get",
+		"script_id": scriptID,
+	})
+	s.Require().False(result.IsError, "get should succeed: %s", resultText(result))
+	text := resultText(result)
+	for _, w := range want {
+		s.Contains(text, w)
+	}
+	s.NotContains(text, "more)")
+}

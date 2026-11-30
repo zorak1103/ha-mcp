@@ -135,10 +135,8 @@ func (f *NaturalScriptFormatter) FormatDetail(
 		result.WriteString("\n" + script.Config.Description + "\n")
 	}
 
-	// Sequence
 	if script.Config != nil {
-		result.WriteString("\n")
-		f.writeSequenceSection(&result, script.Config.Sequence)
+		f.writeScriptConfigBody(&result, script.Config)
 	}
 
 	// Fields (if any)
@@ -148,6 +146,31 @@ func (f *NaturalScriptFormatter) FormatDetail(
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
+}
+
+// writeScriptConfigBody writes the config sections of a detail view, each preceded by a
+// blank line: Blueprint (only for a use_blueprint reference Home Assistant could not
+// expand), Variables (top-level, only when set), then Sequence - or, for a blueprint with
+// an empty sequence, msgScriptBlueprintNotExpanded in its place.
+func (f *NaturalScriptFormatter) writeScriptConfigBody(result *strings.Builder, cfg *homeassistant.ScriptConfig) {
+	ref, hasBlueprint := readBlueprintRef(cfg.SourceJSON())
+	if hasBlueprint {
+		result.WriteString("\n")
+		writeBlueprintSection(result, ref, cfg.KeyOrder.Field("use_blueprint"))
+	}
+
+	if len(cfg.Variables) > 0 {
+		result.WriteString("\n")
+		writeKeyValueSection(result, "Variables", cfg.Variables, cfg.KeyOrder.Field("variables"))
+	}
+
+	if hasBlueprint && len(cfg.Sequence) == 0 {
+		result.WriteString("\n" + msgScriptBlueprintNotExpanded + "\n")
+		return
+	}
+
+	result.WriteString("\n")
+	f.writeSequenceSection(result, cfg.Sequence)
 }
 
 // Helper methods for NaturalScriptFormatter
@@ -255,7 +278,7 @@ func (f *NaturalScriptFormatter) formatSequenceStep(step any) string {
 
 	// Check for service call
 	if service, ok := stepMap["service"].(string); ok {
-		target := f.extractTarget(stepMap)
+		target := formatActionTarget(stepMap)
 		if target != "" {
 			return fmt.Sprintf("%s: %s", service, target)
 		}
@@ -297,31 +320,18 @@ func (f *NaturalScriptFormatter) formatSequenceStep(step any) string {
 
 	// Modern HA uses "action" key instead of legacy "service" — extract target too.
 	if action, ok := stepMap["action"].(string); ok {
-		target := f.extractTarget(stepMap)
+		target := formatActionTarget(stepMap)
 		if target != "" {
 			return fmt.Sprintf("%s: %s", action, target)
 		}
 		return action
 	}
 
-	return "action"
-}
-
-func (f *NaturalScriptFormatter) extractTarget(stepMap map[string]any) string {
-	if target, ok := stepMap["target"].(map[string]any); ok {
-		if entityID, ok := target["entity_id"].(string); ok {
-			return entityID
-		}
-		if entityIDs, ok := target["entity_id"].([]any); ok && len(entityIDs) > 0 {
-			if eid, ok := entityIDs[0].(string); ok {
-				if len(entityIDs) > 1 {
-					return fmt.Sprintf("%s (+%d more)", eid, len(entityIDs)-1)
-				}
-				return eid
-			}
-		}
+	if text, ok := formatDeviceAction(stepMap); ok {
+		return text
 	}
-	return ""
+
+	return "action"
 }
 
 func (f *NaturalScriptFormatter) writeFieldsSection(result *strings.Builder, fields map[string]any) {

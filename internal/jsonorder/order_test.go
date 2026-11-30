@@ -484,3 +484,38 @@ func TestMarshal_SharedSubtreeUsedTwice(t *testing.T) {
 		t.Errorf("Marshal() = %s, want %s", got, want)
 	}
 }
+
+// TestOrderedKeys pins the exported key-order helper the natural formatter uses for
+// key/value sections (#404): recorded keys present in m come first in Keys order
+// (absent and duplicate entries skipped), the rest follow sorted; a nil order sorts.
+func TestOrderedKeys(t *testing.T) {
+	t.Parallel()
+
+	m := map[string]any{"c": 1, "a": 2, "b": 3}
+	tests := []struct {
+		name string
+		o    *Order
+		want []string
+	}{
+		{
+			name: "recorded keys first, then the rest sorted",
+			o:    &Order{Keys: []string{"b", "x", "c", "b"}},
+			want: []string{"b", "c", "a"},
+		},
+		{
+			name: "nil order sorted",
+			o:    nil,
+			want: []string{"a", "b", "c"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if diff := cmp.Diff(tt.want, OrderedKeys(m, tt.o)); diff != "" {
+				t.Errorf("OrderedKeys() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}

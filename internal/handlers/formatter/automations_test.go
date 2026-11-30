@@ -1060,3 +1060,348 @@ func TestStateChangesOnly(t *testing.T) {
 		})
 	}
 }
+
+// goldenNow is the fixed clock of the golden FormatDetail guards, so "Last triggered" and
+// "Last run" render the same on every run.
+var goldenNow = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+// firstLine returns s up to its first newline.
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return line
+}
+
+// TestNaturalAutomationFormatter_FormatDetail_Golden is a guard: it pins today's natural
+// detail output byte for byte, so later sections (state labels, targets, variables,
+// blueprints) cannot shift the plain parts.
+func TestNaturalAutomationFormatter_FormatDetail_Golden(t *testing.T) {
+	t.Parallel()
+
+	f := &NaturalAutomationFormatter{now: goldenNow}
+	automation := homeassistant.Automation{
+		EntityID:      "automation.hall_night_light",
+		State:         "on",
+		FriendlyName:  "Hall Night Light",
+		LastTriggered: goldenNow.Add(-2 * time.Hour).Format(time.RFC3339),
+		Config: &homeassistant.AutomationConfig{
+			ID:          "hall_night_light",
+			Alias:       "Hall Night Light",
+			Description: "Light the hall at night",
+			Triggers: []any{map[string]any{
+				"trigger": "state", "entity_id": "binary_sensor.hall_motion", "from": "off", "to": "on",
+			}},
+			Conditions: []any{map[string]any{
+				"condition": "state", "entity_id": "sun.sun", "state": "below_horizon",
+			}},
+			Actions: []any{map[string]any{
+				"action": "light.turn_on", "target": map[string]any{"entity_id": "light.hall"},
+			}},
+		},
+	}
+
+	got, err := f.FormatDetail(context.Background(), automation)
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+
+	want := "Automation: Hall Night Light (enabled)\n" +
+		"Mode: single | Last triggered: 2 hours ago\n" +
+		"\n" +
+		"Light the hall at night\n" +
+		"\n" +
+		"Triggers (1):\n" +
+		"- state: binary_sensor.hall_motion, from: off, to: on\n" +
+		"\n" +
+		"Conditions (1):\n" +
+		"- state: sun.sun = below_horizon\n" +
+		"\n" +
+		"Actions (1):\n" +
+		"- light.turn_on: light.hall"
+	if got != want {
+		t.Errorf("FormatDetail() =\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestNaturalAutomationFormatter_FormatDetail_StateLabel pins the header label for each
+// runtime state: only "on"/"off" map to enabled/disabled, an empty state (GetState failed)
+// reads "state unknown", anything else is shown verbatim (#423).
+func TestNaturalAutomationFormatter_FormatDetail_StateLabel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		state string
+		want  string
+	}{
+		{"on", "Automation: Test (enabled)"},
+		{"off", "Automation: Test (disabled)"},
+		{"", "Automation: Test (state unknown)"},
+		{"unavailable", "Automation: Test (unavailable)"},
+	}
+
+	for _, tt := range tests {
+		t.Run("state="+tt.state, func(t *testing.T) {
+			t.Parallel()
+
+			f := &NaturalAutomationFormatter{now: goldenNow}
+			got, err := f.FormatDetail(context.Background(), homeassistant.Automation{
+				EntityID:     "automation.test",
+				State:        tt.state,
+				FriendlyName: "Test",
+			})
+			if err != nil {
+				t.Fatalf("FormatDetail() error = %v", err)
+			}
+			if line := firstLine(got); line != tt.want {
+				t.Errorf("first line = %q, want %q", line, tt.want)
+			}
+		})
+	}
+}
+
+// TestNaturalAutomationFormatter_FormatDetail_NameFallsBackToAlias pins the display name
+// order: FriendlyName, then Config.Alias (nil-safe), then the entity slug (#423).
+func TestNaturalAutomationFormatter_FormatDetail_NameFallsBackToAlias(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		automation homeassistant.Automation
+		want       string
+	}{
+		{
+			name: "alias when no friendly name",
+			automation: homeassistant.Automation{
+				EntityID: "automation.my_slug", State: "on",
+				Config: &homeassistant.AutomationConfig{Alias: "My Alias"},
+			},
+			want: "Automation: My Alias (enabled)",
+		},
+		{
+			name: "slug when alias empty",
+			automation: homeassistant.Automation{
+				EntityID: "automation.my_slug", State: "on",
+				Config: &homeassistant.AutomationConfig{},
+			},
+			want: "Automation: my_slug (enabled)",
+		},
+		{
+			name:       "slug when config nil",
+			automation: homeassistant.Automation{EntityID: "automation.my_slug", State: "on"},
+			want:       "Automation: my_slug (enabled)",
+		},
+		{
+			name: "friendly name wins",
+			automation: homeassistant.Automation{
+				EntityID: "automation.my_slug", State: "on", FriendlyName: "FN",
+				Config: &homeassistant.AutomationConfig{Alias: "My Alias"},
+			},
+			want: "Automation: FN (enabled)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := &NaturalAutomationFormatter{now: goldenNow}
+			got, err := f.FormatDetail(context.Background(), tt.automation)
+			if err != nil {
+				t.Fatalf("FormatDetail() error = %v", err)
+			}
+			if line := firstLine(got); line != tt.want {
+				t.Errorf("first line = %q, want %q", line, tt.want)
+			}
+		})
+	}
+}
+
+// TestNaturalAutomationFormatter_FormatList_UnavailableNotEnabled pins that the verbose list
+// line shows an unavailable automation as such, not as "enabled" (#423). The non-verbose row
+// is a guard: its output stays byte-identical (P11, counts unchanged).
+func TestNaturalAutomationFormatter_FormatList_UnavailableNotEnabled(t *testing.T) {
+	t.Parallel()
+
+	automations := []homeassistant.Automation{
+		{EntityID: "automation.broken", State: "unavailable", FriendlyName: "Broken"},
+	}
+
+	t.Run("verbose", func(t *testing.T) {
+		t.Parallel()
+
+		f := &NaturalAutomationFormatter{now: goldenNow}
+		got, err := f.FormatList(context.Background(), automations, nil, AutomationListOptions{Verbose: true})
+		if err != nil {
+			t.Fatalf("FormatList() error = %v", err)
+		}
+		if !strings.Contains(got, "- Broken [broken] (unavailable)") {
+			t.Errorf("verbose list missing %q, got:\n%s", "- Broken [broken] (unavailable)", got)
+		}
+		if strings.Contains(got, "(enabled)") {
+			t.Errorf("verbose list must not label an unavailable automation enabled, got:\n%s", got)
+		}
+	})
+
+	t.Run("non-verbose unchanged (guard)", func(t *testing.T) {
+		t.Parallel()
+
+		f := &NaturalAutomationFormatter{now: goldenNow}
+		got, err := f.FormatList(context.Background(), automations, nil, AutomationListOptions{})
+		if err != nil {
+			t.Fatalf("FormatList() error = %v", err)
+		}
+		want := "1 automations (0 enabled, 1 disabled)\n\nBy mode: single: 1\n"
+		if got != want {
+			t.Errorf("FormatList() = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestNaturalAutomationFormatter_FormatDetail_Variables pins the Variables section of the
+// natural automation detail (#404): top-level variables are listed in document order with
+// exact values (formatConfigValue), before today's sections, which are still printed. A
+// config built in code has no KeyOrder, so its variables are sorted by key.
+func TestNaturalAutomationFormatter_FormatDetail_Variables(t *testing.T) {
+	t.Parallel()
+
+	t.Run("decoded config in document order", func(t *testing.T) {
+		t.Parallel()
+
+		raw := `{"id":"vars1","alias":"Vars","variables":{"room":"kitchen","threshold":21.5,"max_brightness":1000000,"targets":{"entity_id":["light.a"]},"msg":"line1\nline2","empty":null,"n":"120"},"triggers":[{"trigger":"state","entity_id":"binary_sensor.hall","to":"on"}],"actions":[{"action":"light.turn_on","target":{"entity_id":"light.hall"}}]}`
+		var cfg homeassistant.AutomationConfig
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			t.Fatalf("decoding fixture: %v", err)
+		}
+
+		f := &NaturalAutomationFormatter{now: goldenNow}
+		got, err := f.FormatDetail(context.Background(), homeassistant.Automation{
+			EntityID: "automation.vars1", State: "on", Config: &cfg,
+		})
+		if err != nil {
+			t.Fatalf("FormatDetail() error = %v", err)
+		}
+
+		wantSection := "Variables (7):\n" +
+			"- room: kitchen\n" +
+			"- threshold: 21.5\n" +
+			"- max_brightness: 1000000\n" +
+			"- targets: {\"entity_id\":[\"light.a\"]}\n" +
+			"- msg: line1 line2\n" +
+			"- empty: null\n" +
+			"- n: \"120\"\n"
+		varsAt := strings.Index(got, wantSection)
+		if varsAt < 0 {
+			t.Fatalf("FormatDetail() missing Variables section\n%s\nwant section:\n%s", got, wantSection)
+		}
+		for _, want := range []string{"Triggers (1):", "Conditions: None", "Actions (1):", "- light.turn_on: light.hall"} {
+			at := strings.Index(got, want)
+			if at < 0 {
+				t.Errorf("FormatDetail() missing %q\n%s", want, got)
+				continue
+			}
+			if at < varsAt {
+				t.Errorf("%q printed before the Variables section\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("code-built config sorted by key", func(t *testing.T) {
+		t.Parallel()
+
+		f := &NaturalAutomationFormatter{now: goldenNow}
+		got, err := f.FormatDetail(context.Background(), homeassistant.Automation{
+			EntityID: "automation.code_built", State: "on",
+			Config: &homeassistant.AutomationConfig{
+				Alias:     "Code built",
+				Variables: map[string]any{"b": "2", "a": "1"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("FormatDetail() error = %v", err)
+		}
+
+		wantSection := "Variables (2):\n- a: \"1\"\n- b: \"2\"\n"
+		if !strings.Contains(got, wantSection) {
+			t.Errorf("FormatDetail() =\n%s\nwant section:\n%s", got, wantSection)
+		}
+	})
+}
+
+// blueprintDetail decodes raw like automation/config does and formats it as a natural
+// automation detail.
+func blueprintDetail(t *testing.T, raw string) string {
+	t.Helper()
+
+	var cfg homeassistant.AutomationConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("decoding fixture: %v", err)
+	}
+	f := &NaturalAutomationFormatter{now: goldenNow}
+	got, err := f.FormatDetail(context.Background(), homeassistant.Automation{
+		EntityID: "automation.bp1", State: "on", Config: &cfg,
+	})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+	return got
+}
+
+// assertInOrder fails unless every want occurs in got, each after the previous one.
+func assertInOrder(t *testing.T, got string, wants ...string) {
+	t.Helper()
+
+	from := 0
+	for _, want := range wants {
+		at := strings.Index(got[from:], want)
+		if at < 0 {
+			t.Errorf("output missing %q after offset %d\n%s", want, from, got)
+			return
+		}
+		from += at + len(want)
+	}
+}
+
+// TestNaturalAutomationFormatter_FormatDetail_Blueprint pins the Blueprint section of the
+// natural automation detail (#404, D2): a use_blueprint reference Home Assistant could not
+// expand renders its path and inputs (document order, exact values) and replaces the empty
+// Triggers/Conditions/Actions sections with msgBlueprintNotExpanded; a malformed reference
+// still renders; an expanded config keeps today's sections.
+func TestNaturalAutomationFormatter_FormatDetail_Blueprint(t *testing.T) {
+	t.Parallel()
+
+	t.Run("failed blueprint shows path and inputs", func(t *testing.T) {
+		t.Parallel()
+
+		got := blueprintDetail(t, `{"id":"bp1","alias":"Motion light","use_blueprint":{"path":"homeassistant/motion_light.yaml","input":{"motion_entity":"binary_sensor.hall","light_target":{"entity_id":["light.a","light.b"]},"no_motion_wait":120,"cond":"{{ a < b }}"}}}`)
+
+		inputs := "Blueprint inputs (4):\n" +
+			"- motion_entity: binary_sensor.hall\n" +
+			"- light_target: {\"entity_id\":[\"light.a\",\"light.b\"]}\n" +
+			"- no_motion_wait: 120\n" +
+			"- cond: {{ a < b }}\n"
+		assertInOrder(t, got, "Blueprint: homeassistant/motion_light.yaml\n", inputs, msgBlueprintNotExpanded)
+		for _, unwanted := range []string{"Triggers: None", "Conditions: None", "Actions: None"} {
+			if strings.Contains(got, unwanted) {
+				t.Errorf("output must not contain %q\n%s", unwanted, got)
+			}
+		}
+	})
+
+	t.Run("malformed reference renders", func(t *testing.T) {
+		t.Parallel()
+
+		got := blueprintDetail(t, `{"use_blueprint":{"path":5,"input":[]}}`)
+
+		assertInOrder(t, got, "Blueprint: 5\n", "Blueprint inputs: []\n", msgBlueprintNotExpanded)
+	})
+
+	t.Run("expanded lists keep today's sections", func(t *testing.T) {
+		t.Parallel()
+
+		got := blueprintDetail(t, `{"id":"bp1","alias":"Motion light","use_blueprint":{"path":"homeassistant/motion_light.yaml","input":{"motion_entity":"binary_sensor.hall"}},"triggers":[{"trigger":"state","entity_id":"binary_sensor.hall","to":"on"}],"actions":[{"action":"light.turn_on","target":{"entity_id":"light.a"}}]}`)
+
+		assertInOrder(t, got, "Blueprint: homeassistant/motion_light.yaml\n", "Triggers (1):", "Conditions: None", "Actions (1):")
+		if strings.Contains(got, msgBlueprintNotExpanded) {
+			t.Errorf("output must not contain the not-expanded message\n%s", got)
+		}
+	})
+}

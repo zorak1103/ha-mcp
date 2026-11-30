@@ -70,6 +70,8 @@ When updating labels or aliases, use modes to avoid sending the full current lis
 
 If `HA_CACHE_ENABLED=true`, registry reads (`get_registry`, `manage_*:list`) are cached server-side with per-type TTLs (10-60 min). Cache is automatically invalidated after create/update/delete mutations on the same registry type. Do not add client-side caching — the server already prevents thundering-herd via `singleflight`.
 
+`get_registry` `type=devices` natural output lists every device as Name (device_id) (name_by_user first); narrow with `area_id`/`manufacturer`/`model` or `limit`.
+
 ## Source for Maintenance
 
 `docs/agents/tool-behaviors.md` sections "Post-Mutation Async Confirmation (Smart Wait)" and "Consolidated Tools", and AGENTS.md section "Configuration Priority".

@@ -73,7 +73,7 @@ func getRegistryDescription() string {
 
 Actions:
 - type=entities: List entity registry entries with optional filters (domain, platform, device_id, area_id)
-- type=devices: List device registry entries with optional filters (area_id, manufacturer, model)
+- type=devices: List device registry entries with optional filters (area_id, manufacturer, model); natural output lists every device as Name (device_id) (name_by_user first); narrow with area_id/manufacturer/model or limit
 - type=areas: List all area registry entries
 - type=all: Get summary of all registries combined
 
@@ -122,7 +122,7 @@ func getRegistryProperties() map[string]mcp.JSONSchema {
 		},
 		"verbose": {
 			Type:        "boolean",
-			Description: "If true, return full details. Default: false (compact output)",
+			Description: "If true, return full details (devices: default name, manufacturer, model, area and disabled flag per device). Default: false",
 		},
 		"include_disabled": {
 			Type:        "boolean",

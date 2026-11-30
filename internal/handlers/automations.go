@@ -415,10 +415,12 @@ func (h *AutomationHandlers) handleGet(ctx context.Context, client homeassistant
 		}
 	}
 
+	filled := withAutomationRuntimeState(ctx, client, *automation)
+
 	format := formatter.ParseFormat(getString(args, "format"))
 	f := formatter.NewAutomationFormatter(format)
 
-	output, err := f.FormatDetail(ctx, *automation)
+	output, err := f.FormatDetail(ctx, filled)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting automation: %v", err)), nil
 	}
@@ -867,6 +869,28 @@ type paginatedAutomationResponse struct {
 // =============================================================================
 // Helper Functions
 // =============================================================================
+
+// withAutomationRuntimeState returns a copy of auto with State, FriendlyName and
+// LastTriggered filled from one GetState call. GetAutomation (automation/config) carries no
+// runtime state; it is filled here, never inside GetAutomation, because GetAutomation runs per
+// poll tick and per automation in scans and each GetState is a full get_states. On a GetState
+// error or a nil entity auto is returned unchanged; FriendlyName and LastTriggered are
+// overwritten only by non-empty string attributes.
+func withAutomationRuntimeState(ctx context.Context, client homeassistant.Client, auto homeassistant.Automation) homeassistant.Automation {
+	entity, err := client.GetState(ctx, auto.EntityID)
+	if err != nil || entity == nil {
+		return auto
+	}
+
+	auto.State = entity.State
+	if name, ok := entity.Attributes["friendly_name"].(string); ok && name != "" {
+		auto.FriendlyName = name
+	}
+	if lastTriggered, ok := entity.Attributes["last_triggered"].(string); ok && lastTriggered != "" {
+		auto.LastTriggered = lastTriggered
+	}
+	return auto
+}
 
 // findAutomationByID searches for an automation by various ID formats.
 // Search order: entity_id, config.id (UUID), alias, friendly_name (case-insensitive partial match).

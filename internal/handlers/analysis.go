@@ -913,9 +913,14 @@ func (h *AnalysisHandlers) getAutomationDependencies(ctx context.Context, client
 		return nil, err
 	}
 
+	name := automation.FriendlyName
+	if name == "" && automation.Config != nil {
+		name = automation.Config.Alias
+	}
+
 	deps := &EntityDependencies{
 		EntityID:     entityID,
-		FriendlyName: automation.FriendlyName,
+		FriendlyName: name,
 		Type:         "automation",
 		Dependencies: &DependencyCategories{},
 	}
@@ -1406,9 +1411,10 @@ func (h *AnalysisHandlers) formatRegistry(parts []string, reg *RegistryInfo) []s
 	return parts
 }
 
-// formatDeviceDetails formats device name, manufacturer, and model lines.
+// formatDeviceDetails formats the device line: name, manufacturer and model,
+// then the device id in parentheses (the id alone when nothing else is known).
 func (h *AnalysisHandlers) formatDeviceDetails(parts []string, reg *RegistryInfo) []string {
-	if reg.DeviceName == "" && reg.Manufacturer == "" && reg.Model == "" {
+	if reg.DeviceName == "" && reg.Manufacturer == "" && reg.Model == "" && reg.DeviceID == "" {
 		return parts
 	}
 	device := reg.DeviceName
@@ -1418,6 +1424,13 @@ func (h *AnalysisHandlers) formatDeviceDetails(parts []string, reg *RegistryInfo
 			device = fmt.Sprintf("%s [%s]", device, extra)
 		} else if extra != "" {
 			device = extra
+		}
+	}
+	if reg.DeviceID != "" {
+		if device == "" {
+			device = reg.DeviceID
+		} else {
+			device = fmt.Sprintf("%s (%s)", device, reg.DeviceID)
 		}
 	}
 	return append(parts, fmt.Sprintf("- Device: %s", device))

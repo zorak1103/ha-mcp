@@ -20,8 +20,16 @@ const (
 
 // State and mode constants.
 const (
+	stateOn    = "on"
 	stateOff   = "off"
 	modeSingle = "single"
+)
+
+// Automation state labels shown in natural output.
+const (
+	automationLabelEnabled  = "enabled"
+	automationLabelDisabled = "disabled"
+	automationLabelUnknown  = "state unknown"
 )
 
 // AutomationListOptions configures automation list formatting.
@@ -135,11 +143,7 @@ func (f *NaturalAutomationFormatter) FormatDetail(
 
 	// Header: Name (state)
 	name := f.getDisplayName(automation)
-	state := "enabled"
-	if automation.State == stateOff {
-		state = "disabled"
-	}
-	fmt.Fprintf(&result, "Automation: %s (%s)\n", name, state)
+	fmt.Fprintf(&result, "Automation: %s (%s)\n", name, automationStateLabel(automation.State))
 
 	// Mode and last triggered
 	if automation.Config != nil {
@@ -167,27 +171,46 @@ func (f *NaturalAutomationFormatter) FormatDetail(
 		result.WriteString("\n" + automation.Config.Description + "\n")
 	}
 
-	// Triggers
 	if automation.Config != nil {
-		result.WriteString("\n")
-		f.writeTriggersSection(&result, automation.Config.Triggers)
-	}
-
-	// Conditions
-	if automation.Config != nil && len(automation.Config.Conditions) > 0 {
-		result.WriteString("\n")
-		f.writeConditionsSection(&result, automation.Config.Conditions)
-	} else if automation.Config != nil {
-		result.WriteString("\nConditions: None\n")
-	}
-
-	// Actions
-	if automation.Config != nil {
-		result.WriteString("\n")
-		f.writeActionsSection(&result, automation.Config.Actions)
+		f.writeConfigBody(&result, automation.Config)
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
+}
+
+// writeConfigBody writes the config sections of a detail view, each preceded by a blank
+// line: Blueprint (only for a use_blueprint reference Home Assistant could not expand),
+// Variables (top-level, only when set), then Triggers, Conditions and Actions - or, for a
+// blueprint with all three lists empty, msgBlueprintNotExpanded in their place.
+func (f *NaturalAutomationFormatter) writeConfigBody(result *strings.Builder, cfg *homeassistant.AutomationConfig) {
+	ref, hasBlueprint := readBlueprintRef(cfg.SourceJSON())
+	if hasBlueprint {
+		result.WriteString("\n")
+		writeBlueprintSection(result, ref, cfg.KeyOrder.Field("use_blueprint"))
+	}
+
+	if len(cfg.Variables) > 0 {
+		result.WriteString("\n")
+		writeKeyValueSection(result, "Variables", cfg.Variables, cfg.KeyOrder.Field("variables"))
+	}
+
+	if hasBlueprint && len(cfg.Triggers) == 0 && len(cfg.Conditions) == 0 && len(cfg.Actions) == 0 {
+		result.WriteString("\n" + msgBlueprintNotExpanded + "\n")
+		return
+	}
+
+	result.WriteString("\n")
+	f.writeTriggersSection(result, cfg.Triggers)
+
+	if len(cfg.Conditions) > 0 {
+		result.WriteString("\n")
+		f.writeConditionsSection(result, cfg.Conditions)
+	} else {
+		result.WriteString("\nConditions: None\n")
+	}
+
+	result.WriteString("\n")
+	f.writeActionsSection(result, cfg.Actions)
 }
 
 // Helper methods for NaturalAutomationFormatter
@@ -275,11 +298,31 @@ func (f *NaturalAutomationFormatter) getDisabled(automations []homeassistant.Aut
 	return disabled
 }
 
+// getDisplayName returns FriendlyName, else Config.Alias (nil-safe), else the entity slug.
 func (f *NaturalAutomationFormatter) getDisplayName(auto homeassistant.Automation) string {
 	if auto.FriendlyName != "" {
 		return auto.FriendlyName
 	}
+	if auto.Config != nil && auto.Config.Alias != "" {
+		return auto.Config.Alias
+	}
 	return strings.TrimPrefix(auto.EntityID, "automation.")
+}
+
+// automationStateLabel maps an automation's runtime state to its natural label: on/off read
+// enabled/disabled, an empty state (GetState failed) reads "state unknown", anything else
+// (e.g. unavailable) is shown verbatim.
+func automationStateLabel(state string) string {
+	switch state {
+	case stateOn:
+		return automationLabelEnabled
+	case stateOff:
+		return automationLabelDisabled
+	case "":
+		return automationLabelUnknown
+	default:
+		return state
+	}
 }
 
 func (f *NaturalAutomationFormatter) writeAutomationLine(
@@ -290,12 +333,8 @@ func (f *NaturalAutomationFormatter) writeAutomationLine(
 ) {
 	name := f.getDisplayName(auto)
 	autoID := strings.TrimPrefix(auto.EntityID, "automation.")
-	state := "enabled"
-	if auto.State == stateOff {
-		state = "disabled"
-	}
 
-	fmt.Fprintf(result, "- %s [%s] (%s)", name, autoID, state)
+	fmt.Fprintf(result, "- %s [%s] (%s)", name, autoID, automationStateLabel(auto.State))
 
 	// Add last triggered time
 	if auto.LastTriggered != "" {
@@ -636,6 +675,10 @@ func (f *NaturalAutomationFormatter) formatNonServiceAction(actionMap map[string
 		return result
 	}
 
+	if text, ok := formatDeviceAction(actionMap); ok {
+		return text
+	}
+
 	// Fallback: show available keys
 	return formatMapKeys(actionMap, "action")
 }
@@ -767,41 +810,13 @@ func (f *NaturalAutomationFormatter) formatParallelBlock(parallelVal any) string
 }
 
 func (f *NaturalAutomationFormatter) formatServiceAction(service string, actionMap map[string]any) string {
-	target := f.extractActionTarget(actionMap)
+	target := formatActionTarget(actionMap)
 	dataInfo := f.extractDataInfo(actionMap)
 
 	if target != "" {
 		return fmt.Sprintf("%s: %s%s", service, target, dataInfo)
 	}
 	return service + dataInfo
-}
-
-func (f *NaturalAutomationFormatter) extractActionTarget(actionMap map[string]any) string {
-	// 1. target.entity_id (modern HA format)
-	if targetMap, ok := actionMap["target"].(map[string]any); ok {
-		if entityID, ok := targetMap["entity_id"].(string); ok && entityID != "" {
-			return entityID
-		}
-		if entityIDs, ok := targetMap["entity_id"].([]any); ok && len(entityIDs) > 0 {
-			if eid, ok := entityIDs[0].(string); ok {
-				if len(entityIDs) > 1 {
-					return eid + fmt.Sprintf(" (+%d more)", len(entityIDs)-1)
-				}
-				return eid
-			}
-		}
-	}
-	// 2. Top-level entity_id (legacy HA automation format, pre-2022)
-	if entityID, ok := actionMap["entity_id"].(string); ok && entityID != "" {
-		return entityID
-	}
-	// 3. data.entity_id (some service calls embed the target in the data map)
-	if data, ok := actionMap["data"].(map[string]any); ok {
-		if entityID, ok := data["entity_id"].(string); ok && entityID != "" {
-			return entityID
-		}
-	}
-	return ""
 }
 
 func (f *NaturalAutomationFormatter) extractDataInfo(actionMap map[string]any) string {

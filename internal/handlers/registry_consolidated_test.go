@@ -4,6 +4,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -715,6 +716,114 @@ func TestConsolidatedRegistryHandlers_HandleGetRegistry_Devices_IncludeEntities(
 				}
 			}
 		})
+	}
+}
+
+func TestHandleGetRegistry_Devices_NaturalShowsDeviceIDs(t *testing.T) {
+	t.Parallel()
+
+	client := &mockConsolidatedRegistryClient{
+		deviceRegistry: []homeassistant.DeviceRegistryEntry{
+			{ID: "device_1", Name: "Hue color lamp 1", NameByUser: "Kitchen Lamp", Manufacturer: "Signify", AreaID: "kitchen"},
+			{ID: "device_2", Name: "Smart Plug", Manufacturer: "Sonoff", AreaID: "bedroom"},
+		},
+		entityRegistry: []homeassistant.EntityRegistryEntry{
+			{EntityID: "light.kitchen", DeviceID: "device_1", Name: "Kitchen Light"},
+			{EntityID: "switch.plug", DeviceID: "device_2", Name: "Plug Switch"},
+		},
+	}
+
+	tests := []struct {
+		name string
+		args map[string]any
+	}{
+		{name: "default natural", args: map[string]any{"type": "devices", "format": "natural"}},
+		{name: "verbose", args: map[string]any{"type": "devices", "format": "natural", "verbose": true}},
+		{name: "include_entities", args: map[string]any{"type": "devices", "format": "natural", "include_entities": true}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := NewConsolidatedRegistryHandlers()
+			result, err := h.handleGetRegistry(context.Background(), client, tt.args)
+			if err != nil {
+				t.Fatalf("handleGetRegistry() error = %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("handleGetRegistry() returned error: %v", result.Content)
+			}
+
+			content := result.Content[0].Text
+			for _, want := range []string{"Kitchen Lamp (device_1)", "Smart Plug (device_2)"} {
+				if !strings.Contains(content, want) {
+					t.Errorf("output missing %q, got:\n%s", want, content)
+				}
+			}
+		})
+	}
+}
+
+func TestHandleGetRegistry_Devices_NaturalPageListsEveryDevice(t *testing.T) {
+	t.Parallel()
+
+	const deviceCount = 70
+	devices := make([]homeassistant.DeviceRegistryEntry, 0, deviceCount)
+	for i := range deviceCount {
+		devices = append(devices, homeassistant.DeviceRegistryEntry{
+			ID:           fmt.Sprintf("dev%03d", i),
+			Name:         fmt.Sprintf("Device %03d", i),
+			Manufacturer: "Acme",
+		})
+	}
+	client := &mockConsolidatedRegistryClient{deviceRegistry: devices}
+
+	h := NewConsolidatedRegistryHandlers()
+	result, err := h.handleGetRegistry(context.Background(), client, map[string]any{
+		"type":   "devices",
+		"format": "natural",
+		"limit":  float64(60),
+	})
+	if err != nil {
+		t.Fatalf("handleGetRegistry() error = %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("handleGetRegistry() returned error: %v", result.Content)
+	}
+
+	content := result.Content[0].Text
+	for i := range 60 {
+		want := fmt.Sprintf("Device %03d (dev%03d)", i, i)
+		if !strings.Contains(content, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+	if strings.Contains(content, "(dev060)") {
+		t.Errorf("page should not contain the 61st device (dev060), got:\n%s", content)
+	}
+	if strings.Contains(content, "... and") {
+		t.Errorf("page should not contain %q, got:\n%s", "... and", content)
+	}
+	if !strings.Contains(content, "Next cursor:") {
+		t.Errorf("page should contain %q, got:\n%s", "Next cursor:", content)
+	}
+}
+
+func TestGetRegistrySchema_DevicesListIDsByDefault(t *testing.T) {
+	t.Parallel()
+
+	if desc := getRegistryDescription(); !strings.Contains(desc, "lists every device as Name (device_id)") {
+		t.Errorf("tool description should say %q, got:\n%s", "lists every device as Name (device_id)", desc)
+	}
+	verboseDesc := getRegistryProperties()["verbose"].Description
+	if !strings.Contains(verboseDesc, "manufacturer, model, area") {
+		t.Errorf("verbose description should mention %q, got: %s", "manufacturer, model, area", verboseDesc)
+	}
+	// verbose is shared by every type (type=entities lists entries only with it), so
+	// its description must not read as device-only.
+	if !strings.Contains(verboseDesc, "full details") {
+		t.Errorf("verbose description should say %q for every type, got: %s", "full details", verboseDesc)
 	}
 }
 

@@ -101,6 +101,7 @@ ha-mcp/
 │   │   │   ├── target.go        # Target analysis formatters
 │   │   │   ├── automations.go   # Automation list/get formatters
 │   │   │   ├── scripts.go       # Script list/get formatters
+│   │   │   ├── config_sections.go # Shared automation/script detail sections (action targets, device actions, variables, blueprint references)
 │   │   │   ├── scenes.go        # Scene list/get formatters
 │   │   │   ├── helpers.go       # Helper list/get_details formatters
 │   │   │   └── helper_configuration.go # Natural "Configuration:" section for get_details
