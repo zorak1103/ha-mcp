@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +111,7 @@ func (s *DisabledEntityToolDispatchTestSuite) TestAnalyzeEntityDisabledEntity() 
 
 	analysis := s.decodeObject(text)
 	s.Equal("disabled by user", analysis["no_state"], "no_state should say why there is no state")
+	s.Equal(strings.TrimPrefix(entityID, "input_boolean."), analysis["friendly_name"], "a stateless entity is named by its registry original_name")
 
 	registry, ok := analysis["registry"].(map[string]any)
 	s.Require().True(ok, "registry block missing: %s", text)

@@ -119,11 +119,11 @@ func (h *ConsolidatedEntityQueryHandlers) handleHealthAnalyze(
 	var allIssues []HealthIssue
 	allIssues = append(allIssues, detectUnavailableEntities(snapshot.AllStates)...)
 	allIssues = append(allIssues, detectUnknownEntities(snapshot.AllStates)...)
-	allIssues = append(allIssues, detectDisabledEntities(snapshot.EntityRegistry)...)
-	allIssues = append(allIssues, detectOrphanedIntegration(snapshot.EntityRegistry, configEntryMap)...)
+	allIssues = append(allIssues, detectDisabledEntities(snapshot.EntityRegistry, snapshot)...)
+	allIssues = append(allIssues, detectOrphanedIntegration(snapshot.EntityRegistry, configEntryMap, snapshot)...)
 	allIssues = append(allIssues, detectOrphanedDevice(snapshot.EntityRegistry, snapshot)...)
-	allIssues = append(allIssues, detectIntegrationErrors(snapshot.EntityRegistry, configEntryMap)...)
-	allIssues = append(allIssues, detectRegistryOnlyEntities(snapshot.EntityRegistry, stateMap)...)
+	allIssues = append(allIssues, detectIntegrationErrors(snapshot.EntityRegistry, configEntryMap, snapshot)...)
+	allIssues = append(allIssues, detectRegistryOnlyEntities(snapshot.EntityRegistry, stateMap, snapshot)...)
 	allIssues = append(allIssues, detectStaleEntities(snapshot.AllStates, staleDays)...)
 
 	// Apply filters
@@ -181,13 +181,22 @@ func detectUnknownEntities(states []homeassistant.Entity) []HealthIssue {
 	return issues
 }
 
-func detectDisabledEntities(registry []homeassistant.EntityRegistryEntry) []HealthIssue {
+// registryIssueName labels a registry-based health issue with the entity's HA
+// display name, falling back to its entity id when it has none.
+func registryIssueName(snapshot *AnalysisSnapshot, entry *homeassistant.EntityRegistryEntry) string {
+	if name := snapshot.EntityDisplayName(entry); name != "" {
+		return name
+	}
+	return entry.EntityID
+}
+
+func detectDisabledEntities(registry []homeassistant.EntityRegistryEntry, snapshot *AnalysisSnapshot) []HealthIssue {
 	var issues []HealthIssue
 	for _, entry := range registry {
 		if entry.DisabledBy != "" {
 			issues = append(issues, HealthIssue{
 				EntityID: entry.EntityID,
-				Name:     entry.Name,
+				Name:     registryIssueName(snapshot, &entry),
 				Category: categoryDisabled,
 				Details:  fmt.Sprintf("disabled by %s", entry.DisabledBy),
 				Platform: entry.Platform,
@@ -200,6 +209,7 @@ func detectDisabledEntities(registry []homeassistant.EntityRegistryEntry) []Heal
 func detectOrphanedIntegration(
 	registry []homeassistant.EntityRegistryEntry,
 	configEntryMap map[string]homeassistant.ConfigEntryFull,
+	snapshot *AnalysisSnapshot,
 ) []HealthIssue {
 	var issues []HealthIssue
 	for _, entry := range registry {
@@ -207,7 +217,7 @@ func detectOrphanedIntegration(
 			if _, exists := configEntryMap[entry.ConfigEntryID]; !exists {
 				issues = append(issues, HealthIssue{
 					EntityID: entry.EntityID,
-					Name:     entry.Name,
+					Name:     registryIssueName(snapshot, &entry),
 					Category: categoryOrphanedIntegration,
 					Details:  fmt.Sprintf("config entry %s not found", entry.ConfigEntryID),
 					Platform: entry.Platform,
@@ -228,7 +238,7 @@ func detectOrphanedDevice(
 			if snapshot.FindDeviceByID(entry.DeviceID) == nil {
 				issues = append(issues, HealthIssue{
 					EntityID: entry.EntityID,
-					Name:     entry.Name,
+					Name:     registryIssueName(snapshot, &entry),
 					Category: categoryOrphanedDevice,
 					Details:  fmt.Sprintf("device %s not found", entry.DeviceID),
 					Platform: entry.Platform,
@@ -242,6 +252,7 @@ func detectOrphanedDevice(
 func detectIntegrationErrors(
 	registry []homeassistant.EntityRegistryEntry,
 	configEntryMap map[string]homeassistant.ConfigEntryFull,
+	snapshot *AnalysisSnapshot,
 ) []HealthIssue {
 	var issues []HealthIssue
 	for _, entry := range registry {
@@ -250,7 +261,7 @@ func detectIntegrationErrors(
 				if configEntry.State != "loaded" {
 					issues = append(issues, HealthIssue{
 						EntityID: entry.EntityID,
-						Name:     entry.Name,
+						Name:     registryIssueName(snapshot, &entry),
 						Category: categoryIntegrationError,
 						Details:  fmt.Sprintf("integration state: %s", configEntry.State),
 						Platform: entry.Platform,
@@ -265,13 +276,14 @@ func detectIntegrationErrors(
 func detectRegistryOnlyEntities(
 	registry []homeassistant.EntityRegistryEntry,
 	stateMap map[string]homeassistant.Entity,
+	snapshot *AnalysisSnapshot,
 ) []HealthIssue {
 	var issues []HealthIssue
 	for _, entry := range registry {
 		if _, hasState := stateMap[entry.EntityID]; !hasState {
 			issues = append(issues, HealthIssue{
 				EntityID: entry.EntityID,
-				Name:     entry.Name,
+				Name:     registryIssueName(snapshot, &entry),
 				Category: categoryRegistryOnly,
 				Details:  "entity in registry but has no state",
 				Platform: entry.Platform,

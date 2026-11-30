@@ -481,3 +481,55 @@ func TestFormatHealthReportNatural_NameOrder(t *testing.T) {
 		t.Errorf("formatHealthReportNatural() = %q, expected no parenthesized duplication when name equals entity_id", result)
 	}
 }
+
+// TestQueryEntities_Health_DisplayNames pins #434: registry-based health issues
+// name entities the way HA does (device + entity name), not by the user-set
+// registry name only.
+func TestQueryEntities_Health_DisplayNames(t *testing.T) {
+	t.Parallel()
+
+	mockClient := &UniversalMockClient{
+		GetStatesFn: func(context.Context) ([]homeassistant.Entity, error) {
+			return []homeassistant.Entity{}, nil
+		},
+		GetEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+			return []homeassistant.EntityRegistryEntry{
+				{EntityID: "sensor.fridge_temp", Platform: "test", DeviceID: "dev1", OriginalName: "Temperature", DisabledBy: "user"},
+				{EntityID: "light.ghost", Platform: "test", DeviceID: "gone", OriginalName: "Lamp"},
+				{EntityID: "switch.bare", Platform: "test", DisabledBy: "user"},
+			}, nil
+		},
+		GetDeviceRegistryFn: func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+			return []homeassistant.DeviceRegistryEntry{{ID: "dev1", Name: "Kitchen Sensor"}}, nil
+		},
+		GetAreaRegistryFn: func(context.Context) ([]homeassistant.AreaRegistryEntry, error) {
+			return []homeassistant.AreaRegistryEntry{}, nil
+		},
+		GetConfigEntriesFn: func(context.Context, string) ([]homeassistant.ConfigEntryFull, error) {
+			return []homeassistant.ConfigEntryFull{}, nil
+		},
+	}
+
+	result, err := NewConsolidatedEntityQueryHandlers().handleQueryEntities(context.Background(), mockClient,
+		map[string]any{"mode": "health", "format": "natural"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.Content) == 0 {
+		t.Fatal("expected content, got empty")
+	}
+	content := result.Content[0].Text
+
+	for _, want := range []string{
+		"Kitchen Sensor Temperature (sensor.fridge_temp)",
+		"Lamp (light.ghost) [test] - device gone not found",
+		"  switch.bare [test] - disabled by user",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("content missing %q, got:\n%s", want, content)
+		}
+	}
+	if strings.Contains(content, " (switch.bare)") {
+		t.Errorf("an unnamed entity should show its id once, got:\n%s", content)
+	}
+}

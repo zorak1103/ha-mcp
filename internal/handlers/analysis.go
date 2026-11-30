@@ -393,7 +393,7 @@ func (h *AnalysisHandlers) newEntityAnalysis(ctx context.Context, snapshot *Anal
 		analysis.Attributes = state.Attributes
 		analysis.LastChanged = state.LastChanged.Format(time.RFC3339)
 	} else if entry := snapshot.FindEntityRegistryEntry(entityID); entry != nil {
-		analysis.FriendlyName = entry.Name
+		analysis.FriendlyName = snapshot.EntityDisplayName(entry)
 		analysis.NoState = noStateReason(entry)
 	}
 	analysis.Registry = h.extractRegistryInfo(snapshot, entityID)

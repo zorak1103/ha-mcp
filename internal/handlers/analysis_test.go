@@ -664,7 +664,7 @@ func TestHandleAnalyzeEntity_DisabledEntityFallsBackToRegistry(t *testing.T) {
 		t.Fatalf("natural: IsError = true, want false: %s", natural.Content[0].Text)
 	}
 	text := natural.Content[0].Text
-	if got, want := firstLine(text), entityID+" has no state (disabled by integration)"; got != want {
+	if got, want := firstLine(text), "Pixel ("+entityID+") has no state (disabled by integration)"; got != want {
 		t.Errorf("natural first line = %q, want %q", got, want)
 	}
 	if !slices.Contains(strings.Split(text, "\n"), "Domain: binary_sensor") {
@@ -3719,4 +3719,82 @@ func TestGetEntityDependencies_AutomationNameFromAlias(t *testing.T) {
 			t.Errorf("json output = %q, want to contain %q", text, want)
 		}
 	})
+}
+
+// TestHandleAnalyzeEntity_NoStateDisplayName pins #434: a stateless entity is
+// named the way HA names it (device name + entity name), not by its bare id.
+func TestHandleAnalyzeEntity_NoStateDisplayName(t *testing.T) {
+	t.Parallel()
+
+	hen := func(b bool) *bool { return &b }
+	kitchen := []homeassistant.DeviceRegistryEntry{{ID: "dev1", Name: "Kitchen Sensor"}}
+	tests := []struct {
+		name    string
+		entry   homeassistant.EntityRegistryEntry
+		devices []homeassistant.DeviceRegistryEntry
+		want    string // JSON friendly_name; "" = no friendly_name key
+	}{
+		{
+			name:    "device + original name",
+			entry:   homeassistant.EntityRegistryEntry{EntityID: "sensor.fridge_temp", DeviceID: "dev1", OriginalName: "Temperature", DisabledBy: "integration"},
+			devices: kitchen,
+			want:    "Kitchen Sensor Temperature",
+		},
+		{
+			name:    "legacy user name is the full name",
+			entry:   homeassistant.EntityRegistryEntry{EntityID: "sensor.fridge_temp", DeviceID: "dev1", OriginalName: "Temperature", DisabledBy: "integration", HasEntityName: hen(true), Name: "Fridge"},
+			devices: kitchen,
+			want:    "Fridge",
+		},
+		{
+			name:  "no names, no device",
+			entry: homeassistant.EntityRegistryEntry{EntityID: "sensor.x", DisabledBy: "user"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := &mockAnalysisClient{
+				GetStateFn: stateNotFound,
+				GetStatesFn: func(context.Context) ([]homeassistant.Entity, error) {
+					return []homeassistant.Entity{}, nil
+				},
+				GetEntityRegistryEntryFn: registryEntryOK(tt.entry),
+				GetDeviceRegistryFn: func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+					return tt.devices, nil
+				},
+			}
+			entityID := tt.entry.EntityID
+
+			result := analyzeEntityCall(t, client, entityID, formatJSON)
+			if result.IsError {
+				t.Fatalf("json: IsError = true: %s", result.Content[0].Text)
+			}
+			var raw map[string]any
+			if err := json.Unmarshal([]byte(result.Content[0].Text), &raw); err != nil {
+				t.Fatalf("decoding analysis JSON: %v", err)
+			}
+			got, present := raw["friendly_name"]
+			if tt.want == "" {
+				if present {
+					t.Errorf("friendly_name = %v, want no friendly_name key", got)
+				}
+			} else if got != tt.want {
+				t.Errorf("friendly_name = %v, want %q", got, tt.want)
+			}
+
+			natural := analyzeEntityCall(t, client, entityID, "natural")
+			if natural.IsError {
+				t.Fatalf("natural: IsError = true: %s", natural.Content[0].Text)
+			}
+			text := natural.Content[0].Text
+			if tt.want == "" {
+				if line := firstLine(text); !strings.HasPrefix(line, entityID+" ") {
+					t.Errorf("natural first line = %q, want it to start with %q", line, entityID)
+				}
+			} else if !strings.Contains(text, tt.want) {
+				t.Errorf("natural: want %q, got:\n%s", tt.want, text)
+			}
+		})
+	}
 }

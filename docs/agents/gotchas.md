@@ -65,6 +65,8 @@
 
 **Entity registry update response**: `UpdateEntityRegistryEntry()` returns the updated `EntityRegistryEntry` (HA wraps response in `entity_entry` key, correctly unwrapped by wsClientImpl); after entity_id rename use `RemoveEntityRegistryEntry()` not `DeleteHelper()`
 
+**Entity display names**: the registry `name` is user-set only, and its meaning changed in HA 2026.11 (it became just the entity part, with the device name in front). Label a registry entry with `EntityRegistryEntry.DisplayName(device)`, never `Name`; `has_entity_name` being present in the payload is how the HA ≤ 2026.10 rule is detected
+
 **Config Entry group cleanup**: Config Entry helpers (groups included) are deleted by `HybridClient.DeleteHelper`, which finds the entity's `config_entry_id` in the entity registry and calls `DeleteConfigEntry`; the bare WS `DeleteHelper` rejects non-WS platforms up front. `RemoveEntityRegistryEntry()` only removes the registry entry and leaves the config entry behind, so it is a last-resort fallback (integration `cleanup.go`), not the default
 
 **Registry tool name resolution**: When adding name-based lookup to registry tools (`manage_*`), use two-phase pattern: `find<Type>ByInput(items, input)` (exact ID → case-insensitive name substring) + `resolve<Type>ID(ctx, client, input)` for update/delete

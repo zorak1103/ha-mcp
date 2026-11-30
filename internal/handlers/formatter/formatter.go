@@ -57,6 +57,9 @@ type RegistryOptions struct {
 	Limit           int
 	// EntityMap maps device_id to entities for include_entities option (type=devices only)
 	EntityMap map[string][]EntityInfo
+	// Devices maps device_id to its device, for entity display names (type=entities only).
+	// Nil means names are built without the device.
+	Devices map[string]homeassistant.DeviceRegistryEntry
 }
 
 // EntityInfo holds minimal entity information for device-entity mapping.

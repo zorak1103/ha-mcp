@@ -1003,3 +1003,73 @@ func TestGetRegistry_RejectsNonStringFilters(t *testing.T) {
 		},
 	})
 }
+
+// TestConsolidatedRegistryHandlers_HandleGetRegistry_Entities_DisplayName pins
+// #434: the natural entity list uses HA display names, and a failed device
+// registry fetch degrades to the name without the device.
+func TestConsolidatedRegistryHandlers_HandleGetRegistry_Entities_DisplayName(t *testing.T) {
+	t.Parallel()
+
+	entries := []homeassistant.EntityRegistryEntry{
+		{EntityID: "sensor.fridge_temp", Platform: "test", DeviceID: "dev1", OriginalName: "Temperature"},
+	}
+	tests := []struct {
+		name   string
+		client *mockConsolidatedRegistryClient
+		want   string
+	}{
+		{
+			name: "with device",
+			client: &mockConsolidatedRegistryClient{
+				entityRegistry: entries,
+				deviceRegistry: []homeassistant.DeviceRegistryEntry{{ID: "dev1", Name: "Kitchen Sensor"}},
+			},
+			want: "- Kitchen Sensor Temperature (sensor.fridge_temp)",
+		},
+		{
+			name:   "device registry fails",
+			client: &mockConsolidatedRegistryClient{entityRegistry: entries, deviceErr: errors.New("boom")},
+			want:   "- Temperature (sensor.fridge_temp)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := NewConsolidatedRegistryHandlers().handleGetRegistry(context.Background(), tt.client,
+				map[string]any{"type": "entities", "format": "natural", "verbose": true})
+			if err != nil {
+				t.Fatalf("handleGetRegistry() error = %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("handleGetRegistry() IsError = true: %v", result.Content)
+			}
+			if content := result.Content[0].Text; !strings.Contains(content, tt.want) {
+				t.Errorf("content missing %q, got:\n%s", tt.want, content)
+			}
+		})
+	}
+}
+
+// TestConsolidatedRegistryHandlers_HandleGetRegistry_DevicesIncludeEntities_DisplayName
+// pins #434: entities listed under a device are named the way HA names them.
+func TestConsolidatedRegistryHandlers_HandleGetRegistry_DevicesIncludeEntities_DisplayName(t *testing.T) {
+	t.Parallel()
+
+	client := &mockConsolidatedRegistryClient{
+		entityRegistry: []homeassistant.EntityRegistryEntry{
+			{EntityID: "sensor.fridge_temp", Platform: "test", DeviceID: "dev1", OriginalName: "Temperature"},
+		},
+		deviceRegistry: []homeassistant.DeviceRegistryEntry{{ID: "dev1", Name: "Kitchen Sensor"}},
+	}
+	result, err := NewConsolidatedRegistryHandlers().handleGetRegistry(context.Background(), client,
+		map[string]any{"type": "devices", "format": "natural", "include_entities": true})
+	if err != nil {
+		t.Fatalf("handleGetRegistry() error = %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("handleGetRegistry() IsError = true: %v", result.Content)
+	}
+	if content, want := result.Content[0].Text, "Kitchen Sensor Temperature (sensor.fridge_temp)"; !strings.Contains(content, want) {
+		t.Errorf("content missing %q, got:\n%s", want, content)
+	}
+}
