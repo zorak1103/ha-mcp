@@ -188,7 +188,7 @@ func TestMarkOutcomeUnknown(t *testing.T) {
 		{"not sent write", "call_service", newNotSentError(errConnectionLost)},
 		{"read connection lost", "get_states", newSentError(errConnectionLost)},
 		{"read sent request timeout", "get_states", newSentError(ErrRequestTimeout)},
-		{"write timeout before the send", "call_service", ErrRequestTimeout},
+		{"bare request timeout (not marked sent)", "call_service", ErrRequestTimeout},
 		// A bare value can only come from before the send: sendAttempt wraps
 		// every post-send failure in sentError.
 		{"write bare connection lost", "call_service", errConnectionLost},

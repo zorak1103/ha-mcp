@@ -4912,7 +4912,7 @@ func TestGetConfigEntryOptions_AbortIsBounded(t *testing.T) {
 			defer cancel()
 			if tt.cancelInInit {
 				rest.httpClient.Transport = &bufferingTransport{
-					next: http.DefaultTransport,
+					next: rest.httpClient.Transport,
 					afterResponse: func(req *http.Request) {
 						if req.Method == http.MethodPost {
 							cancel()
