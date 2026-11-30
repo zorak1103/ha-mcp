@@ -29,9 +29,22 @@ type recordedService struct {
 
 // triggerRecorder counts what the handler asked of Home Assistant.
 type triggerRecorder struct {
-	mu        sync.Mutex
-	services  []recordedService
-	listCalls int
+	mu                  sync.Mutex
+	services            []recordedService
+	listCalls           int
+	automationListCalls int
+}
+
+func (r *triggerRecorder) recordAutomationList() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.automationListCalls++
+}
+
+func (r *triggerRecorder) automationLists() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.automationListCalls
 }
 
 func (r *triggerRecorder) recordService(domain, service string, data map[string]any) {
@@ -73,12 +86,23 @@ func triggerTrace(runID, start, state, scriptExecution string) map[string]any {
 	return trace
 }
 
-// newTriggerClient returns a mock for automation.morning. listFn receives the 0-based index of
+// triggerTestConfigID is the config id of automation.morning; it slugifies differently from the
+// entity id, like an alias-derived entity id does in Home Assistant.
+const triggerTestConfigID = "cfg_x_0630"
+
+// newTriggerClient returns a mock for automation.morning (config id triggerTestConfigID, alias
+// "Morning routine"). listFn receives the 0-based index of
 // the trace/list call (0 is the baseline lookup before the service call). callFn, when set,
 // decides how the automation.trigger call behaves; nil means it returns at once.
 func newTriggerClient(listFn func(call int) []any, callFn func(ctx context.Context) error) (*UniversalMockClient, *triggerRecorder) {
 	rec := &triggerRecorder{}
 	client := &UniversalMockClient{
+		ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+			rec.recordAutomationList()
+			return []homeassistant.Automation{
+				{EntityID: triggerTestEntityID, ConfigID: triggerTestConfigID, FriendlyName: "Morning routine"},
+			}, nil
+		},
 		GetStateFn: func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
 			if entityID != triggerTestEntityID {
 				return nil, fmt.Errorf("entity %s not found", entityID)
@@ -191,6 +215,9 @@ func TestTrigger_RejectsNonAutomationID(t *testing.T) {
 	if len(rec.serviceCalls()) != 0 {
 		t.Error("CallService must not be called for a non-automation id")
 	}
+	if n := rec.automationLists(); n != 0 {
+		t.Errorf("ListAutomations called %d times for a non-automation id, want 0", n)
+	}
 }
 
 func TestTrigger_RejectsNonAutomationEntityID(t *testing.T) {
@@ -207,6 +234,9 @@ func TestTrigger_RejectsNonAutomationEntityID(t *testing.T) {
 	if len(rec.serviceCalls()) != 0 {
 		t.Error("CallService must not be called for a non-automation entity_id")
 	}
+	if n := rec.automationLists(); n != 0 {
+		t.Errorf("ListAutomations called %d times for a non-automation entity_id, want 0", n)
+	}
 }
 
 func TestTrigger_UnknownEntityIsAnError(t *testing.T) {
@@ -219,11 +249,68 @@ func TestTrigger_UnknownEntityIsAnError(t *testing.T) {
 	}
 	// HA accepts automation.trigger for an unknown entity_id and does nothing, so the handler
 	// has to catch it before the call.
-	if !result.IsError || !strings.Contains(resultText(t, result), "automation.no_such_automation") {
-		t.Errorf("want an error naming the entity, got %q", resultText(t, result))
+	text := resultText(t, result)
+	if !result.IsError || !strings.Contains(text, "no_such_automation") || !strings.Contains(text, "automation not found") {
+		t.Errorf("want a not-found error naming the input, got %q", text)
 	}
 	if len(rec.serviceCalls()) != 0 {
 		t.Error("CallService must not be called for an unknown entity")
+	}
+}
+
+func TestTrigger_ConfigIDWithDifferentSlug(t *testing.T) {
+	t.Parallel()
+
+	client, rec := newTriggerClient(newRunAfterBaseline(triggerTrace("r2", "2026-10-30T09:00:00Z", "stopped", "finished")), nil)
+	result, err := runTrigger(injectFastWait(time.Second), client, map[string]any{"automation_id": triggerTestConfigID})
+	if err != nil || result.IsError {
+		t.Fatalf("unexpected failure: %v / %q", err, resultText(t, result))
+	}
+	calls := rec.serviceCalls()
+	if len(calls) != 1 || calls[0].data["entity_id"] != triggerTestEntityID {
+		t.Errorf("want one service call for %s, got %v", triggerTestEntityID, calls)
+	}
+	if text := resultText(t, result); !strings.Contains(text, triggerTestEntityID) {
+		t.Errorf("output %q should name the resolved entity %s", text, triggerTestEntityID)
+	}
+}
+
+func TestTrigger_AliasOnlyIsAnErrorWithHint(t *testing.T) {
+	t.Parallel()
+
+	client, rec := newTriggerClient(newRunAfterBaseline(nil), nil)
+	// Not "Morning": that is a case variant of the entity slug, which HA itself treats as automation.morning.
+	result, err := runTrigger(injectFastWait(time.Second), client, map[string]any{"automation_id": "Morning routine"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.IsError || !strings.Contains(resultText(t, result), "did you mean automation.morning") {
+		t.Errorf("want an error with a hint naming automation.morning, got %q", resultText(t, result))
+	}
+	if len(rec.serviceCalls()) != 0 {
+		t.Error("CallService must not be called for an alias-only match")
+	}
+	if n := rec.traceListCalls(); n != 0 {
+		t.Errorf("trace/list called %d times for an alias-only match, want 0", n)
+	}
+}
+
+func TestTrigger_ListFailureIsAnError(t *testing.T) {
+	t.Parallel()
+
+	client, rec := newTriggerClient(newRunAfterBaseline(nil), nil)
+	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		return nil, errors.New("ws down")
+	}
+	result, err := runTrigger(injectFastWait(time.Second), client, map[string]any{"automation_id": "morning"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.IsError || !strings.Contains(resultText(t, result), "ws down") {
+		t.Errorf("want an error carrying the list failure, got %q", resultText(t, result))
+	}
+	if len(rec.serviceCalls()) != 0 {
+		t.Error("CallService must not be called when the automation list cannot be read")
 	}
 }
 
@@ -524,6 +611,17 @@ func TestDescribeTriggerRun(t *testing.T) {
 				t.Errorf("describeTriggerRun = %q, want it to name r2 and %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// The automation_id description is what the client model reads, so it must not promise the
+// alias match for toggle/trigger, which resolve exactly.
+func TestManageAutomationSchema_AutomationIDExactForToggleAndTrigger(t *testing.T) {
+	t.Parallel()
+
+	desc := NewAutomationHandlers().manageAutomationTool().InputSchema.Properties["automation_id"].Description
+	if !strings.Contains(desc, "toggle/trigger take an exact entity_id or config id") {
+		t.Errorf("automation_id description must say toggle/trigger need an exact id, got %q", desc)
 	}
 }
 

@@ -187,7 +187,7 @@ Trigger shape: legacy types (state, numeric_state, ...) use flat keys (entity_id
 				},
 				"automation_id": {
 					Type:        "string",
-					Description: "Automation identifier. For create: optional config/storage ID (e.g. 'my_automation') — controls the REST API key, not the entity_id (HA always derives entity_id from the slugified alias). Useful when you need a stable config ID independent of the display name. For other actions: accepts the entity ID (automation.xyz), config.id (UUID), or alias/friendly_name (case-insensitive partial match). Required for get/update/delete/toggle/trigger/patch unless entity_id is given.",
+					Description: "Automation identifier. For create: optional config/storage ID (e.g. 'my_automation') — controls the REST API key, not the entity_id (HA always derives entity_id from the slugified alias). Useful when you need a stable config ID independent of the display name. For other actions: accepts the entity ID (automation.xyz), config.id (UUID), or alias/friendly_name (case-insensitive partial match); toggle/trigger take an exact entity_id or config id (no alias). Required for get/update/delete/toggle/trigger/patch unless entity_id is given.",
 				},
 				"alias": {
 					Type:        "string",
@@ -700,7 +700,12 @@ func (h *AutomationHandlers) handleToggle(ctx context.Context, client homeassist
 		return errorResult("enabled is required for " + automationActionToggle + " action"), nil
 	}
 
-	entityID, _ := normalizeAutomationID(automationID)
+	// HA ignores automation.turn_on/turn_off for an unknown entity_id, so building
+	// "automation.<input>" would report success for a config id whose slug differs.
+	entityID, err := resolveAutomationEntityID(ctx, client, automationID)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Cannot toggle automation: %v. Use 'list' action to find IDs", err)), nil
+	}
 
 	if err := client.ToggleAutomation(ctx, entityID, enabled); err != nil {
 		return errorResult(fmt.Sprintf("Error toggling automation: %v", err)), nil
@@ -711,7 +716,7 @@ func (h *AutomationHandlers) handleToggle(ctx context.Context, client homeassist
 		state = "disabled"
 	}
 
-	return successResult(fmt.Sprintf("Automation '%s' %s successfully", automationID, state)), nil
+	return successResult(fmt.Sprintf("Automation '%s' %s successfully", entityID, state)), nil
 }
 
 //nolint:funlen // Patch handler

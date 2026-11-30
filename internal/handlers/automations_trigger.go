@@ -45,14 +45,16 @@ type automationTriggerResult struct {
 // returning. HA stores a run's trace when the run starts, so the new run shows up within
 // milliseconds, whether it later finishes, is rejected (failed_single) or fails.
 func (h *AutomationHandlers) handleTrigger(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
-	entityID, errResult := parseTriggerTarget(args)
+	target, errResult := parseTriggerTarget(args)
 	if errResult != nil {
 		return errResult, nil
 	}
 	format, _ := args["format"].(string)
 
-	if _, err := client.GetState(ctx, entityID); err != nil {
-		return errorResult(fmt.Sprintf("Cannot trigger %s: automation not found (%v). Use 'list' action to find IDs", entityID, err)), nil
+	// Resolving also proves the automation exists, which HA's automation.trigger does not check.
+	entityID, err := resolveAutomationEntityID(ctx, client, target)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Cannot trigger automation: %v. Use 'list' action to find IDs", err)), nil
 	}
 
 	serviceData := map[string]any{attrEntityID: entityID}
@@ -83,7 +85,8 @@ func (h *AutomationHandlers) handleTrigger(ctx context.Context, client homeassis
 	}, format), nil
 }
 
-// parseTriggerTarget validates automation_id (or its entity_id alias) and returns the automation's entity_id.
+// parseTriggerTarget validates automation_id (or its entity_id alias) and rejects ids of other
+// domains. It returns the target as given; handleTrigger resolves it to the real entity_id.
 func parseTriggerTarget(args map[string]any) (string, *mcp.ToolsCallResult) {
 	automationID, errResult := resolveAutomationTarget(automationActionTrigger, automationIDListHint, args)
 	if errResult != nil {
@@ -92,8 +95,7 @@ func parseTriggerTarget(args map[string]any) (string, *mcp.ToolsCallResult) {
 	if strings.Contains(automationID, ".") && !strings.HasPrefix(automationID, "automation.") {
 		return "", errorResult(fmt.Sprintf("trigger action only supports automations, got: %q", automationID))
 	}
-	entityID, _ := normalizeAutomationID(automationID)
-	return entityID, nil
+	return automationID, nil
 }
 
 // triggerTraceBaseline captures what the new run is compared against: the trace/list query for the
