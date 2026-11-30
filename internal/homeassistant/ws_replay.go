@@ -59,15 +59,17 @@ func wsRetryPredicate(msgType string) func(error) bool {
 	}
 }
 
-// markOutcomeUnknown tags a non-replay-safe command whose connection was lost
-// after it had been sent with ErrOutcomeUnknown (the original error stays in
-// the chain). All other errors are returned unchanged.
+// markOutcomeUnknown tags a non-replay-safe command that failed after it had
+// been sent (sentError: connection lost, request timeout, ctx deadline) with
+// ErrOutcomeUnknown (the original error stays in the chain). All other errors,
+// including a bare error from before the send, are returned unchanged.
 func markOutcomeUnknown(msgType string, err error) error {
 	if err == nil || isReplaySafeWSCommand(msgType) {
 		return err
 	}
+	var sent *sentError
 	var notSent *notSentError
-	if errors.As(err, &notSent) || !errors.Is(err, errConnectionLost) {
+	if !errors.As(err, &sent) || errors.As(err, &notSent) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)

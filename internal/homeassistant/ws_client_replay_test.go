@@ -140,21 +140,19 @@ func TestWSClient_DropWithMixedInFlight_ReplaysOnlyReads(t *testing.T) {
 	}
 }
 
-// TestWSClient_WriteRequestTimeout_NotReplayed pins that a write whose answer
-// never arrives is not re-sent when the request times out, and is not reported
-// as a lost connection.
-func TestWSClient_WriteRequestTimeout_NotReplayed(t *testing.T) {
+// TestWSClient_WriteRequestTimeout_OutcomeUnknownNotReplayed pins that a write
+// whose answer never arrives is not re-sent when the request times out, and is
+// reported as an unknown outcome: the frame was written, so Home Assistant may
+// have applied it even though the connection did not drop.
+func TestWSClient_WriteRequestTimeout_OutcomeUnknownNotReplayed(t *testing.T) {
 	fake := newFakeHA(t, withHoldOnConn(1, "call_service"))
 	cfg := newConcurrencyTestConfig()
 	cfg.RequestTimeout = 100 * time.Millisecond
 	client := connectFakeClient(t, fake, cfg)
 
 	_, err := client.SendCommand(context.Background(), "call_service", nil)
-	if !errors.Is(err, ErrRequestTimeout) {
-		t.Fatalf("SendCommand() error = %v, want ErrRequestTimeout", err)
-	}
-	if errors.Is(err, ErrOutcomeUnknown) {
-		t.Errorf("SendCommand() error = %v, must not be ErrOutcomeUnknown (the connection did not drop)", err)
+	if !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, ErrRequestTimeout) {
+		t.Fatalf("SendCommand() error = %v, want ErrOutcomeUnknown wrapping ErrRequestTimeout", err)
 	}
 
 	// Allow a (wrong) retry to reach the server before counting.
@@ -164,5 +162,81 @@ func TestWSClient_WriteRequestTimeout_NotReplayed(t *testing.T) {
 	}
 	if got := fake.conns.Load(); got != 1 {
 		t.Errorf("fake.conns = %d, want 1 (no reconnect)", got)
+	}
+}
+
+// TestWSClient_WriteCtxDeadlineAfterSend_OutcomeUnknown pins that a caller
+// deadline that ends the wait after the frame was written is an unknown
+// outcome too, not a plain context error a caller could retry.
+func TestWSClient_WriteCtxDeadlineAfterSend_OutcomeUnknown(t *testing.T) {
+	fake := newFakeHA(t, withHoldOnConn(1, "call_service"))
+	client := connectFakeClient(t, fake, newConcurrencyTestConfig())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := client.SendCommand(ctx, "call_service", nil)
+	if !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("SendCommand() error = %v, want ErrOutcomeUnknown wrapping context.DeadlineExceeded", err)
+	}
+
+	time.Sleep(300 * time.Millisecond)
+	if got := fake.receivedCount("call_service"); got != 1 {
+		t.Errorf("receivedCount(call_service) = %d, want 1 (never re-sent)", got)
+	}
+}
+
+// TestWSClient_CtxDoneBeforeSend_NotOutcomeUnknown pins that a ctx that ended
+// before anything was written is a plain context error: nothing reached Home
+// Assistant, so there is no unknown outcome. Retries are off so the single
+// attempt really runs (RetryManager checks ctx before the first attempt and
+// would otherwise return without ever reaching the send path).
+func TestWSClient_CtxDoneBeforeSend_NotOutcomeUnknown(t *testing.T) {
+	tests := []struct {
+		name string
+		// run makes SendCommand fail with context.Canceled before the write.
+		run func(t *testing.T, c *WSClient) error
+	}{
+		{
+			name: "canceled_before_attempt",
+			run: func(_ *testing.T, c *WSClient) error {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				_, err := c.SendCommand(ctx, "call_service", nil)
+				return err
+			},
+		},
+		{
+			name: "canceled_while_waiting_for_send_slot",
+			run: func(t *testing.T, c *WSClient) error {
+				t.Helper()
+				c.sendSem <- struct{}{} // a send in progress holds the slot
+				t.Cleanup(func() { <-c.sendSem })
+				ctx, cancel := context.WithCancel(context.Background())
+				time.AfterFunc(50*time.Millisecond, cancel)
+				_, err := c.SendCommand(ctx, "call_service", nil)
+				return err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := newFakeHA(t)
+			cfg := newConcurrencyTestConfig()
+			cfg.RetryConfig.MaxRetries = 0
+			client := connectFakeClient(t, fake, cfg)
+
+			err := tt.run(t, client)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("SendCommand() error = %v, want context.Canceled", err)
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				t.Errorf("SendCommand() error = %v, must not be ErrOutcomeUnknown (nothing was sent)", err)
+			}
+
+			time.Sleep(100 * time.Millisecond)
+			if got := fake.receivedCount("call_service"); got != 0 {
+				t.Errorf("receivedCount(call_service) = %d, want 0", got)
+			}
+		})
 	}
 }
