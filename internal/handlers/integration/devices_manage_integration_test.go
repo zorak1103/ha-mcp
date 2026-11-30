@@ -3,6 +3,8 @@
 package integration
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,4 +214,69 @@ func (s *DeviceManageIntegrationTestSuite) TestDeviceUpdateLabels() {
 	_, err = s.Client().UpdateDeviceRegistryEntry(s.Context(), deviceID,
 		homeassistant.DeviceRegistryUpdateConfig{Labels: originalLabels})
 	s.Require().NoError(err, "restoring labels should succeed")
+}
+
+// TestGetRegistryDevicesNaturalShowsIDs pins issue #404: natural get_registry type=devices lists
+// the id of every device it holds, names a device by name_by_user first, and verbose output adds
+// the default name when it differs.
+func (s *DeviceManageIntegrationTestSuite) TestGetRegistryDevicesNaturalShowsIDs() {
+	devices, err := s.Client().GetDeviceRegistry(s.Context())
+	s.Require().NoError(err, "GetDeviceRegistry should succeed")
+	var enabled []homeassistant.DeviceRegistryEntry
+	for _, d := range devices {
+		if d.DisabledBy == "" {
+			enabled = append(enabled, d)
+		}
+	}
+	if len(enabled) == 0 {
+		s.T().Skip("no devices available in registry")
+	}
+
+	getDevices := func(args map[string]any) string {
+		result := s.CallTool("get_registry", args)
+		s.Require().False(result.IsError, "get_registry should succeed: %s", resultText(result))
+		return resultText(result)
+	}
+
+	natural := getDevices(map[string]any{"type": "devices"})
+	var missing []string
+	for _, d := range enabled {
+		if !strings.Contains(natural, d.ID) {
+			missing = append(missing, d.ID)
+		}
+	}
+	s.Empty(missing, "natural get_registry type=devices must list every enabled device id")
+
+	var device *homeassistant.DeviceRegistryEntry
+	for i := range enabled {
+		if enabled[i].Name != "" {
+			device = &enabled[i]
+			break
+		}
+	}
+	if device == nil {
+		s.T().Log("no enabled device with a name: skipping the name_by_user part")
+		return
+	}
+
+	deviceID := device.ID
+	defaultName := device.Name
+	originalNameByUser := device.NameByUser
+	s.RegisterCleanup(func() {
+		_, _ = s.Client().UpdateDeviceRegistryEntry(s.Context(), deviceID,
+			homeassistant.DeviceRegistryUpdateConfig{NameByUser: &originalNameByUser})
+	})
+
+	nameByUser := GenerateTestID("dev")
+	_, err = s.Client().UpdateDeviceRegistryEntry(s.Context(), deviceID,
+		homeassistant.DeviceRegistryUpdateConfig{NameByUser: &nameByUser})
+	s.Require().NoError(err, "UpdateDeviceRegistryEntry should succeed")
+
+	natural = getDevices(map[string]any{"type": "devices"})
+	wantLine := fmt.Sprintf("%s (%s)", nameByUser, deviceID)
+	s.True(strings.Contains(natural, wantLine), "natural get_registry type=devices should contain %q", wantLine)
+
+	verbose := getDevices(map[string]any{"type": "devices", "verbose": true, "limit": 1000})
+	wantDefault := "default name: " + defaultName
+	s.True(strings.Contains(verbose, wantDefault), "verbose get_registry type=devices should contain %q", wantDefault)
 }

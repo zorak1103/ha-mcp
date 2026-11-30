@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -387,4 +388,209 @@ func (s *AutomationToolDispatchTestSuite) TestGetByEntityIDAlias() {
 	})
 	s.True(other.IsError, "a non-automation entity_id must be an error")
 	s.Contains(resultText(other), "is not an automation")
+}
+
+// waitForEntityIDByConfigID polls ListAutomations until it lists an automation whose config id is
+// configID and returns that automation's entity_id. An automation's entity_id cannot be predicted
+// from its alias (docs/agents/gotchas.md), so tests whose alias differs from the config id must
+// look it up this way.
+func (s *AutomationToolDispatchTestSuite) waitForEntityIDByConfigID(configID string, timeout time.Duration) string {
+	var entityID string
+	s.Require().Eventually(func() bool {
+		automations, err := s.Client().ListAutomations(s.Context())
+		if err != nil {
+			return false
+		}
+		for _, auto := range automations {
+			if auto.ConfigID == configID && auto.EntityID != "" {
+				entityID = auto.EntityID
+				return true
+			}
+		}
+		return false
+	}, timeout, 500*time.Millisecond, "no automation with config id %s appeared", configID)
+	return entityID
+}
+
+// TestGetReportsDisabledAutomation pins issue #423: manage_automation get reports the real state
+// and name of an automation. The alias differs from the config id, so the bare-config-id get goes
+// through findAutomationByID; the automation is toggled by entity_id (#424).
+func (s *AutomationToolDispatchTestSuite) TestGetReportsDisabledAutomation() {
+	automationID := GenerateTestID("auto_state")
+	alias := automationID + " State Check"
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteAutomation(s.Context(), automationID)
+	})
+
+	err := s.Client().CreateAutomation(s.Context(), homeassistant.AutomationConfig{
+		ID:    automationID,
+		Alias: alias,
+		Mode:  "single",
+		Triggers: []any{
+			map[string]any{"platform": "event", "event_type": automationID + "_event"},
+		},
+		Actions: []any{
+			map[string]any{"service": "logbook.log", "data": map[string]any{"name": "mcptest", "message": "state"}},
+		},
+	})
+	s.Require().NoError(err, "Failed to create automation")
+	entityID := s.waitForEntityIDByConfigID(automationID, 30*time.Second)
+
+	toggle := func(enabled bool, wantState string) {
+		result := s.CallTool("manage_automation", map[string]any{
+			"action":    "toggle",
+			"entity_id": entityID,
+			"enabled":   enabled,
+		})
+		s.Require().False(result.IsError, "toggle should succeed: %s", resultText(result))
+		s.Require().Eventually(func() bool {
+			st, getErr := s.Client().GetState(s.Context(), entityID)
+			return getErr == nil && st != nil && st.State == wantState
+		}, 15*time.Second, 250*time.Millisecond, "%s should reach state %q", entityID, wantState)
+	}
+	getNatural := func() string {
+		result := s.CallTool("manage_automation", map[string]any{
+			"action":        "get",
+			"automation_id": automationID,
+		})
+		s.Require().False(result.IsError, "get should succeed: %s", resultText(result))
+		return resultText(result)
+	}
+
+	toggle(false, "off")
+
+	natural := getNatural()
+	s.Contains(natural, "Automation: "+alias+" (disabled)")
+	s.NotContains(natural, "(enabled)")
+
+	jsonResult := s.CallTool("manage_automation", map[string]any{
+		"action":    "get",
+		"entity_id": entityID,
+		"format":    "json",
+	})
+	s.Require().False(jsonResult.IsError, "get (json) should succeed: %s", resultText(jsonResult))
+	var got map[string]any
+	s.Require().NoError(json.Unmarshal([]byte(resultText(jsonResult)), &got), "get JSON should parse")
+	s.Equal("off", got["state"])
+	s.Equal(alias, got["friendly_name"])
+
+	deps := s.CallTool("get_entity_dependencies", map[string]any{"entity_id": entityID})
+	s.Require().False(deps.IsError, "get_entity_dependencies should succeed: %s", resultText(deps))
+	s.Contains(resultText(deps), fmt.Sprintf("%s (%s) - automation", entityID, alias))
+
+	toggle(true, "on")
+	s.Contains(getNatural(), alias+" (enabled)")
+}
+
+// allTargetsActionStep returns a service-call step whose target names three entities, a device and
+// an area (mcptest ids, nothing needs to exist), and the texts natural get must show for it.
+func allTargetsActionStep() (step map[string]any, want []string) {
+	a := BuildEntityID("input_boolean", GenerateTestID("tgt_a"))
+	b := BuildEntityID("input_boolean", GenerateTestID("tgt_b"))
+	c := BuildEntityID("input_boolean", GenerateTestID("tgt_c"))
+	dev := GenerateTestID("tgt_dev")
+	area := GenerateTestID("tgt_area")
+
+	step = map[string]any{
+		"action": "input_boolean.turn_on",
+		"target": map[string]any{
+			"entity_id": []any{a, b, c},
+			"device_id": []any{dev},
+			"area_id":   []any{area},
+		},
+	}
+	return step, []string{a, b, c, "device_id: " + dev, "area_id: " + area}
+}
+
+// TestGetNaturalListsAllActionTargets pins issue #404: natural get lists every target of an
+// action (entities, devices, areas) instead of collapsing them into "(+N more)".
+func (s *AutomationToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {
+	automationID := GenerateTestID("auto_targets")
+	step, want := allTargetsActionStep()
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteAutomation(s.Context(), automationID)
+	})
+
+	err := s.Client().CreateAutomation(s.Context(), homeassistant.AutomationConfig{
+		ID:    automationID,
+		Alias: automationID,
+		Mode:  "single",
+		Triggers: []any{
+			map[string]any{"platform": "event", "event_type": automationID + "_event"},
+		},
+		Actions: []any{step},
+	})
+	s.Require().NoError(err, "Failed to create automation")
+	_, err = s.WaitForAutomation(automationID, 30*time.Second)
+	s.Require().NoError(err, "Automation did not appear")
+
+	result := s.CallTool("manage_automation", map[string]any{
+		"action":        "get",
+		"automation_id": automationID,
+	})
+	s.Require().False(result.IsError, "get should succeed: %s", resultText(result))
+	text := resultText(result)
+	for _, w := range want {
+		s.Contains(text, w)
+	}
+	s.NotContains(text, "more)")
+}
+
+// TestGetBlueprintAutomationExpanded is a guard for decision D2 of issue #404: Home Assistant
+// returns a working blueprint automation expanded (triggers, actions), not as its use_blueprint
+// reference. It skips only when the bundled motion_light blueprint is absent; a save rejection
+// fails it.
+func (s *AutomationToolDispatchTestSuite) TestGetBlueprintAutomationExpanded() {
+	const blueprintPath = "homeassistant/motion_light.yaml"
+
+	response, err := s.Client().SendHACSCommand(s.Context(), "blueprint/list", map[string]any{
+		"domain": "automation",
+	})
+	s.Require().NoError(err, "Failed to list automation blueprints")
+	blueprints, _ := response.(map[string]any)
+	if _, ok := blueprints[blueprintPath]; !ok {
+		s.T().Skipf("blueprint %s is not installed", blueprintPath)
+	}
+
+	automationID := GenerateTestID("auto_bp")
+	motionEntityID := BuildEntityID("binary_sensor", automationID+"_motion")
+	lightEntityID := BuildEntityID("light", automationID+"_light")
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteAutomation(s.Context(), automationID)
+	})
+
+	// use_blueprint is not a modeled field: decoding keeps it among the verbatim extra keys.
+	raw, err := json.Marshal(map[string]any{
+		"id":    automationID,
+		"alias": automationID,
+		"use_blueprint": map[string]any{
+			"path": blueprintPath,
+			"input": map[string]any{
+				"motion_entity":  motionEntityID,
+				"light_target":   map[string]any{"entity_id": lightEntityID},
+				"no_motion_wait": 45,
+			},
+		},
+	})
+	s.Require().NoError(err)
+	var cfg homeassistant.AutomationConfig
+	s.Require().NoError(json.Unmarshal(raw, &cfg))
+
+	err = s.Client().CreateAutomation(s.Context(), cfg)
+	s.Require().NoError(err, "Home Assistant rejected the blueprint automation")
+	_, err = s.WaitForAutomation(automationID, 30*time.Second)
+	s.Require().NoError(err, "Automation did not appear")
+
+	result := s.CallTool("manage_automation", map[string]any{
+		"action":        "get",
+		"automation_id": automationID,
+	})
+	s.Require().False(result.IsError, "get should succeed: %s", resultText(result))
+	text := resultText(result)
+	s.Contains(text, "Triggers (")
+	s.Contains(text, motionEntityID)
+	s.NotContains(text, "Triggers: None")
 }

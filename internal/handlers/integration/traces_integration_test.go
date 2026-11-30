@@ -332,3 +332,16 @@ func (s *TraceIntegrationTestSuite) TestDebugAutomation() {
 
 	s.T().Log("All 4 debug action API calls succeeded")
 }
+
+// TestDebugReportsLastTriggered pins issue #423 (D3c): manage_trace debug reports the automation's
+// last_triggered, which GetAutomation alone never fills.
+func (s *TraceIntegrationTestSuite) TestDebugReportsLastTriggered() {
+	_, entityID, _ := s.createTriggeredAutomationWithTrace()
+
+	debug := s.CallTool("manage_trace", map[string]any{
+		"action":    "debug",
+		"entity_id": entityID,
+	})
+	s.Require().False(debug.IsError, "manage_trace debug should succeed: %s", resultText(debug))
+	s.Contains(resultText(debug), "Last triggered: ")
+}
