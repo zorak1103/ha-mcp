@@ -3653,3 +3653,74 @@ func TestScriptPatch_DryRunOutputUnchangedByOrder(t *testing.T) {
 		}
 	}
 }
+
+// lossyOrderedScriptJSON is orderedScriptJSON as a UI-created script stores it, with keys ha-mcp's
+// encoding drops (description "", fields {}): a reorder-only save posts a body that differs from
+// the running raw config as a dict, so Home Assistant reloads the script.
+const lossyOrderedScriptJSON = `{"alias":"Morning Routine","description":"","mode":"single","fields":{},` +
+	`"sequence":[{"action":"light.turn_on","target":{"entity_id":"light.x"}}]}`
+
+// TestManageScript_LossyReorderSave_PollsReload verifies that a reorder-only change is not reported
+// as order-only when the posted body differs from the running raw config as a dict: Home Assistant
+// reloads the script then, so the handler must poll for the new config.
+func TestManageScript_LossyReorderSave_PollsReload(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "patch reorders a step",
+			raw: `{"action":"patch","script_id":"morning_routine","operations":[` +
+				`{"op":"replace","path":"/sequence/0","value":{"target":{"entity_id":"light.x"},"action":"light.turn_on"}}]}`,
+		},
+		{
+			name: "update resends the sequence in another key order",
+			raw: `{"action":"update","script_id":"morning_routine",` +
+				`"sequence":[{"target":{"entity_id":"light.x"},"action":"light.turn_on"}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := postSaveScriptClientJSON(t, lossyOrderedScriptJSON, true, "off")
+			var written atomic.Bool
+			var readsAfterWrite atomic.Int32
+			getConfig, updateScript := client.GetScriptConfigFn, client.UpdateScriptFn
+			client.GetScriptConfigFn = func(ctx context.Context, id string) (*homeassistant.ScriptConfig, error) {
+				if written.Load() {
+					readsAfterWrite.Add(1)
+				}
+				return getConfig(ctx, id)
+			}
+			client.UpdateScriptFn = func(ctx context.Context, id string, cfg homeassistant.ScriptConfig) error {
+				written.Store(true)
+				return updateScript(ctx, id, cfg)
+			}
+
+			ctx, cancel := context.WithTimeout(fastAutomationCtx(), 10*time.Second)
+			defer cancel()
+			ctx, args := ctxWithRawArgs(t, ctx, tt.raw)
+			result, err := NewScriptHandlers().handleManageScript(ctx, client, args)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			text := result.Content[0].Text
+			if result.IsError {
+				t.Fatalf("expected success, got error: %s", text)
+			}
+			if !written.Load() {
+				t.Fatalf("the change must be written: %s", text)
+			}
+			for _, unwanted := range []string{scriptOrderOnlyWarning, scriptReloadPendingWarning, scriptLoadFailedWarning} {
+				if strings.Contains(text, unwanted) {
+					t.Errorf("unexpected warning %q in: %s", unwanted, text)
+				}
+			}
+			if readsAfterWrite.Load() == 0 {
+				t.Errorf("post-save poll did not run")
+			}
+		})
+	}
+}

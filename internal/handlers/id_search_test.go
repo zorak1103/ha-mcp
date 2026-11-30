@@ -172,3 +172,35 @@ func TestFindScriptByID_StopsOnContextError(t *testing.T) {
 		t.Errorf("fetched %d scripts, want 1", fetches)
 	}
 }
+
+func TestFindScriptForWrite_StopsOnContextError(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	fetches := 0
+	c := &mockScriptClient{
+		listScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
+			return []homeassistant.Entity{
+				{EntityID: "script.a"}, {EntityID: "script.b"}, {EntityID: "script.c"},
+			}, nil
+		},
+		getScriptFn: func(fctx context.Context, _ string) (*homeassistant.Script, error) {
+			fetches++
+			cancel()
+			return nil, fctx.Err()
+		},
+	}
+
+	_, err := (&ScriptHandlers{}).findScriptForWrite(ctx, c, "whatever")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if got := err.Error(); strings.Contains(got, "script not found") {
+		t.Errorf("error %q must not claim the script was not found", got)
+	}
+	if fetches != 1 {
+		t.Errorf("fetched %d scripts, want 1", fetches)
+	}
+}

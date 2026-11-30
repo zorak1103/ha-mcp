@@ -524,11 +524,15 @@ func TestWaitForSavedConfig_UnavailableIsFailed(t *testing.T) {
 		state    string
 		stateErr error
 		want     reloadOutcome
+		attrs    map[string]any
 	}{
-		{"live and unavailable is failed", true, "unavailable", nil, reloadFailed},
-		{"live and on is done", true, "on", nil, reloadDone},
-		{"live and GetState error stays done", true, "", errors.New("state read failed"), reloadDone},
-		{"not live is pending without a state read", false, "unavailable", nil, reloadPending},
+		{"live and unavailable is failed", true, "unavailable", nil, reloadFailed, nil},
+		{"live and unavailable, restored false, is failed", true, "unavailable", nil, reloadFailed, map[string]any{"restored": false}},
+		// HA's placeholder for an entity removed while its registry entry remains (mid-reload).
+		{"live and restored-unavailable placeholder is done", true, "unavailable", nil, reloadDone, map[string]any{"restored": true}},
+		{"live and on is done", true, "on", nil, reloadDone, nil},
+		{"live and GetState error stays done", true, "", errors.New("state read failed"), reloadDone, nil},
+		{"not live is pending without a state read", false, "unavailable", nil, reloadPending, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -549,7 +553,7 @@ func TestWaitForSavedConfig_UnavailableIsFailed(t *testing.T) {
 					if tt.stateErr != nil {
 						return nil, tt.stateErr
 					}
-					return &homeassistant.Entity{EntityID: entityID, State: tt.state}, nil
+					return &homeassistant.Entity{EntityID: entityID, State: tt.state, Attributes: tt.attrs}, nil
 				},
 			}
 			got := waitForSavedConfig(ctx, client, "automation.a", scriptedFetcher([]fetchStep{{body: body}}, &calls), []byte(before), []byte(written))

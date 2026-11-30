@@ -216,12 +216,9 @@ func postWritePollerConfig(ctx context.Context) homeassistant.EntityPollerConfig
 // configFetcher returns the ordered JSON encoding of an entity's running config.
 type configFetcher func(ctx context.Context) ([]byte, error)
 
-// waitForConfigLive polls fetch at once and then every PollInterval (bounded by
-// postWritePollerConfig and ctx) until the encoding differs from before or equals written.
-// Fetch errors mean "keep polling". Returns reloadDone or reloadPending. before must be encoded
-// the way fetch encodes (same type, same json.Marshal path), or an unchanged config reads as live.
-func waitForConfigLive(ctx context.Context, fetch configFetcher, before, written []byte) reloadOutcome {
-	cfg := postWritePollerConfig(ctx)
+// pollUntil calls done at once and then every cfg.PollInterval until done reports true (pollUntil
+// returns true) or cfg.Timeout or ctx ends (false). done gets the bounded poll context.
+func pollUntil(ctx context.Context, cfg homeassistant.EntityPollerConfig, done func(context.Context) bool) bool {
 	pollCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
@@ -230,17 +227,48 @@ func waitForConfigLive(ctx context.Context, fetch configFetcher, before, written
 
 	for {
 		if pollCtx.Err() != nil {
-			return reloadPending
+			return false
 		}
-		if got, err := fetch(pollCtx); err == nil && (bytes.Equal(got, written) || !bytes.Equal(got, before)) {
-			return reloadDone
+		if done(pollCtx) {
+			return true
 		}
 		select {
 		case <-pollCtx.Done():
-			return reloadPending
+			return false
 		case <-ticker.C:
 		}
 	}
+}
+
+// waitForConfigLive polls fetch at once and then every PollInterval (bounded by
+// postWritePollerConfig and ctx) until the encoding differs from before or equals written.
+// Fetch errors mean "keep polling". Returns reloadDone or reloadPending. before must be encoded
+// the way fetch encodes (same type, same json.Marshal path), or an unchanged config reads as live.
+func waitForConfigLive(ctx context.Context, fetch configFetcher, before, written []byte) reloadOutcome {
+	live := pollUntil(ctx, postWritePollerConfig(ctx), func(pollCtx context.Context) bool {
+		got, err := fetch(pollCtx)
+		return err == nil && (bytes.Equal(got, written) || !bytes.Equal(got, before))
+	})
+	if live {
+		return reloadDone
+	}
+	return reloadPending
+}
+
+// preWriteConfig is what the post-save check needs from the config that ran before a write.
+type preWriteConfig struct {
+	// enc is its json.Marshal encoding, the form the poll compares config reads against.
+	enc []byte
+	// source is the raw config Home Assistant returned for it (SourceJSON), nil when unknown.
+	source []byte
+}
+
+// savedOrderOnly reports whether saving stored (the config Home Assistant stores for the write)
+// leaves the running config in place: Home Assistant replaces an automation or script only when
+// the stored config differs from the running raw config as a dict (key order ignored). An unknown
+// raw config is never order-only, so the caller polls instead.
+func savedOrderOnly(source, stored []byte) bool {
+	return source != nil && sameJSONIgnoringKeyOrder(source, stored)
 }
 
 // sameJSONIgnoringKeyOrder reports whether a and b decode to equal JSON values when object key
@@ -255,17 +283,26 @@ func sameJSONIgnoringKeyOrder(a, b []byte) bool {
 }
 
 // waitForSavedConfig runs waitForConfigLive and, on reloadDone, reads entityID's state once:
-// "unavailable" means Home Assistant could not load the saved config (reloadFailed). A GetState
-// error keeps reloadDone.
+// "unavailable" means Home Assistant could not load the saved config (reloadFailed), unless it is
+// the restored placeholder (see isRestoredPlaceholder). A GetState error keeps reloadDone.
 func waitForSavedConfig(ctx context.Context, client homeassistant.Client, entityID string, fetch configFetcher, before, written []byte) reloadOutcome {
 	outcome := waitForConfigLive(ctx, fetch, before, written)
 	if outcome != reloadDone {
 		return outcome
 	}
-	if entity, err := client.GetState(ctx, entityID); err == nil && entity != nil && entity.State == stateUnavailable {
+	entity, err := client.GetState(ctx, entityID)
+	if err == nil && entity != nil && entity.State == stateUnavailable && !isRestoredPlaceholder(entity) {
 		return reloadFailed
 	}
 	return reloadDone
+}
+
+// isRestoredPlaceholder reports whether entity is the "unavailable" state Home Assistant writes,
+// with attribute restored: true, for an entity whose registry entry remains while the entity
+// itself is gone (as while a reload replaces it); it says nothing about whether the config loaded.
+func isRestoredPlaceholder(entity *homeassistant.Entity) bool {
+	restored, _ := entity.Attributes["restored"].(bool)
+	return restored
 }
 
 // automationConfigFetcher reads entityID's running config (automation/config) and encodes it

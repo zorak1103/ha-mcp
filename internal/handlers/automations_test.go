@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,11 @@ type mockAutomationClient struct {
 	// Set to true after successful CreateAutomation, false after successful DeleteAutomation.
 	entityExists bool
 
+	// created holds the automations a successful CreateAutomation added; ListAutomations lists
+	// them after automations, like Home Assistant after its post-save reload (entity_id from the
+	// alias, ConfigID the written id), so create's wait for the entity resolves at once.
+	created []homeassistant.Automation
+
 	// updateCalled tracks whether UpdateAutomation was invoked (used by dry-run tests).
 	updateCalled bool
 
@@ -77,7 +83,10 @@ func (m *mockAutomationClient) ListAutomations(_ context.Context) ([]homeassista
 	if m.automationsErr != nil {
 		return nil, m.automationsErr
 	}
-	return m.automations, nil
+	if len(m.created) == 0 {
+		return m.automations, nil
+	}
+	return append(slices.Clone(m.automations), m.created...), nil
 }
 
 func (m *mockAutomationClient) GetAutomation(_ context.Context, automationID string) (*homeassistant.Automation, error) {
@@ -106,6 +115,10 @@ func (m *mockAutomationClient) CreateAutomation(_ context.Context, config homeas
 		configCopy := config
 		m.lastCreatedConfig = &configCopy
 		m.entityExists = true
+		m.created = append(m.created, homeassistant.Automation{
+			EntityID: "automation." + generateAutomationID(config.Alias),
+			ConfigID: config.ID,
+		})
 	}
 	return m.createErr
 }
@@ -141,7 +154,7 @@ func (m *mockAutomationClient) GetState(_ context.Context, entityID string) (*ho
 	return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
 }
 
-// CallService is a no-op for reload calls triggered by create/delete operations.
+// CallService satisfies the Client interface; automation handlers issue no service calls (no reload after create/update/patch/delete).
 func (m *mockAutomationClient) CallService(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
 	return nil, nil
 }
@@ -3617,7 +3630,7 @@ func TestManageAutomation_Update_UnavailableAfterSave_Warns(t *testing.T) {
 }
 
 // TestManageAutomation_Create_SendsNoReload verifies that create issues no reload and only waits
-// for the entity Home Assistant creates on its own after the write.
+// for the entity Home Assistant creates on its own after the write (listed with the written id).
 func TestManageAutomation_Create_SendsNoReload(t *testing.T) {
 	t.Parallel()
 
@@ -3635,11 +3648,11 @@ func TestManageAutomation_Create_SendsNoReload(t *testing.T) {
 			t.Errorf("create must not call any service, got %s.%s", domain, service)
 			return nil, nil
 		}
-		client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+		client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
 			if !appears {
-				return nil, errors.New("entity not found")
+				return []homeassistant.Automation{}, nil
 			}
-			return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
+			return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
 		}
 		return client
 	}
@@ -3920,20 +3933,29 @@ func TestAutomationList_RejectsNonStringFilters(t *testing.T) {
 	})
 }
 
-// brokenOrderAutomationJSON is an automation as Home Assistant's automation/config returns it,
+// losslessOrderAutomationJSON is an automation as Home Assistant's automation/config returns it,
 // with a for: trigger and its variables in an order that breaks rendering ("desired" before the
-// "heizzeit" it references).
+// "heizzeit" it references). It uses only keys ha-mcp's encoding writes back unchanged (plural
+// list keys, no empty values), so a reorder-only save posts a body equal to it as a dict.
+const losslessOrderAutomationJSON = `{"id":"test_automation","alias":"Test Automation","mode":"single",` +
+	`"variables":{"desired":"{{ heizzeit * 2 }}","heizzeit":"{{ 5 }}"},` +
+	`"triggers":[{"trigger":"state","entity_id":"binary_sensor.door","to":"on","for":"00:05:00"}],` +
+	`"actions":[{"action":"light.turn_on"}]}`
+
+// brokenOrderAutomationJSON is losslessOrderAutomationJSON as an automation stored before the
+// plural list keys: ha-mcp's encoding renames "trigger"/"action" to "triggers"/"actions", so any
+// save of it differs from the running raw config as a dict and Home Assistant reloads it.
 const brokenOrderAutomationJSON = `{"id":"test_automation","alias":"Test Automation","mode":"single",` +
 	`"variables":{"desired":"{{ heizzeit * 2 }}","heizzeit":"{{ 5 }}"},` +
 	`"trigger":[{"platform":"state","entity_id":"binary_sensor.door","to":"on","for":"00:05:00"}],` +
 	`"action":[{"service":"light.turn_on"}]}`
 
-// TestManageAutomation_OrderOnlySave_NeedsRestart verifies that a write which only reorders keys
-// skips the post-save poll and says a restart is needed: Home Assistant compares the saved config
-// with the running one as dicts (key order ignored), so neither its post-save reload nor
-// automation.reload replaces the running automation. Without the skip the poll would wait for the
-// whole call budget and then report a reload that never comes. No reload happens, so there is no
-// for: timer warning.
+// TestManageAutomation_OrderOnlySave_NeedsRestart verifies that a write whose body equals the
+// running raw config as a dict skips the post-save poll and says a restart is needed: Home
+// Assistant compares the saved config with the running one as dicts (key order ignored), so
+// neither its post-save reload nor automation.reload replaces the running automation. Without the
+// skip the poll would wait for the whole call budget and then report a reload that never comes.
+// No reload happens, so there is no for: timer warning.
 func TestManageAutomation_OrderOnlySave_NeedsRestart(t *testing.T) {
 	t.Parallel()
 
@@ -3960,7 +3982,7 @@ func TestManageAutomation_OrderOnlySave_NeedsRestart(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			client := postSaveAutomationClient(t, brokenOrderAutomationJSON, false, "on")
+			client := postSaveAutomationClient(t, losslessOrderAutomationJSON, false, "on")
 			written, readsAfterWrite := false, 0
 			getAutomation, updateAutomation := client.GetAutomationFn, client.UpdateAutomationFn
 			client.GetAutomationFn = func(ctx context.Context, id string) (*homeassistant.Automation, error) {
@@ -4006,5 +4028,163 @@ func TestManageAutomation_OrderOnlySave_NeedsRestart(t *testing.T) {
 				t.Errorf("call took %v; a reorder-only save must not wait for a reload that never comes", elapsed)
 			}
 		})
+	}
+}
+
+// lossyOrderAutomationJSON is a UI-created automation as automation/config returns it, with keys
+// ha-mcp's encoding drops (description "", conditions []): a reorder-only save posts a body that
+// differs from it as a dict, so Home Assistant reloads the automation.
+const lossyOrderAutomationJSON = `{"id":"test_automation","alias":"Test Automation","description":"",` +
+	`"triggers":[{"trigger":"state","entity_id":"binary_sensor.door","to":"on","for":"00:05:00"}],` +
+	`"conditions":[],"actions":[{"action":"light.turn_on"}],"mode":"single",` +
+	`"variables":{"desired":"{{ heizzeit * 2 }}","heizzeit":"{{ 5 }}"}}`
+
+// TestManageAutomation_LossyReorderSave_PollsReload verifies that a reorder-only change is not
+// reported as order-only when the posted body differs from the running raw config as a dict
+// (singular list keys renamed, empty description/conditions dropped): Home Assistant reloads the
+// automation then, so the handler must poll and keep the for: timer warning. The same holds when
+// the raw config is unknown (a config built in code).
+func TestManageAutomation_LossyReorderSave_PollsReload(t *testing.T) {
+	t.Parallel()
+
+	const (
+		updateRaw = `{"action":"update","automation_id":"test_automation",` +
+			`"variables":{"heizzeit":"{{ 5 }}","desired":"{{ heizzeit * 2 }}"}}`
+		patchRaw = `{"action":"patch","automation_id":"test_automation","operations":[` +
+			`{"op":"replace","path":"/variables","value":{"heizzeit":"{{ 5 }}","desired":"{{ heizzeit * 2 }}"}}]}`
+	)
+	builtInCode := &homeassistant.AutomationConfig{
+		ID:        "test_automation",
+		Alias:     "Test Automation",
+		Mode:      "single",
+		Triggers:  []any{map[string]any{"trigger": "state", "entity_id": "binary_sensor.door", "to": "on", "for": "00:05:00"}},
+		Actions:   []any{map[string]any{"action": "light.turn_on"}},
+		Variables: map[string]any{"desired": "{{ heizzeit * 2 }}", "heizzeit": "{{ 5 }}"},
+	}
+	tests := []struct {
+		name    string
+		fixture string
+		code    *homeassistant.AutomationConfig // running config built in code (no raw JSON) when set
+		raw     string
+	}{
+		{"update, singular list keys", brokenOrderAutomationJSON, nil, updateRaw},
+		{"patch, singular list keys", brokenOrderAutomationJSON, nil, patchRaw},
+		{"update, empty description and conditions", lossyOrderAutomationJSON, nil, updateRaw},
+		{"patch, empty description and conditions", lossyOrderAutomationJSON, nil, patchRaw},
+		{"update, raw config unknown", losslessOrderAutomationJSON, builtInCode, updateRaw},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := postSaveAutomationClient(t, tt.fixture, true, "on")
+			written, readsAfterWrite := false, 0
+			getAutomation, updateAutomation := client.GetAutomationFn, client.UpdateAutomationFn
+			client.GetAutomationFn = func(ctx context.Context, id string) (*homeassistant.Automation, error) {
+				if written {
+					readsAfterWrite++
+				} else if tt.code != nil {
+					cfg := *tt.code
+					return &homeassistant.Automation{EntityID: "automation.test_automation", Config: &cfg}, nil
+				}
+				return getAutomation(ctx, id)
+			}
+			client.UpdateAutomationFn = func(ctx context.Context, id string, cfg homeassistant.AutomationConfig) error {
+				written = true
+				return updateAutomation(ctx, id, cfg)
+			}
+
+			ctx, cancel := context.WithTimeout(fastAutomationCtx(), 10*time.Second)
+			defer cancel()
+			ctx, args := ctxWithRawArgs(t, ctx, tt.raw)
+			result, err := (&AutomationHandlers{}).handleManageAutomation(ctx, client, args)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			text := result.Content[0].Text
+			if result.IsError {
+				t.Fatalf("expected success, got error: %s", text)
+			}
+			if !written {
+				t.Fatalf("the change must be written: %s", text)
+			}
+			if strings.Contains(text, automationOrderOnlyWarning) {
+				t.Errorf("Home Assistant reloads this save; it must not be reported as order-only: %s", text)
+			}
+			if !strings.Contains(text, automationForTimerReloadWarning) {
+				t.Errorf("expected the for: timer warning (the reload resets the timer), got: %s", text)
+			}
+			if strings.Contains(text, automationReloadPendingWarning) {
+				t.Errorf("the new config went live; it is not pending: %s", text)
+			}
+			if readsAfterWrite == 0 {
+				t.Errorf("post-save poll did not run")
+			}
+		})
+	}
+}
+
+// TestManageAutomation_Create_FindsEntityByConfigID verifies that create finds the new entity by
+// the config id it wrote, not by the alias-derived guess: Home Assistant's slugify turns ':' into
+// '_' (automation.wake_up_06_30) while generateAutomationID drops it (wake_up_0630), so a wait on
+// the guess runs until the call budget and reports a wrong entity_id.
+func TestManageAutomation_Create_FindsEntityByConfigID(t *testing.T) {
+	t.Parallel()
+
+	var writtenID string
+	lists := 0
+	client := &UniversalMockClient{}
+	client.CreateAutomationFn = func(_ context.Context, cfg homeassistant.AutomationConfig) error {
+		writtenID = cfg.ID
+		return nil
+	}
+	client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+		lists++
+		other := homeassistant.Automation{EntityID: "automation.other", ConfigID: "other"}
+		if lists == 1 {
+			return []homeassistant.Automation{other}, nil
+		}
+		return []homeassistant.Automation{other, {EntityID: "automation.wake_up_06_30", ConfigID: writtenID}}, nil
+	}
+	client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+		if entityID == "automation.wake_up_06_30" {
+			return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
+		}
+		return nil, errors.New("entity not found")
+	}
+	client.CallServiceFn = func(_ context.Context, domain, service string, _ map[string]any) ([]homeassistant.Entity, error) {
+		t.Errorf("create must not call any service, got %s.%s", domain, service)
+		return nil, nil
+	}
+
+	// A deadline makes the post-write wait use the call budget (here 8 s), as in production.
+	ctx, cancel := context.WithTimeout(fastAutomationCtx(), 10*time.Second)
+	defer cancel()
+	args := map[string]any{
+		"action":            "create",
+		"alias":             "Wake up 06:30",
+		"trigger":           []any{map[string]any{"trigger": "time", "at": "06:30"}},
+		"automation_action": []any{map[string]any{"action": "light.turn_on"}},
+	}
+	start := time.Now()
+	result, err := (&AutomationHandlers{}).handleManageAutomation(ctx, client, args)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	text := result.Content[0].Text
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", text)
+	}
+	if want := "entity_id: automation.wake_up_06_30, config_id: " + writtenID; !strings.Contains(text, want) {
+		t.Errorf("expected %q in: %s", want, text)
+	}
+	if strings.Contains(text, "warning") {
+		t.Errorf("expected no warning, got: %s", text)
+	}
+	if lists < 2 {
+		t.Errorf("ListAutomations called %d times, want the poll to retry until the entry appears", lists)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("create took %v; it must return once the entity is listed, not wait for the budget", elapsed)
 	}
 }

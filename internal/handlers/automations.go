@@ -474,20 +474,45 @@ func (h *AutomationHandlers) handleCreate(ctx context.Context, client homeassist
 		return automationSaveFailure(automationActionCreate, id, "Error creating automation", err), nil
 	}
 
-	// HA derives entity_id from alias (slugified), not from config ID.
-	aliasSlug := generateAutomationID(alias)
-	entityID := "automation." + aliasSlug
+	// Home Assistant reloads the new automation after the write on its own; wait for its entity.
+	// HA derives the entity_id from the alias; the alias-based guess is reported only when the
+	// entity is not listed yet.
+	entityID, appeared := waitForCreatedAutomation(ctx, client, id)
+	if !appeared {
+		entityID = "automation." + generateAutomationID(alias)
+	}
 	successMsg := fmt.Sprintf("Automation '%s' created successfully (entity_id: %s, config_id: %s)", alias, entityID, id)
 	if autoFilled {
 		successMsg += " (manual-only: placeholder trigger inserted)"
 	}
-
-	// Home Assistant reloads the new automation after the write on its own; wait for its entity.
-	if _, appeared := homeassistant.WaitForEntityAppear(ctx, client.GetState, entityID, postWritePollerConfig(ctx)); !appeared {
+	if !appeared {
 		successMsg += " (warning: automation entity not yet visible, Home Assistant has not loaded it yet)"
 	}
 
 	return successResult(successMsg), nil
+}
+
+// waitForCreatedAutomation polls ListAutomations at once and then every PollInterval (bounded by
+// postWritePollerConfig and ctx) until it lists an automation whose config id is configID, and
+// returns that automation's entity_id. The entity is found by config id because Home Assistant's
+// slugify of the alias differs from generateAutomationID's guess for many aliases (':', '.', '/'
+// become '_' there, are dropped here). List errors mean "keep polling".
+func waitForCreatedAutomation(ctx context.Context, client homeassistant.Client, configID string) (string, bool) {
+	var entityID string
+	found := pollUntil(ctx, postWritePollerConfig(ctx), func(pollCtx context.Context) bool {
+		automations, err := client.ListAutomations(pollCtx)
+		if err != nil {
+			return false
+		}
+		for _, auto := range automations {
+			if auto.ConfigID == configID && auto.EntityID != "" {
+				entityID = auto.EntityID
+				return true
+			}
+		}
+		return false
+	})
+	return entityID, found
 }
 
 // automationSaveFailure builds the error result of a failed create, update or
@@ -548,6 +573,7 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error encoding current automation: %v", err)), nil
 	}
+	prev := preWriteConfig{enc: before, source: current.Config.SourceJSON()}
 
 	// Detect no-op updates on the ordered encoding: no-op writes cause a needless
 	// HA reload that resets in-flight "for:" trigger timers.
@@ -574,7 +600,7 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 		return automationSaveFailure(automationActionUpdate, automationID, "Error updating automation", err), nil
 	}
 
-	note, err := automationWriteNote(ctx, client, checkEntityID, before, current.Config, triggersHaveForTimer(current.Config.Triggers))
+	note, err := automationWriteNote(ctx, client, checkEntityID, actualConfigID, prev, current.Config, triggersHaveForTimer(current.Config.Triggers))
 	if err != nil {
 		return errorResult(fmt.Sprintf("Automation '%s' updated, but %v", automationID, err)), nil
 	}
@@ -582,29 +608,38 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 		keptKeysNote(current.Config, automationOwnedKeys, variablesReplaced(args)...) + note), nil
 }
 
-// automationWriteNote waits until Home Assistant's own post-save reload made cfg the running
-// config of entityID (see waitForSavedConfig) and returns the warning text for the outcome. before
-// is the encoding of the running config taken before the write. A write that only reorders keys
-// skips the wait and returns automationOrderOnlyWarning: Home Assistant ignores key order when it
-// decides whether to replace an automation, so that config never goes live without a restart.
-// Only encoding cfg can fail.
+// automationWriteNote waits until Home Assistant's own post-save reload made cfg (saved under
+// configID) the running config of entityID (see waitForSavedConfig) and returns the warning text
+// for the outcome. prev describes the config that ran before the write. A write whose stored
+// config equals the running raw config as a dict skips the wait and returns
+// automationOrderOnlyWarning: Home Assistant does not replace the automation then, so the new key
+// order never goes live without a restart. Only encoding cfg can fail.
 func automationWriteNote(
 	ctx context.Context,
 	client homeassistant.Client,
-	entityID string,
-	before []byte,
+	entityID, configID string,
+	prev preWriteConfig,
 	cfg *homeassistant.AutomationConfig,
 	hasForTimer bool,
 ) (string, error) {
-	written, err := json.Marshal(cfg)
+	written, err := automationStoredJSON(*cfg, configID)
 	if err != nil {
 		return "", fmt.Errorf("encoding the saved config for the post-save check failed: %w", err)
 	}
-	if sameJSONIgnoringKeyOrder(before, written) {
+	if savedOrderOnly(prev.source, written) {
 		return automationOrderOnlyWarning, nil
 	}
-	outcome := waitForSavedConfig(ctx, client, entityID, automationConfigFetcher(client, entityID), before, written)
+	outcome := waitForSavedConfig(ctx, client, entityID, automationConfigFetcher(client, entityID), prev.enc, written)
 	return automationReloadNote(outcome, hasForTimer), nil
+}
+
+// automationStoredJSON encodes the config Home Assistant stores for a save of cfg under configID:
+// the client posts cfg with its id defaulted to configID, and Home Assistant stores the body as is.
+func automationStoredJSON(cfg homeassistant.AutomationConfig, configID string) ([]byte, error) {
+	if cfg.ID == "" {
+		cfg.ID = configID
+	}
+	return json.Marshal(cfg)
 }
 
 func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
@@ -703,11 +738,12 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 	if current.Config == nil {
 		current.Config = &homeassistant.AutomationConfig{ID: configID}
 	}
-	// The running config's encoding for the post-save poll (see automationWriteNote).
+	// The running config for the post-save check (see automationWriteNote).
 	before, err := json.Marshal(current.Config)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error encoding automation config: %v", err)), nil
 	}
+	prev := preWriteConfig{enc: before, source: current.Config.SourceJSON()}
 
 	configMap, err := configToMap(current.Config)
 	if err != nil {
@@ -734,7 +770,7 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
 
 	return applyPatchedAutomationWrite(ctx, client, automationID, checkEntityID, actualConfigID,
-		configMap, patchedMap, configOrder, patchedOrder, current.Config.Triggers, before, len(ops))
+		configMap, patchedMap, configOrder, patchedOrder, current.Config.Triggers, prev, len(ops))
 }
 
 // applyPatchedAutomationWrite writes the patched config to HA and returns the success result.
@@ -743,9 +779,9 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 // causes HA to reload the automation, discarding any in-flight "for:" trigger timers — so a
 // no-op write must never reach the REST API. A pure key reorder is NOT a no-op (it is how a
 // config whose variables order was destroyed gets repaired, issue #311).
-// When the write does happen, it waits for the new config to be live (before is the running
-// config's encoding taken before the patch) and the success message carries the outcome's
-// warnings, including a for: timer warning when relevant.
+// When the write does happen, it waits for the new config to be live (prev describes the config
+// that ran before the patch) and the success message carries the outcome's warnings, including a
+// for: timer warning when relevant.
 func applyPatchedAutomationWrite(
 	ctx context.Context,
 	client homeassistant.Client,
@@ -753,7 +789,7 @@ func applyPatchedAutomationWrite(
 	configMap, patchedMap map[string]any,
 	configOrder, patchedOrder *jsonorder.Order,
 	oldTriggers []any,
-	before []byte,
+	prev preWriteConfig,
 	numOps int,
 ) (*mcp.ToolsCallResult, error) {
 	if orderedConfigEqual(configMap, configOrder, patchedMap, patchedOrder) {
@@ -781,7 +817,7 @@ func applyPatchedAutomationWrite(
 	// Warn when either the old or the new config uses "for:" triggers — HA's post-save reload
 	// resets any countdown that was already running at the moment of the write.
 	hasForTimer := triggersHaveForTimer(newConfig.Triggers) || triggersHaveForTimer(oldTriggers)
-	note, err := automationWriteNote(ctx, client, entityID, before, &newConfig, hasForTimer)
+	note, err := automationWriteNote(ctx, client, entityID, actualConfigID, prev, &newConfig, hasForTimer)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Automation '%s' patched, but %v", automationID, err)), nil
 	}

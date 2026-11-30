@@ -186,7 +186,7 @@ export HA_CACHE_DEVICE_REG_TTL_MIN=10      # Device registry TTL (default: 10)
 export HA_CACHE_AREA_REG_TTL_MIN=30        # Area registry TTL (default: 30)
 
 # Post-mutation polling settings (optional)
-export HA_WAIT_TIMEOUT_MS=5000             # Max wait for state confirmation (default: 5000)
+export HA_WAIT_TIMEOUT_MS=5000             # Max wait for state confirmation (default: 5000); automation/script create/update/patch instead wait up to the call budget minus 2 s
 export HA_WAIT_POLL_INTERVAL_MS=100        # Poll interval in ms (default: 100)
 
 # Response size limit (optional)
