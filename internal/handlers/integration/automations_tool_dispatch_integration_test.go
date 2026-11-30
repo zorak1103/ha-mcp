@@ -594,3 +594,80 @@ func (s *AutomationToolDispatchTestSuite) TestGetBlueprintAutomationExpanded() {
 	s.Contains(text, motionEntityID)
 	s.NotContains(text, "Triggers: None")
 }
+
+// TestToggleAndTriggerByConfigIDWithDifferentSlug pins #424: an automation whose alias slugifies
+// to an entity id that differs from its config id must be toggled and triggered by config id on
+// its real entity. HA ignores service calls on unknown entity ids, so acting on
+// "automation.<config id>" would report success while nothing happened.
+func (s *AutomationToolDispatchTestSuite) TestToggleAndTriggerByConfigIDWithDifferentSlug() {
+	configID := GenerateTestID("auto_slug")
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteAutomation(s.Context(), configID)
+	})
+
+	// An event trigger nobody fires: every run in this test comes from the trigger action.
+	err := s.Client().CreateAutomation(s.Context(), homeassistant.AutomationConfig{
+		ID:    configID,
+		Alias: configID + " wake 06:30",
+		Mode:  "single",
+		Triggers: []any{
+			map[string]any{"platform": "event", "event_type": configID + "_never_fired"},
+		},
+		Actions: []any{
+			map[string]any{"delay": "00:00:00"},
+		},
+	})
+	s.Require().NoError(err, "Failed to create automation")
+
+	// The entity id cannot be predicted from the alias (gotcha), so find it by config id.
+	var realEntityID string
+	s.Require().Eventually(func() bool {
+		automations, listErr := s.Client().ListAutomations(s.Context())
+		if listErr != nil {
+			return false
+		}
+		for i := range automations {
+			if automations[i].ConfigID == configID {
+				realEntityID = automations[i].EntityID
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, 250*time.Millisecond, "automation did not appear in the list")
+	s.Require().NotEqual(BuildEntityID("automation", configID), realEntityID,
+		"fixture must give the automation an entity id that differs from automation.<config id>")
+
+	// 1. trigger by config id runs the real automation.
+	triggerResult := s.CallTool("manage_automation", map[string]any{
+		"action":        "trigger",
+		"automation_id": configID,
+		"format":        "json",
+	})
+	s.Require().False(triggerResult.IsError, "trigger by config id should succeed: %s", resultText(triggerResult))
+	var triggered map[string]any
+	s.Require().NoError(json.Unmarshal([]byte(resultText(triggerResult)), &triggered), "trigger JSON should parse")
+	s.Equal(realEntityID, triggered["entity_id"])
+	s.NotEmpty(triggered["run_id"], "the run of the real automation should have been observed")
+
+	// 2. toggle by config id disables the real automation.
+	toggleResult := s.CallTool("manage_automation", map[string]any{
+		"action":        "toggle",
+		"automation_id": configID,
+		"enabled":       false,
+	})
+	s.Require().False(toggleResult.IsError, "toggle by config id should succeed: %s", resultText(toggleResult))
+	s.Contains(resultText(toggleResult), realEntityID)
+	s.Eventually(func() bool {
+		st, getErr := s.Client().GetState(s.Context(), realEntityID)
+		return getErr == nil && st.State == "off"
+	}, 10*time.Second, 250*time.Millisecond, "the real automation entity should be off")
+
+	// 3. an id that resolves to nothing is an error, not a silent success.
+	missingResult := s.CallTool("manage_automation", map[string]any{
+		"action":        "toggle",
+		"automation_id": GenerateTestID("missing"),
+		"enabled":       true,
+	})
+	s.True(missingResult.IsError, "toggle of an unknown automation must fail: %s", resultText(missingResult))
+	s.Contains(resultText(missingResult), "automation not found")
+}
