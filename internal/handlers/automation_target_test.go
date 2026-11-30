@@ -201,3 +201,152 @@ func TestResolveAutomationEntityID(t *testing.T) {
 		}
 	})
 }
+
+// writeResolverFixture is the automation list the strict write resolver tests run against: a
+// friendly name that is a prefix of another, two automations whose friendly names differ only in
+// case, and a friendly name equal to another automation's entity slug.
+func writeResolverFixture() []homeassistant.Automation {
+	return []homeassistant.Automation{
+		{EntityID: "automation.wake_up", FriendlyName: "Wake Up", ConfigID: "1001"},
+		{EntityID: "automation.wake_up_weekend", FriendlyName: "Wake Up Weekend", ConfigID: "1002"},
+		{EntityID: "automation.dup_a", FriendlyName: "Night", ConfigID: "1003"},
+		{EntityID: "automation.dup_b", FriendlyName: "night", ConfigID: "1004"},
+		{EntityID: "automation.other", FriendlyName: "wake_up", ConfigID: "1005"},
+	}
+}
+
+// writeResolverClient lists writeResolverFixture and records every GetAutomation argument. A
+// GetAutomation call answers with the listed config id of the slug it was asked for; getErr, when
+// set, is returned instead.
+func writeResolverClient(listErr, getErr error, gets *[]string) *UniversalMockClient {
+	return &UniversalMockClient{
+		ListAutomationsFn: func(ctx context.Context) ([]homeassistant.Automation, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if listErr != nil {
+				return nil, listErr
+			}
+			return writeResolverFixture(), nil
+		},
+		GetAutomationFn: func(_ context.Context, id string) (*homeassistant.Automation, error) {
+			*gets = append(*gets, id)
+			if getErr != nil {
+				return nil, getErr
+			}
+			for _, a := range writeResolverFixture() {
+				if a.EntityID == automationEntityPrefix+id {
+					return &homeassistant.Automation{
+						EntityID: a.EntityID,
+						Config:   &homeassistant.AutomationConfig{ID: a.ConfigID},
+					}, nil
+				}
+			}
+			return nil, errors.New("unexpected GetAutomation slug " + id)
+		},
+	}
+}
+
+// The resolver must not write into the automation the client returned: a client (or cache) may
+// share that value, and parallel calls would race on it.
+func TestResolveAutomationForWrite_DoesNotMutateClientResult(t *testing.T) {
+	t.Parallel()
+
+	shared := &homeassistant.Automation{Config: &homeassistant.AutomationConfig{}}
+	client := &UniversalMockClient{
+		ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) { return writeResolverFixture(), nil },
+		GetAutomationFn:   func(context.Context, string) (*homeassistant.Automation, error) { return shared, nil },
+	}
+	got, err := resolveAutomationForWrite(context.Background(), client, "automation.wake_up")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.EntityID != "automation.wake_up" || got.ConfigID != "1001" {
+		t.Errorf("result = (%q, %q), want (automation.wake_up, 1001)", got.EntityID, got.ConfigID)
+	}
+	if shared.EntityID != "" || shared.ConfigID != "" {
+		t.Errorf("client result was mutated to (%q, %q)", shared.EntityID, shared.ConfigID)
+	}
+}
+
+func TestResolveAutomationForWrite(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		input      string
+		listErr    error
+		getErr     error
+		canceled   bool
+		wantEntity string
+		wantGets   []string
+		wantIs     error
+		wantNotIs  error
+		wantMsg    []string
+	}{
+		{name: "entity_id", input: "automation.wake_up", wantEntity: "automation.wake_up", wantGets: []string{"wake_up"}},
+		{name: "entity_id case-insensitive", input: "automation.Wake_Up", wantEntity: "automation.wake_up", wantGets: []string{"wake_up"}},
+		{name: "config id", input: "1002", wantEntity: "automation.wake_up_weekend", wantGets: []string{"wake_up_weekend"}},
+		{name: "slug beats friendly name", input: "wake_up", wantEntity: "automation.wake_up", wantGets: []string{"wake_up"}},
+		{name: "unique exact friendly name", input: "wake up weekend", wantEntity: "automation.wake_up_weekend", wantGets: []string{"wake_up_weekend"}},
+		{
+			name: "partial name refused", input: "wake", wantIs: errAutomationNotFound,
+			wantMsg: []string{"did you mean automation.wake_up, automation.wake_up_weekend, automation.other"},
+		},
+		{
+			name: "ambiguous exact name refused", input: "NIGHT", wantIs: errAmbiguousAutomationMatch,
+			wantMsg: []string{"Night (automation.dup_a)", "night (automation.dup_b)", "use the exact entity_id"},
+		},
+		{name: "list error", input: "automation.wake_up", listErr: errors.New("boom"), wantNotIs: errAutomationNotFound, wantMsg: []string{"boom"}},
+		{name: "canceled context", input: "automation.wake_up", canceled: true, wantIs: context.Canceled, wantNotIs: errAutomationNotFound},
+		{
+			name: "config fetch fails", input: "automation.wake_up", getErr: errors.New("fetch failed"),
+			wantGets: []string{"wake_up"}, wantMsg: []string{"automation.wake_up", "fetch failed"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			if tt.canceled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			var gets []string
+			got, err := resolveAutomationForWrite(ctx, writeResolverClient(tt.listErr, tt.getErr, &gets), tt.input)
+
+			if !slices.Equal(gets, tt.wantGets) {
+				t.Errorf("GetAutomation calls = %v, want %v", gets, tt.wantGets)
+			}
+			if tt.wantEntity != "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if got == nil || got.EntityID != tt.wantEntity {
+					t.Fatalf("automation = %+v, want entity %s", got, tt.wantEntity)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected an error, got %+v", got)
+			}
+			if got != nil {
+				t.Errorf("automation = %+v, want nil on error", got)
+			}
+			if tt.wantIs != nil && !errors.Is(err, tt.wantIs) {
+				t.Errorf("err = %v, want errors.Is %v", err, tt.wantIs)
+			}
+			if tt.wantNotIs != nil && errors.Is(err, tt.wantNotIs) {
+				t.Errorf("err = %v, must not be %v", err, tt.wantNotIs)
+			}
+			for _, want := range tt.wantMsg {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("message %q does not contain %q", err.Error(), want)
+				}
+			}
+		})
+	}
+}

@@ -20,6 +20,10 @@ const maxAutomationHints = 3
 // but nothing matched, as opposed to a failure to read the list at all.
 var errAutomationNotFound = errors.New("automation not found")
 
+// errAmbiguousAutomationMatch marks a resolveAutomationForWrite failure where the input equals
+// the friendly name of more than one automation.
+var errAmbiguousAutomationMatch = errors.New("ambiguous automation identifier")
+
 // resolveAutomationTarget picks the automation a single-item action works on.
 // automation_id is used as given when present, otherwise entity_id; callers keep
 // their own downstream handling (normalize, GetAutomation, findAutomationByID).
@@ -113,9 +117,100 @@ func resolveAutomationEntityID(ctx context.Context, client homeassistant.Client,
 	if entityID != "" {
 		return entityID, nil
 	}
-	hintSuffix := ""
-	if len(hints) > 0 {
-		hintSuffix = "; did you mean " + strings.Join(hints, ", ") + "?"
+	return "", fmt.Errorf("%w: %s (matched against entity_id and config id)%s", errAutomationNotFound, input, automationHintSuffix(hints))
+}
+
+// automationHintSuffix renders matchAutomationEntityID's hints as the "; did you mean …?" tail
+// of a not-found error, or "" when there are none.
+func automationHintSuffix(hints []string) string {
+	if len(hints) == 0 {
+		return ""
 	}
-	return "", fmt.Errorf("%w: %s (matched against entity_id and config id)%s", errAutomationNotFound, input, hintSuffix)
+	return "; did you mean " + strings.Join(hints, ", ") + "?"
+}
+
+// matchAutomationFriendlyName returns the automations whose friendly name equals input
+// case-insensitively, in list order. Unlike the hints it is an exact comparison.
+func matchAutomationFriendlyName(automations []homeassistant.Automation, input string) []homeassistant.Automation {
+	var matches []homeassistant.Automation
+	for i := range automations {
+		if automations[i].FriendlyName != "" && strings.EqualFold(automations[i].FriendlyName, input) {
+			matches = append(matches, automations[i])
+		}
+	}
+	return matches
+}
+
+// resolveAutomationForWrite returns the automation a write (update, patch, delete) targets.
+// input must name it exactly: entity_id or bare slug, config id (see matchAutomationEntityID),
+// or a friendly name that equals exactly one automation's, case-insensitively. A partial name is
+// refused with errAutomationNotFound and its hints, a friendly name shared by several automations
+// with errAmbiguousAutomationMatch listing all of them. A list or config fetch failure is
+// returned as is and never falls back to a search: a write must not land on a guess. The result
+// carries the listed ConfigID for automationWriteConfigID.
+func resolveAutomationForWrite(ctx context.Context, client homeassistant.Client, input string) (*homeassistant.Automation, error) {
+	automations, err := client.ListAutomations(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing automations: %w", err)
+	}
+
+	target, hints := matchAutomationEntityID(automations, input)
+	if target == "" {
+		byName := matchAutomationFriendlyName(automations, input)
+		switch len(byName) {
+		case 0:
+			return nil, fmt.Errorf("%w: %s (matched against entity_id, config id and friendly name)%s",
+				errAutomationNotFound, input, automationHintSuffix(hints))
+		case 1:
+			target = byName[0].EntityID
+		default:
+			names := make([]string, len(byName))
+			for i := range byName {
+				names[i] = fmt.Sprintf("%s (%s)", byName[i].FriendlyName, byName[i].EntityID)
+			}
+			return nil, fmt.Errorf("%w: %q matches %d automations: %s - use the exact entity_id",
+				errAmbiguousAutomationMatch, input, len(byName), strings.Join(names, ", "))
+		}
+	}
+
+	current, err := client.GetAutomation(ctx, strings.TrimPrefix(target, automationEntityPrefix))
+	if err != nil {
+		return nil, fmt.Errorf("getting automation %s: %w", target, err)
+	}
+	// A copy: the client (or its cache) may share the value it returned, so filling in the
+	// identifiers in place would race between parallel calls.
+	resolved := *current
+	if resolved.EntityID == "" {
+		resolved.EntityID = target
+	}
+	if resolved.ConfigID == "" {
+		resolved.ConfigID = listedAutomationConfigID(automations, target)
+	}
+	return &resolved, nil
+}
+
+// listedAutomationConfigID returns the config id the listing reports for entityID, or "".
+func listedAutomationConfigID(automations []homeassistant.Automation, entityID string) string {
+	for i := range automations {
+		if automations[i].EntityID == entityID {
+			return automations[i].ConfigID
+		}
+	}
+	return ""
+}
+
+// automationWriteConfigID returns the config id a REST write (update, patch, delete) to the
+// automation resolveAutomationForWrite returned must use: its stored config's id, else its listed
+// config id. It never derives one from the caller's input: that slug can be another automation's
+// config id, so the write would land on it. An automation without either (YAML without an id) is
+// refused, since the config API cannot address it.
+func automationWriteConfigID(current *homeassistant.Automation) (string, error) {
+	if current.Config != nil && current.Config.ID != "" {
+		return current.Config.ID, nil
+	}
+	if current.ConfigID != "" {
+		return current.ConfigID, nil
+	}
+	return "", fmt.Errorf("%s has no config id (defined in YAML without an id), so the config API cannot write it: "+
+		"edit its source file, then reload automations", current.EntityID)
 }
