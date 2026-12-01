@@ -190,7 +190,7 @@ func (f *NaturalRegistryFormatter) FormatDeviceRegistry(
 	if opts.Verbose || opts.EntityMap != nil {
 		f.writeVerboseDeviceList(&result, entries, opts)
 	} else {
-		f.writeCompactDeviceList(&result, entries, opts.IncludeDisabled)
+		writeCompactDeviceList(&result, entries, opts.IncludeDisabled)
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
@@ -234,7 +234,7 @@ func (f *NaturalRegistryFormatter) writeVerboseDeviceList(
 // writeCompactDeviceList writes one "- Name (device_id)" line per device, with
 // a "[disabled]" marker when disabled devices are included. It has no cap: the
 // handler has already paginated the entries.
-func (f *NaturalRegistryFormatter) writeCompactDeviceList(
+func writeCompactDeviceList(
 	result *strings.Builder,
 	entries []homeassistant.DeviceRegistryEntry,
 	includeDisabled bool,
@@ -320,57 +320,105 @@ func (f *NaturalRegistryFormatter) FormatAllRegistries(
 	opts RegistryOptions,
 ) (string, error) {
 	var result strings.Builder
-
-	// Entities section
-	result.WriteString("## Entities\n\n")
-	enabledEntityCount := 0
-	for _, e := range entities {
-		if e.DisabledBy == "" {
-			enabledEntityCount++
-		}
-	}
-	fmt.Fprintf(&result, "Total: %d", len(entities))
-	if !opts.IncludeDisabled {
-		fmt.Fprintf(&result, " (enabled: %d)", enabledEntityCount)
-	}
-	result.WriteString("\n\n")
-
-	domainCounts := countEntitiesByDomainNatural(entities, opts.IncludeDisabled)
-	if len(domainCounts) > 0 {
-		result.WriteString("By domain:\n")
-		writeSortedCounts(&result, domainCounts)
-		result.WriteString("\n")
-	}
-
-	// Devices section
-	result.WriteString("## Devices\n\n")
-	enabledDeviceCount := 0
-	for _, d := range devices {
-		if d.DisabledBy == "" {
-			enabledDeviceCount++
-		}
-	}
-	fmt.Fprintf(&result, "Total: %d", len(devices))
-	if !opts.IncludeDisabled {
-		fmt.Fprintf(&result, " (enabled: %d)", enabledDeviceCount)
-	}
-	result.WriteString("\n\n")
-
-	mfgCounts := countDevicesByManufacturerNatural(devices, opts.IncludeDisabled)
-	if len(mfgCounts) > 0 {
-		result.WriteString("By manufacturer:\n")
-		writeSortedCounts(&result, mfgCounts)
-		result.WriteString("\n")
-	}
-
-	// Areas section
-	result.WriteString("## Areas\n\n")
-	fmt.Fprintf(&result, "Total: %d\n\n", len(areas))
-	for _, a := range areas {
-		fmt.Fprintf(&result, "- %s (%s)\n", a.Name, a.AreaID)
-	}
-
+	WriteEntitiesSummary(&result, entities, opts.Devices, opts.IncludeDisabled)
+	WriteDevicesSummary(&result, devices, opts.IncludeDisabled)
+	WriteAreasSummary(&result, areas)
 	return strings.TrimSuffix(result.String(), "\n"), nil
+}
+
+// WriteEntitiesSummary writes the "## Entities" section of a type=all summary:
+// total, per-domain counts (both over all entries) and one
+// "- Name (entity_id)" line per listable entity in entity ID order, capped at
+// EntityListCap. devices (may be nil) supplies device names for the labels.
+func WriteEntitiesSummary(
+	out *strings.Builder,
+	entities []homeassistant.EntityRegistryEntry,
+	devices map[string]homeassistant.DeviceRegistryEntry,
+	includeDisabled bool,
+) {
+	out.WriteString("## Entities\n\n")
+	writeTotalLine(out, len(entities), countEnabled(entities, func(e homeassistant.EntityRegistryEntry) bool {
+		return e.DisabledBy == ""
+	}), includeDisabled)
+
+	if counts := countEntitiesByDomainNatural(entities, includeDisabled); len(counts) > 0 {
+		out.WriteString("By domain:\n")
+		writeSortedCounts(out, counts)
+		out.WriteString("\n")
+	}
+
+	listable := make([]homeassistant.EntityRegistryEntry, 0, len(entities))
+	for _, e := range entities {
+		if includeDisabled || e.DisabledBy == "" {
+			listable = append(listable, e)
+		}
+	}
+	if len(listable) == 0 {
+		return
+	}
+	slices.SortStableFunc(listable, func(a, b homeassistant.EntityRegistryEntry) int {
+		return cmp.Compare(a.EntityID, b.EntityID)
+	})
+
+	out.WriteString("Entities:\n")
+	for _, e := range listable[:min(len(listable), EntityListCap)] {
+		fmt.Fprintf(out, "- %s\n", entityLabel(e, devices))
+	}
+	if more := len(listable) - EntityListCap; more > 0 {
+		fmt.Fprintf(out, "... and %d more: use get_registry type=entities with limit/cursor\n", more)
+	}
+	out.WriteString("\n")
+}
+
+// WriteDevicesSummary writes the "## Devices" section of a type=all summary:
+// total, per-manufacturer counts and the compact "- Name (device_id)" list.
+func WriteDevicesSummary(out *strings.Builder, devices []homeassistant.DeviceRegistryEntry, includeDisabled bool) {
+	out.WriteString("## Devices\n\n")
+	writeTotalLine(out, len(devices), countEnabled(devices, func(d homeassistant.DeviceRegistryEntry) bool {
+		return d.DisabledBy == ""
+	}), includeDisabled)
+
+	if counts := countDevicesByManufacturerNatural(devices, includeDisabled); len(counts) > 0 {
+		out.WriteString("By manufacturer:\n")
+		writeSortedCounts(out, counts)
+		out.WriteString("\n")
+	}
+
+	var list strings.Builder
+	writeCompactDeviceList(&list, devices, includeDisabled)
+	if list.Len() > 0 {
+		out.WriteString("Devices:\n")
+		out.WriteString(list.String())
+		out.WriteString("\n")
+	}
+}
+
+// WriteAreasSummary writes the "## Areas" section of a type=all summary.
+func WriteAreasSummary(out *strings.Builder, areas []homeassistant.AreaRegistryEntry) {
+	fmt.Fprintf(out, "## Areas\n\nTotal: %d\n\n", len(areas))
+	for _, a := range areas {
+		fmt.Fprintf(out, "- %s (%s)\n", a.Name, a.AreaID)
+	}
+}
+
+// writeTotalLine writes "Total: N" plus "(enabled: M)" unless disabled
+// entries are included, followed by a blank line.
+func writeTotalLine(out *strings.Builder, total, enabled int, includeDisabled bool) {
+	fmt.Fprintf(out, "Total: %d", total)
+	if !includeDisabled {
+		fmt.Fprintf(out, " (enabled: %d)", enabled)
+	}
+	out.WriteString("\n\n")
+}
+
+func countEnabled[T any](entries []T, enabled func(T) bool) int {
+	n := 0
+	for _, e := range entries {
+		if enabled(e) {
+			n++
+		}
+	}
+	return n
 }
 
 // Helper functions for natural formatter

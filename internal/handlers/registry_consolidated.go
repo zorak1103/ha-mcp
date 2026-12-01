@@ -222,6 +222,11 @@ func deviceRegistryByID(ctx context.Context, client homeassistant.Client) map[st
 		slog.DebugContext(ctx, "device registry lookup for entity display names failed", "error", err)
 		return nil
 	}
+	return deviceMapByID(devices)
+}
+
+// deviceMapByID keys a device list by device id.
+func deviceMapByID(devices []homeassistant.DeviceRegistryEntry) map[string]homeassistant.DeviceRegistryEntry {
 	byID := make(map[string]homeassistant.DeviceRegistryEntry, len(devices))
 	for _, d := range devices {
 		byID[d.ID] = d
@@ -459,19 +464,23 @@ func (h *ConsolidatedRegistryHandlers) handleAllNatural(
 	if entitiesErr != nil {
 		fmt.Fprintf(&result, "Entities: Error - %v\n\n", entitiesErr)
 	} else {
-		h.formatEntitiesSummaryWithData(entities, includeDisabled, &result)
+		var byID map[string]homeassistant.DeviceRegistryEntry
+		if devicesErr == nil {
+			byID = deviceMapByID(devices)
+		}
+		formatter.WriteEntitiesSummary(&result, entities, byID, includeDisabled)
 	}
 
 	if devicesErr != nil {
 		fmt.Fprintf(&result, "Devices: Error - %v\n\n", devicesErr)
 	} else {
-		h.formatDevicesSummaryWithData(devices, includeDisabled, &result)
+		formatter.WriteDevicesSummary(&result, devices, includeDisabled)
 	}
 
 	if areasErr != nil {
 		fmt.Fprintf(&result, "Areas: Error - %v\n\n", areasErr)
 	} else {
-		h.formatAreasSummaryWithData(areas, &result)
+		formatter.WriteAreasSummary(&result, areas)
 	}
 
 	return &mcp.ToolsCallResult{Content: []mcp.ContentBlock{mcp.NewTextContent(result.String())}}, nil
@@ -502,109 +511,6 @@ func (h *ConsolidatedRegistryHandlers) handleAllJSON(
 	}
 
 	return &mcp.ToolsCallResult{Content: []mcp.ContentBlock{mcp.NewTextContent(output)}}, nil
-}
-
-func (h *ConsolidatedRegistryHandlers) formatEntitiesSummaryWithData(
-	entities []homeassistant.EntityRegistryEntry,
-	includeDisabled bool,
-	result *strings.Builder,
-) {
-	enabledCount := countEnabledEntities(entities, includeDisabled)
-	fmt.Fprintf(result, "## Entities\n\nTotal: %d", len(entities))
-	if !includeDisabled {
-		fmt.Fprintf(result, " (enabled: %d)", enabledCount)
-	}
-	result.WriteString("\n\n")
-
-	domainCounts := countEntitiesByDomain(entities, includeDisabled)
-	writeCountMap(result, "By domain:", domainCounts)
-}
-
-func (h *ConsolidatedRegistryHandlers) formatDevicesSummaryWithData(
-	devices []homeassistant.DeviceRegistryEntry,
-	includeDisabled bool,
-	result *strings.Builder,
-) {
-	enabledCount := countEnabledDevices(devices, includeDisabled)
-	fmt.Fprintf(result, "## Devices\n\nTotal: %d", len(devices))
-	if !includeDisabled {
-		fmt.Fprintf(result, " (enabled: %d)", enabledCount)
-	}
-	result.WriteString("\n\n")
-
-	manufacturerCounts := countDevicesByManufacturer(devices, includeDisabled)
-	writeCountMap(result, "By manufacturer:", manufacturerCounts)
-}
-
-func (h *ConsolidatedRegistryHandlers) formatAreasSummaryWithData(
-	areas []homeassistant.AreaRegistryEntry,
-	result *strings.Builder,
-) {
-	fmt.Fprintf(result, "## Areas\n\nTotal: %d\n\n", len(areas))
-	for _, a := range areas {
-		fmt.Fprintf(result, "- %s (%s)\n", a.Name, a.AreaID)
-	}
-}
-
-func countEnabledEntities(entities []homeassistant.EntityRegistryEntry, includeDisabled bool) int {
-	count := 0
-	for _, e := range entities {
-		if includeDisabled || e.DisabledBy == "" {
-			count++
-		}
-	}
-	return count
-}
-
-func countEntitiesByDomain(entities []homeassistant.EntityRegistryEntry, includeDisabled bool) map[string]int {
-	counts := make(map[string]int)
-	for _, e := range entities {
-		if !includeDisabled && e.DisabledBy != "" {
-			continue
-		}
-		domain := extractDomain(e.EntityID)
-		counts[domain]++
-	}
-	return counts
-}
-
-func countEnabledDevices(devices []homeassistant.DeviceRegistryEntry, includeDisabled bool) int {
-	count := 0
-	for _, d := range devices {
-		if includeDisabled || d.DisabledBy == "" {
-			count++
-		}
-	}
-	return count
-}
-
-func countDevicesByManufacturer(devices []homeassistant.DeviceRegistryEntry, includeDisabled bool) map[string]int {
-	counts := make(map[string]int)
-	for _, d := range devices {
-		if !includeDisabled && d.DisabledBy != "" {
-			continue
-		}
-		manufacturer := d.Manufacturer
-		if manufacturer == "" {
-			manufacturer = "(unknown)"
-		}
-		counts[manufacturer]++
-	}
-	return counts
-}
-
-func writeCountMap(result *strings.Builder, header string, counts map[string]int) {
-	var keys []string
-	for k := range counts {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
-	result.WriteString(header + "\n")
-	for _, k := range keys {
-		fmt.Fprintf(result, "- %s: %d\n", k, counts[k])
-	}
-	result.WriteString("\n")
 }
 
 // RegisterConsolidatedRegistryTools registers the consolidated get_registry tool.
