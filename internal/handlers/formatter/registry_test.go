@@ -81,6 +81,144 @@ func TestNaturalRegistryFormatter_FormatEntityRegistry_Verbose(t *testing.T) {
 	}
 }
 
+// TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseListsIDs pins #425:
+// the compact entity list carries every listable entity ID, without details.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseListsIDs(t *testing.T) {
+	f := NewNaturalRegistryFormatter()
+	entries := []homeassistant.EntityRegistryEntry{
+		{EntityID: "light.a", Platform: "hue", OriginalName: "Ceiling"},
+		{EntityID: "switch.b", DisabledBy: "user"},
+	}
+
+	result, err := f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if !strings.Contains(result, "Entities:\n- Ceiling (light.a)") {
+		t.Errorf("missing compact entity line, got:\n%s", result)
+	}
+	if strings.Contains(result, "[platform") {
+		t.Errorf("non-verbose output must not carry details, got:\n%s", result)
+	}
+	if strings.Contains(result, "switch.b") {
+		t.Errorf("disabled entity listed without IncludeDisabled, got:\n%s", result)
+	}
+
+	result, err = f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{IncludeDisabled: true})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if !strings.Contains(result, "switch.b") {
+		t.Errorf("IncludeDisabled should list switch.b, got:\n%s", result)
+	}
+}
+
+func lightEntries(n int) []homeassistant.EntityRegistryEntry {
+	entries := make([]homeassistant.EntityRegistryEntry, n)
+	for i := range entries {
+		entries[i] = homeassistant.EntityRegistryEntry{EntityID: fmt.Sprintf("light.l%03d", i)}
+	}
+	return entries
+}
+
+func countEntityLines(out string) int {
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "- ") && strings.HasSuffix(line, ")") {
+			n++
+		}
+	}
+	return n
+}
+
+// TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseCap pins that the
+// compact list stops at EntityListCap unless the caller gave an explicit limit.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseCap(t *testing.T) {
+	const moreHint = "... and 1 more: pass limit and offset (or cursor) for the rest"
+	tests := []struct {
+		name      string
+		count     int
+		limit     int
+		wantLines int
+		wantMore  string
+	}{
+		{"201 without limit is capped", 201, 0, 200, moreHint},
+		{"200 without limit is not capped", 200, 0, 200, ""},
+		{"explicit limit lists all", 300, 500, 300, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := NewNaturalRegistryFormatter()
+			result, err := f.FormatEntityRegistry(context.Background(), lightEntries(tt.count), RegistryOptions{Limit: tt.limit})
+			if err != nil {
+				t.Fatalf("FormatEntityRegistry() error = %v", err)
+			}
+			if got := countEntityLines(result); got != tt.wantLines {
+				t.Errorf("entity lines = %d, want %d", got, tt.wantLines)
+			}
+			if tt.wantMore == "" && strings.Contains(result, "more") {
+				t.Errorf("unexpected more line, got tail:\n%s", result[max(0, len(result)-200):])
+			}
+			if tt.wantMore != "" && !strings.Contains(result, tt.wantMore) {
+				t.Errorf("missing %q", tt.wantMore)
+			}
+			if want := fmt.Sprintf("light: %d", tt.count); !strings.Contains(result, want) {
+				t.Errorf("By Domain must count all entries (%q), got:\n%s", want, result[:200])
+			}
+		})
+	}
+}
+
+// TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseDisabledCap pins
+// that disabled entities count toward the cap only with IncludeDisabled.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseDisabledCap(t *testing.T) {
+	entries := lightEntries(201)
+	entries[200].DisabledBy = "user"
+	f := NewNaturalRegistryFormatter()
+
+	result, err := f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if strings.Contains(result, "more") {
+		t.Errorf("200 listable entities must not show a more line, got tail:\n%s", result[max(0, len(result)-200):])
+	}
+	if strings.Contains(result, "light.l200") {
+		t.Errorf("disabled entity listed without IncludeDisabled")
+	}
+
+	result, err = f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{IncludeDisabled: true})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if !strings.Contains(result, "... and 1 more") {
+		t.Errorf("IncludeDisabled with 201 listable must show '... and 1 more', got tail:\n%s", result[max(0, len(result)-200):])
+	}
+}
+
+// TestNaturalRegistryFormatter_FormatEntityRegistry_NothingListable pins that
+// the "Entities:" header is omitted when every entry is disabled and hidden.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_NothingListable(t *testing.T) {
+	entries := []homeassistant.EntityRegistryEntry{{EntityID: "switch.b", DisabledBy: "user"}}
+	f := NewNaturalRegistryFormatter()
+
+	result, err := f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if strings.Contains(result, "Entities:") {
+		t.Errorf("no Entities: header expected when nothing is listable, got:\n%s", result)
+	}
+
+	result, err = f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{IncludeDisabled: true})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if !strings.Contains(result, "Entities:\n- switch.b (switch.b)") {
+		t.Errorf("IncludeDisabled should list the entity, got:\n%s", result)
+	}
+}
+
 func TestNaturalRegistryFormatter_FormatDeviceRegistry_Empty(t *testing.T) {
 	f := NewNaturalRegistryFormatter()
 	result, err := f.FormatDeviceRegistry(context.Background(), nil, RegistryOptions{})
@@ -173,6 +311,20 @@ func TestNaturalRegistryFormatter_FormatDeviceRegistry_VerboseShowsIDAndUserName
 		if strings.Contains(result, "default name:") {
 			t.Errorf("output should not contain %q, got:\n%s", "default name:", result)
 		}
+	})
+
+	t.Run("name with newline and parentheses stays on one line", func(t *testing.T) {
+		entries := []homeassistant.DeviceRegistryEntry{{ID: "dev1", NameByUser: "Lamp (old)\nx"}}
+		for _, opts := range []RegistryOptions{{Verbose: true}, {}} {
+			result, err := f.FormatDeviceRegistry(context.Background(), entries, opts)
+			if err != nil {
+				t.Fatalf("FormatDeviceRegistry() error = %v", err)
+			}
+			assertHasLine(t, result, "- Lamp old x (dev1)")
+		}
+		var sb strings.Builder
+		WriteDevicesSummary(&sb, entries, false)
+		assertHasLine(t, sb.String(), "- Lamp old x (dev1)")
 	})
 
 	t.Run("entity map only", func(t *testing.T) {
@@ -613,5 +765,158 @@ func TestNaturalRegistryFormatter_SanitizesEntityNames(t *testing.T) {
 	}
 	if forged(devices) {
 		t.Errorf("device list has a forged line:\n%s", devices)
+	}
+}
+
+func TestDeviceLabel(t *testing.T) {
+	tests := []struct {
+		name   string
+		device homeassistant.DeviceRegistryEntry
+		want   string
+	}{
+		{"name_by_user wins", homeassistant.DeviceRegistryEntry{Name: "TS0201", NameByUser: "Kitchen Sensor"}, "Kitchen Sensor"},
+		{"integration name", homeassistant.DeviceRegistryEntry{Name: "TS0201"}, "TS0201"},
+		{"unnamed", homeassistant.DeviceRegistryEntry{}, "Unnamed device"},
+		{"name that sanitizes to empty", homeassistant.DeviceRegistryEntry{NameByUser: "()"}, "Unnamed device"},
+		{"newline and parentheses", homeassistant.DeviceRegistryEntry{NameByUser: "Lamp (old)\nx"}, "Lamp old x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := deviceLabel(tt.device); got != tt.want {
+				t.Errorf("deviceLabel() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// summaryEntities builds n enabled entities sensor.e000.. in ascending ID order.
+func summaryEntities(n int) []homeassistant.EntityRegistryEntry {
+	out := make([]homeassistant.EntityRegistryEntry, n)
+	for i := range out {
+		out[i] = homeassistant.EntityRegistryEntry{EntityID: fmt.Sprintf("sensor.e%03d", i)}
+	}
+	return out
+}
+
+func TestWriteEntitiesSummary_Cap(t *testing.T) {
+	const moreFor1 = "... and 1 more: use get_registry type=entities with limit/cursor"
+
+	t.Run("exactly the cap has no more line", func(t *testing.T) {
+		var sb strings.Builder
+		WriteEntitiesSummary(&sb, summaryEntities(EntityListCap), nil, false)
+		out := sb.String()
+		if strings.Contains(out, "more") {
+			t.Errorf("200 entities must not produce a more line, got tail %q", out[max(0, len(out)-120):])
+		}
+		if !strings.Contains(out, "- sensor.e199 (sensor.e199)") {
+			t.Error("the 200th entity must be listed")
+		}
+	})
+
+	t.Run("one over the cap", func(t *testing.T) {
+		var sb strings.Builder
+		WriteEntitiesSummary(&sb, summaryEntities(EntityListCap+1), nil, false)
+		out := sb.String()
+		if !strings.Contains(out, moreFor1) {
+			t.Errorf("want %q in output", moreFor1)
+		}
+		if strings.Contains(out, "sensor.e200") {
+			t.Error("the 201st entity must not be listed")
+		}
+		if !strings.Contains(out, "Total: 201") || !strings.Contains(out, "- sensor: 201") {
+			t.Errorf("counts must cover all entries, got %q", out)
+		}
+	})
+
+	t.Run("disabled entities do not count toward cap or more", func(t *testing.T) {
+		entities := summaryEntities(EntityListCap)
+		for i := range 5 {
+			entities = append(entities, homeassistant.EntityRegistryEntry{
+				EntityID: fmt.Sprintf("sensor.z%d", i), DisabledBy: "user",
+			})
+		}
+		var sb strings.Builder
+		WriteEntitiesSummary(&sb, entities, nil, false)
+		if strings.Contains(sb.String(), "more") {
+			t.Error("disabled entities must not produce a more line without include_disabled")
+		}
+		if strings.Contains(sb.String(), "sensor.z0") {
+			t.Error("disabled entities must not be listed without include_disabled")
+		}
+
+		sb.Reset()
+		WriteEntitiesSummary(&sb, entities, nil, true)
+		if !strings.Contains(sb.String(), "... and 5 more: use get_registry type=entities with limit/cursor") {
+			t.Errorf("include_disabled must count the 5 disabled as more, got tail %q", sb.String()[max(0, sb.Len()-150):])
+		}
+	})
+}
+
+func TestWriteEntitiesSummary_SortedWithNames(t *testing.T) {
+	entities := []homeassistant.EntityRegistryEntry{
+		{EntityID: "sensor.b", DeviceID: "dev1"},
+		{EntityID: "light.a", Name: "Ceiling"},
+		{EntityID: "sensor.a", DeviceID: "dev1", OriginalName: "Temp"},
+	}
+	devices := map[string]homeassistant.DeviceRegistryEntry{
+		"dev1": {ID: "dev1", Name: "Kitchen Sensor"},
+	}
+	var sb strings.Builder
+	WriteEntitiesSummary(&sb, entities, devices, false)
+	out := sb.String()
+
+	iLight := strings.Index(out, "(light.a)")
+	iSensA := strings.Index(out, "(sensor.a)")
+	iSensB := strings.Index(out, "(sensor.b)")
+	if iLight < 0 || iSensA < 0 || iSensB < 0 || iLight >= iSensA || iSensA >= iSensB {
+		t.Errorf("entity lines must appear in entity ID order, got %q", out)
+	}
+	if !strings.Contains(out, "Kitchen Sensor") {
+		t.Errorf("device name from the map must be used, got %q", out)
+	}
+	if entities[0].EntityID != "sensor.b" {
+		t.Error("input slice must not be reordered")
+	}
+}
+
+func TestWriteDevicesSummary_ListsIDs(t *testing.T) {
+	devices := []homeassistant.DeviceRegistryEntry{
+		{ID: "dev1", Name: "Kitchen Sensor", Manufacturer: "Philips"},
+		{ID: "dev2", NameByUser: "Hall", Name: "x", Manufacturer: "Philips", DisabledBy: "user"},
+	}
+	var sb strings.Builder
+	WriteDevicesSummary(&sb, devices, false)
+	out := sb.String()
+	if !strings.Contains(out, "- Kitchen Sensor (dev1)") {
+		t.Errorf("want device line with id, got %q", out)
+	}
+	if strings.Contains(out, "dev2") {
+		t.Errorf("disabled device must be hidden without include_disabled, got %q", out)
+	}
+	if !strings.Contains(out, "## Devices") || !strings.Contains(out, "By manufacturer:") {
+		t.Errorf("want header and manufacturer counts, got %q", out)
+	}
+
+	sb.Reset()
+	WriteDevicesSummary(&sb, devices, true)
+	if !strings.Contains(sb.String(), "- Hall (dev2) [disabled]") {
+		t.Errorf("include_disabled must list the disabled device, got %q", sb.String())
+	}
+}
+
+func TestNaturalRegistryFormatter_FormatAllRegistries_ListsIDs(t *testing.T) {
+	f := NewNaturalRegistryFormatter()
+	entities := []homeassistant.EntityRegistryEntry{{EntityID: "sensor.t", DeviceID: "dev1"}}
+	devices := []homeassistant.DeviceRegistryEntry{{ID: "dev1", Name: "Kitchen Sensor"}}
+	opts := RegistryOptions{Devices: map[string]homeassistant.DeviceRegistryEntry{"dev1": devices[0]}}
+
+	out, err := f.FormatAllRegistries(context.Background(), entities, devices, nil, opts)
+	if err != nil {
+		t.Fatalf("FormatAllRegistries() error = %v", err)
+	}
+	for _, want := range []string{"Kitchen Sensor (sensor.t)", "- Kitchen Sensor (dev1)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("want %q in %q", want, out)
+		}
 	}
 }

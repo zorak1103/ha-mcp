@@ -21,7 +21,7 @@ import "strings"
 //   - HA 2026.11+ names migrated into compat_name: that field is not sent over
 //     the API, so the computed name is shown instead.
 func (e *EntityRegistryEntry) DisplayName(device *DeviceRegistryEntry) string {
-	deviceName := deviceDisplayName(device)
+	deviceName := device.DisplayName()
 	if e.HasEntityName != nil {
 		if e.Name != "" {
 			return e.Name
@@ -44,9 +44,10 @@ func (e *EntityRegistryEntry) DisplayName(device *DeviceRegistryEntry) string {
 	}
 }
 
-// deviceDisplayName is the device part of an entity's name: the user-set
-// device name, else the integration's. Empty without a device.
-func deviceDisplayName(d *DeviceRegistryEntry) string {
+// DisplayName is the name a device is shown by: the user-set name_by_user,
+// else the integration's name. It is "" for a nil device or one with neither;
+// callers pick their own placeholder.
+func (d *DeviceRegistryEntry) DisplayName() string {
 	if d == nil {
 		return ""
 	}

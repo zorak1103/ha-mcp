@@ -4,11 +4,13 @@ package integration
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
 
@@ -279,4 +281,89 @@ func (s *DeviceManageIntegrationTestSuite) TestGetRegistryDevicesNaturalShowsIDs
 	verbose := getDevices(map[string]any{"type": "devices", "verbose": true, "limit": 1000})
 	wantDefault := "default name: " + defaultName
 	s.True(strings.Contains(verbose, wantDefault), "verbose get_registry type=devices should contain %q", wantDefault)
+}
+
+// TestGetRegistryEntitiesAndAllNaturalShowIDs pins issue #425: non-verbose natural
+// get_registry type=entities lists the entity ID of every entry on the page, and type=all
+// lists every enabled device ID plus the first EntityListCap enabled entity IDs (in ID order),
+// then points to type=entities paging when more exist.
+func (s *DeviceManageIntegrationTestSuite) TestGetRegistryEntitiesAndAllNaturalShowIDs() {
+	entities, err := s.Client().GetEntityRegistry(s.Context())
+	s.Require().NoError(err, "GetEntityRegistry should succeed")
+	var enabledIDs []string
+	for _, e := range entities {
+		if e.DisabledBy == "" {
+			enabledIDs = append(enabledIDs, e.EntityID)
+		}
+	}
+	if len(enabledIDs) == 0 {
+		s.T().Skip("no enabled entities available in registry")
+	}
+	sort.Strings(enabledIDs)
+
+	getRegistry := func(args map[string]any) string {
+		result := s.CallTool("get_registry", args)
+		s.Require().False(result.IsError, "get_registry should succeed: %s", resultText(result))
+		return resultText(result)
+	}
+
+	const pageSize = 20
+	page := enabledIDs[:min(pageSize, len(enabledIDs))]
+	natural := getRegistry(map[string]any{"type": "entities", "limit": pageSize})
+	var missing []string
+	for _, id := range page {
+		if !strings.Contains(natural, "("+id+")") {
+			missing = append(missing, id)
+		}
+	}
+	s.Empty(missing, "natural get_registry type=entities limit=%d must list the first enabled entity ids", pageSize)
+
+	all := getRegistry(map[string]any{"type": "all"})
+	listed := enabledIDs[:min(formatter.EntityListCap, len(enabledIDs))]
+	missing = nil
+	for _, id := range listed {
+		if !strings.Contains(all, "("+id+")") {
+			missing = append(missing, id)
+		}
+	}
+	s.Empty(missing, "natural get_registry type=all must list the first %d enabled entity ids", len(listed))
+	if len(enabledIDs) > formatter.EntityListCap {
+		moreLine := fmt.Sprintf("... and %d more: use get_registry type=entities with limit/cursor",
+			len(enabledIDs)-formatter.EntityListCap)
+		s.Contains(all, moreLine, "type=all must point to type=entities paging past the cap")
+	} else {
+		s.NotContains(all, "more: use get_registry type=entities", "type=all must not show a more line under the cap")
+	}
+
+	devices, err := s.Client().GetDeviceRegistry(s.Context())
+	s.Require().NoError(err, "GetDeviceRegistry should succeed")
+	missing = nil
+	for _, d := range devices {
+		if d.DisabledBy == "" && !strings.Contains(all, "("+d.ID+")") {
+			missing = append(missing, d.ID)
+		}
+	}
+	s.Empty(missing, "natural get_registry type=all must list every enabled device id")
+}
+
+// TestAnalyzeTargetNaturalNamesDevices pins issue #426: natural analyze_target lists a referenced
+// device as "Name (device_id)", naming it by name_by_user first, then name.
+func (s *DeviceManageIntegrationTestSuite) TestAnalyzeTargetNaturalNamesDevices() {
+	devices, err := s.Client().GetDeviceRegistry(s.Context())
+	s.Require().NoError(err, "GetDeviceRegistry should succeed")
+	var device *homeassistant.DeviceRegistryEntry
+	for i := range devices {
+		if devices[i].DisabledBy == "" && formatter.SanitizeDisplayName(devices[i].DisplayName()) != "" {
+			device = &devices[i]
+			break
+		}
+	}
+	if device == nil {
+		s.T().Skip("no enabled device with a display name in registry")
+	}
+
+	result := s.CallTool("analyze_target", map[string]any{"info": "entities", "device_id": device.ID})
+	s.Require().False(result.IsError, "analyze_target should succeed: %s", resultText(result))
+	want := fmt.Sprintf("%s (%s)", formatter.SanitizeDisplayName(device.DisplayName()), device.ID)
+	s.Contains(resultText(result), want, "natural analyze_target should list the device as %q", want)
 }

@@ -122,11 +122,19 @@ type TargetFormatter interface {
 	FormatServices(ctx context.Context, services []string) (string, error)
 
 	// FormatExtractResult formats entity extraction results.
-	FormatExtractResult(ctx context.Context, result *homeassistant.ExtractFromTargetResult) (string, error)
+	FormatExtractResult(ctx context.Context, result *homeassistant.ExtractFromTargetResult, opts TargetOptions) (string, error)
 
 	// FormatAllTargetInfo formats all target analysis combined.
 	FormatAllTargetInfo(ctx context.Context, triggers, conditions, services []string,
-		result *homeassistant.ExtractFromTargetResult) (string, error)
+		result *homeassistant.ExtractFromTargetResult, opts TargetOptions) (string, error)
+}
+
+// TargetOptions carries the lookups the natural target formatter uses to name
+// referenced devices. The zero value (nil Devices) yields bare device IDs.
+// The JSON formatter ignores it.
+type TargetOptions struct {
+	// Devices maps device ID to its registry entry.
+	Devices map[string]homeassistant.DeviceRegistryEntry
 }
 
 // New creates a new Formatter for the specified format.

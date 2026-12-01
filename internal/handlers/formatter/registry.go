@@ -50,33 +50,76 @@ func (f *NaturalRegistryFormatter) FormatEntityRegistry(
 		result.WriteString("\n")
 	}
 
-	// Verbose: list entries
 	if opts.Verbose {
 		result.WriteString("Entities:\n")
-		limit := opts.Limit
-		if limit <= 0 {
-			limit = len(entries)
-		}
-		for i, e := range entries {
-			if i >= limit {
-				fmt.Fprintf(&result, "... and %d more\n", len(entries)-limit)
-				break
-			}
-			if !opts.IncludeDisabled && e.DisabledBy != "" {
-				continue
-			}
-			f.writeEntityEntry(&result, e, opts.Devices)
-		}
+		f.writeVerboseEntityList(&result, entries, opts)
+	} else if hasListableEntity(entries, opts.IncludeDisabled) {
+		result.WriteString("Entities:\n")
+		writeCompactEntityList(&result, entries, opts)
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
 }
 
-func (f *NaturalRegistryFormatter) writeEntityEntry(
+// EntityListCap is the most entities a natural entity list shows when the
+// caller gave no explicit limit; the counts above the list cover all entries.
+const EntityListCap = 200
+
+// writeVerboseEntityList writes one detailed line per entity, stopping at
+// opts.Limit.
+func (f *NaturalRegistryFormatter) writeVerboseEntityList(
 	result *strings.Builder,
-	e homeassistant.EntityRegistryEntry,
-	devices map[string]homeassistant.DeviceRegistryEntry,
+	entries []homeassistant.EntityRegistryEntry,
+	opts RegistryOptions,
 ) {
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = len(entries)
+	}
+	for i, e := range entries {
+		if i >= limit {
+			fmt.Fprintf(result, "... and %d more\n", len(entries)-limit)
+			break
+		}
+		if !opts.IncludeDisabled && e.DisabledBy != "" {
+			continue
+		}
+		f.writeEntityEntry(result, e, opts.Devices)
+	}
+}
+
+// hasListableEntity reports whether any entry would be listed.
+func hasListableEntity(entries []homeassistant.EntityRegistryEntry, includeDisabled bool) bool {
+	return includeDisabled && len(entries) > 0 || slices.ContainsFunc(entries, func(e homeassistant.EntityRegistryEntry) bool {
+		return e.DisabledBy == ""
+	})
+}
+
+// writeCompactEntityList writes one "- Name (entity_id)" line per listable
+// entity. Without an explicit opts.Limit it stops at EntityListCap.
+func writeCompactEntityList(
+	result *strings.Builder,
+	entries []homeassistant.EntityRegistryEntry,
+	opts RegistryOptions,
+) {
+	listed := 0
+	for _, e := range entries {
+		if !opts.IncludeDisabled && e.DisabledBy != "" {
+			continue
+		}
+		if opts.Limit > 0 || listed < EntityListCap {
+			fmt.Fprintf(result, "- %s\n", entityLabel(e, opts.Devices))
+		}
+		listed++
+	}
+	if opts.Limit <= 0 && listed > EntityListCap {
+		fmt.Fprintf(result, "... and %d more: pass limit and offset (or cursor) for the rest\n", listed-EntityListCap)
+	}
+}
+
+// entityLabel returns "<sanitized display name> (<entity_id>)"; the name falls
+// back to the entity ID.
+func entityLabel(e homeassistant.EntityRegistryEntry, devices map[string]homeassistant.DeviceRegistryEntry) string {
 	var device *homeassistant.DeviceRegistryEntry
 	if d, ok := devices[e.DeviceID]; ok && e.DeviceID != "" {
 		device = &d
@@ -85,7 +128,15 @@ func (f *NaturalRegistryFormatter) writeEntityEntry(
 	if name == "" {
 		name = e.EntityID
 	}
-	fmt.Fprintf(result, "- %s (%s)", name, e.EntityID)
+	return fmt.Sprintf("%s (%s)", name, e.EntityID)
+}
+
+func (f *NaturalRegistryFormatter) writeEntityEntry(
+	result *strings.Builder,
+	e homeassistant.EntityRegistryEntry,
+	devices map[string]homeassistant.DeviceRegistryEntry,
+) {
+	result.WriteString("- " + entityLabel(e, devices))
 
 	var details []string
 	if e.Platform != "" {
@@ -145,25 +196,23 @@ func (f *NaturalRegistryFormatter) FormatDeviceRegistry(
 	if opts.Verbose || opts.EntityMap != nil {
 		f.writeVerboseDeviceList(&result, entries, opts)
 	} else {
-		f.writeCompactDeviceList(&result, entries, opts.IncludeDisabled)
+		writeCompactDeviceList(&result, entries, opts.IncludeDisabled)
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
 }
 
-// unnamedDeviceLabel names a device that has neither name_by_user nor name.
-const unnamedDeviceLabel = "Unnamed device"
+// UnnamedDeviceLabel names a device that has neither name_by_user nor name.
+const UnnamedDeviceLabel = "Unnamed device"
 
-// deviceLabel returns the name a device is shown by: name_by_user first, then
-// name, then unnamedDeviceLabel (the same name analyze_entity shows).
+// deviceLabel returns the name a device is shown by, sanitized to one line:
+// name_by_user first, then name, then UnnamedDeviceLabel when there is none or
+// it sanitizes to nothing.
 func deviceLabel(d homeassistant.DeviceRegistryEntry) string {
-	if d.NameByUser != "" {
-		return d.NameByUser
+	if name := SanitizeDisplayName(d.DisplayName()); name != "" {
+		return name
 	}
-	if d.Name != "" {
-		return d.Name
-	}
-	return unnamedDeviceLabel
+	return UnnamedDeviceLabel
 }
 
 // writeVerboseDeviceList writes one detailed line per device (plus its
@@ -192,7 +241,7 @@ func (f *NaturalRegistryFormatter) writeVerboseDeviceList(
 // writeCompactDeviceList writes one "- Name (device_id)" line per device, with
 // a "[disabled]" marker when disabled devices are included. It has no cap: the
 // handler has already paginated the entries.
-func (f *NaturalRegistryFormatter) writeCompactDeviceList(
+func writeCompactDeviceList(
 	result *strings.Builder,
 	entries []homeassistant.DeviceRegistryEntry,
 	includeDisabled bool,
@@ -278,57 +327,105 @@ func (f *NaturalRegistryFormatter) FormatAllRegistries(
 	opts RegistryOptions,
 ) (string, error) {
 	var result strings.Builder
-
-	// Entities section
-	result.WriteString("## Entities\n\n")
-	enabledEntityCount := 0
-	for _, e := range entities {
-		if e.DisabledBy == "" {
-			enabledEntityCount++
-		}
-	}
-	fmt.Fprintf(&result, "Total: %d", len(entities))
-	if !opts.IncludeDisabled {
-		fmt.Fprintf(&result, " (enabled: %d)", enabledEntityCount)
-	}
-	result.WriteString("\n\n")
-
-	domainCounts := countEntitiesByDomainNatural(entities, opts.IncludeDisabled)
-	if len(domainCounts) > 0 {
-		result.WriteString("By domain:\n")
-		writeSortedCounts(&result, domainCounts)
-		result.WriteString("\n")
-	}
-
-	// Devices section
-	result.WriteString("## Devices\n\n")
-	enabledDeviceCount := 0
-	for _, d := range devices {
-		if d.DisabledBy == "" {
-			enabledDeviceCount++
-		}
-	}
-	fmt.Fprintf(&result, "Total: %d", len(devices))
-	if !opts.IncludeDisabled {
-		fmt.Fprintf(&result, " (enabled: %d)", enabledDeviceCount)
-	}
-	result.WriteString("\n\n")
-
-	mfgCounts := countDevicesByManufacturerNatural(devices, opts.IncludeDisabled)
-	if len(mfgCounts) > 0 {
-		result.WriteString("By manufacturer:\n")
-		writeSortedCounts(&result, mfgCounts)
-		result.WriteString("\n")
-	}
-
-	// Areas section
-	result.WriteString("## Areas\n\n")
-	fmt.Fprintf(&result, "Total: %d\n\n", len(areas))
-	for _, a := range areas {
-		fmt.Fprintf(&result, "- %s (%s)\n", a.Name, a.AreaID)
-	}
-
+	WriteEntitiesSummary(&result, entities, opts.Devices, opts.IncludeDisabled)
+	WriteDevicesSummary(&result, devices, opts.IncludeDisabled)
+	WriteAreasSummary(&result, areas)
 	return strings.TrimSuffix(result.String(), "\n"), nil
+}
+
+// WriteEntitiesSummary writes the "## Entities" section of a type=all summary:
+// total, per-domain counts (both over all entries) and one
+// "- Name (entity_id)" line per listable entity in entity ID order, capped at
+// EntityListCap. devices (may be nil) supplies device names for the labels.
+func WriteEntitiesSummary(
+	out *strings.Builder,
+	entities []homeassistant.EntityRegistryEntry,
+	devices map[string]homeassistant.DeviceRegistryEntry,
+	includeDisabled bool,
+) {
+	out.WriteString("## Entities\n\n")
+	writeTotalLine(out, len(entities), countEnabled(entities, func(e homeassistant.EntityRegistryEntry) bool {
+		return e.DisabledBy == ""
+	}), includeDisabled)
+
+	if counts := countEntitiesByDomainNatural(entities, includeDisabled); len(counts) > 0 {
+		out.WriteString("By domain:\n")
+		writeSortedCounts(out, counts)
+		out.WriteString("\n")
+	}
+
+	listable := make([]homeassistant.EntityRegistryEntry, 0, len(entities))
+	for _, e := range entities {
+		if includeDisabled || e.DisabledBy == "" {
+			listable = append(listable, e)
+		}
+	}
+	if len(listable) == 0 {
+		return
+	}
+	slices.SortStableFunc(listable, func(a, b homeassistant.EntityRegistryEntry) int {
+		return cmp.Compare(a.EntityID, b.EntityID)
+	})
+
+	out.WriteString("Entities:\n")
+	for _, e := range listable[:min(len(listable), EntityListCap)] {
+		fmt.Fprintf(out, "- %s\n", entityLabel(e, devices))
+	}
+	if more := len(listable) - EntityListCap; more > 0 {
+		fmt.Fprintf(out, "... and %d more: use get_registry type=entities with limit/cursor\n", more)
+	}
+	out.WriteString("\n")
+}
+
+// WriteDevicesSummary writes the "## Devices" section of a type=all summary:
+// total, per-manufacturer counts and the compact "- Name (device_id)" list.
+func WriteDevicesSummary(out *strings.Builder, devices []homeassistant.DeviceRegistryEntry, includeDisabled bool) {
+	out.WriteString("## Devices\n\n")
+	writeTotalLine(out, len(devices), countEnabled(devices, func(d homeassistant.DeviceRegistryEntry) bool {
+		return d.DisabledBy == ""
+	}), includeDisabled)
+
+	if counts := countDevicesByManufacturerNatural(devices, includeDisabled); len(counts) > 0 {
+		out.WriteString("By manufacturer:\n")
+		writeSortedCounts(out, counts)
+		out.WriteString("\n")
+	}
+
+	var list strings.Builder
+	writeCompactDeviceList(&list, devices, includeDisabled)
+	if list.Len() > 0 {
+		out.WriteString("Devices:\n")
+		out.WriteString(list.String())
+		out.WriteString("\n")
+	}
+}
+
+// WriteAreasSummary writes the "## Areas" section of a type=all summary.
+func WriteAreasSummary(out *strings.Builder, areas []homeassistant.AreaRegistryEntry) {
+	fmt.Fprintf(out, "## Areas\n\nTotal: %d\n\n", len(areas))
+	for _, a := range areas {
+		fmt.Fprintf(out, "- %s (%s)\n", a.Name, a.AreaID)
+	}
+}
+
+// writeTotalLine writes "Total: N" plus "(enabled: M)" unless disabled
+// entries are included, followed by a blank line.
+func writeTotalLine(out *strings.Builder, total, enabled int, includeDisabled bool) {
+	fmt.Fprintf(out, "Total: %d", total)
+	if !includeDisabled {
+		fmt.Fprintf(out, " (enabled: %d)", enabled)
+	}
+	out.WriteString("\n\n")
+}
+
+func countEnabled[T any](entries []T, enabled func(T) bool) int {
+	n := 0
+	for _, e := range entries {
+		if enabled(e) {
+			n++
+		}
+	}
+	return n
 }
 
 // Helper functions for natural formatter

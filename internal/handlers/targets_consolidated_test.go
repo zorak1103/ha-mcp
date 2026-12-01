@@ -24,6 +24,9 @@ type mockConsolidatedTargetsClient struct {
 	servicesErr   error
 	extractErr    error
 
+	// deviceRegistryFn backs GetDeviceRegistry; nil reports a registry error.
+	deviceRegistryFn func(context.Context) ([]homeassistant.DeviceRegistryEntry, error)
+
 	// gotTarget and gotExpandGroup record the last GetTriggersForTarget call.
 	gotTarget      homeassistant.Target
 	gotExpandGroup *bool
@@ -36,6 +39,13 @@ func (m *mockConsolidatedTargetsClient) GetTriggersForTarget(_ context.Context, 
 		return nil, m.triggersErr
 	}
 	return m.triggers, nil
+}
+
+func (m *mockConsolidatedTargetsClient) GetDeviceRegistry(ctx context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+	if m.deviceRegistryFn == nil {
+		return nil, errors.New("device registry unavailable")
+	}
+	return m.deviceRegistryFn(ctx)
 }
 
 func (m *mockConsolidatedTargetsClient) GetConditionsForTarget(_ context.Context, _ homeassistant.Target, _ *bool) ([]string, error) {
@@ -563,7 +573,7 @@ func TestConsolidatedTargetHandlers_HandleAnalyzeTarget_All_FormatJSON(t *testin
 }
 
 // TestConsolidatedTargetHandlers_AllInfo_NaturalWithErrors covers formatSectionWithError error branch
-// and formatExtractedSectionWithError error branch via handleAllInfo (natural format).
+// and the entities-section error branch via handleAllInfo (natural format).
 func TestConsolidatedTargetHandlers_AllInfo_NaturalWithErrors(t *testing.T) {
 	t.Parallel()
 
@@ -592,7 +602,7 @@ func TestConsolidatedTargetHandlers_AllInfo_NaturalWithErrors(t *testing.T) {
 	}
 }
 
-// TestConsolidatedTargetHandlers_AllInfo_NaturalWithMissingItems covers formatMissingItems.
+// TestConsolidatedTargetHandlers_AllInfo_NaturalWithMissingItems covers the missing-references output.
 func TestConsolidatedTargetHandlers_AllInfo_NaturalWithMissingItems(t *testing.T) {
 	t.Parallel()
 
@@ -626,7 +636,7 @@ func TestConsolidatedTargetHandlers_AllInfo_NaturalWithMissingItems(t *testing.T
 	}
 }
 
-// TestConsolidatedTargetHandlers_AllInfo_NaturalNilExtracted covers nil extracted in formatExtractedSectionWithError.
+// TestConsolidatedTargetHandlers_AllInfo_NaturalNilExtracted covers a nil extract result in the entities section.
 func TestConsolidatedTargetHandlers_AllInfo_NaturalNilExtracted(t *testing.T) {
 	t.Parallel()
 
@@ -798,7 +808,7 @@ func TestConsolidatedTargetHandlers_AllInfo_WithDeviceAndAreaIDs(t *testing.T) {
 	}
 }
 
-// TestConsolidatedTargetHandlers_ExtractedWithReferencedDevicesAreas covers formatExtractedSectionWithError
+// TestConsolidatedTargetHandlers_ExtractedWithReferencedDevicesAreas covers the entities section
 // when devices and areas are referenced.
 func TestConsolidatedTargetHandlers_ExtractedWithReferencedDevicesAreas(t *testing.T) {
 	t.Parallel()
@@ -830,5 +840,134 @@ func TestConsolidatedTargetHandlers_ExtractedWithReferencedDevicesAreas(t *testi
 	content := result.Content[0].Text
 	if !strings.Contains(content, "Entities") {
 		t.Errorf("Expected content to contain 'Entities', got: %s", content)
+	}
+}
+
+// runAnalyzeTargetWithDevice runs analyze_target for a target whose extraction
+// references device "dev1" and returns the result text.
+func runAnalyzeTargetWithDevice(t *testing.T, info, format string, registry func(context.Context) ([]homeassistant.DeviceRegistryEntry, error)) (string, bool) {
+	t.Helper()
+
+	h := NewConsolidatedTargetHandlers()
+	client := &mockConsolidatedTargetsClient{
+		triggers:   []string{},
+		conditions: []string{},
+		services:   []string{},
+		extract: &homeassistant.ExtractFromTargetResult{
+			ReferencedEntities: []string{"sensor.kitchen"},
+			ReferencedDevices:  []string{"dev1"},
+		},
+		deviceRegistryFn: registry,
+	}
+
+	result, err := h.handleAnalyzeTarget(context.Background(), client, map[string]any{
+		"info":      info,
+		"entity_id": []any{"sensor.kitchen"},
+		"format":    format,
+	})
+	if err != nil {
+		t.Fatalf("handleAnalyzeTarget() error = %v", err)
+	}
+	if result == nil || len(result.Content) == 0 {
+		t.Fatal("expected result content")
+	}
+	return result.Content[0].Text, result.IsError
+}
+
+func kitchenDeviceRegistry(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+	return []homeassistant.DeviceRegistryEntry{{ID: "dev1", NameByUser: "Kitchen Sensor"}}, nil
+}
+
+func TestConsolidatedTargetHandlers_Entities_NaturalDeviceNames(t *testing.T) {
+	t.Parallel()
+
+	content, isErr := runAnalyzeTargetWithDevice(t, "entities", "natural", kitchenDeviceRegistry)
+	if isErr {
+		t.Fatalf("unexpected error result: %s", content)
+	}
+	if !strings.Contains(content, "- Kitchen Sensor (dev1)") {
+		t.Errorf("expected named device line, got: %s", content)
+	}
+}
+
+func TestConsolidatedTargetHandlers_AllInfo_NaturalDeviceNames(t *testing.T) {
+	t.Parallel()
+
+	content, isErr := runAnalyzeTargetWithDevice(t, "all", "natural", kitchenDeviceRegistry)
+	if isErr {
+		t.Fatalf("unexpected error result: %s", content)
+	}
+	if !strings.Contains(content, "- Kitchen Sensor (dev1)") {
+		t.Errorf("expected named device line, got: %s", content)
+	}
+}
+
+func TestConsolidatedTargetHandlers_NaturalDeviceRegistryError(t *testing.T) {
+	t.Parallel()
+
+	failing := func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+		return nil, errors.New("registry down")
+	}
+	for _, info := range []string{"entities", "all"} {
+		t.Run(info, func(t *testing.T) {
+			t.Parallel()
+
+			content, isErr := runAnalyzeTargetWithDevice(t, info, "natural", failing)
+			if isErr {
+				t.Fatalf("a registry error must not fail the tool: %s", content)
+			}
+			if !strings.Contains(content, "- dev1\n") && !strings.HasSuffix(content, "- dev1") {
+				t.Errorf("expected bare device id line, got: %s", content)
+			}
+			if strings.Contains(content, "(dev1)") {
+				t.Errorf("did not expect a named device line, got: %s", content)
+			}
+		})
+	}
+}
+
+func TestConsolidatedTargetHandlers_JSONSkipsDeviceRegistry(t *testing.T) {
+	t.Parallel()
+
+	forbidden := func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+		t.Error("GetDeviceRegistry must not be called for JSON output")
+		return kitchenDeviceRegistry(context.Background())
+	}
+	for _, info := range []string{"entities", "all"} {
+		t.Run(info, func(t *testing.T) {
+			content, isErr := runAnalyzeTargetWithDevice(t, info, "json", forbidden)
+			if isErr {
+				t.Fatalf("unexpected error result: %s", content)
+			}
+		})
+	}
+}
+
+func TestConsolidatedTargetHandlers_NoDevicesSkipsDeviceRegistry(t *testing.T) {
+	t.Parallel()
+
+	h := NewConsolidatedTargetHandlers()
+	client := &mockConsolidatedTargetsClient{
+		triggers:   []string{},
+		conditions: []string{},
+		services:   []string{},
+		extract: &homeassistant.ExtractFromTargetResult{
+			ReferencedEntities: []string{"sensor.kitchen"},
+		},
+		deviceRegistryFn: func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+			t.Error("GetDeviceRegistry must not be called without referenced devices")
+			return nil, nil
+		},
+	}
+
+	for _, info := range []string{"entities", "all"} {
+		result, err := h.handleAnalyzeTarget(context.Background(), client, map[string]any{
+			"info":      info,
+			"entity_id": []any{"sensor.kitchen"},
+			"format":    "natural",
+		})
+		if err != nil || result == nil || result.IsError {
+			t.Fatalf("info=%s: unexpected result %v, err %v", info, result, err)
+		}
 	}
 }

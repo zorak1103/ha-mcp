@@ -64,3 +64,23 @@ func TestEntityRegistryEntry_HasEntityNamePresence(t *testing.T) {
 		t.Errorf("HasEntityName = %v, want non-nil false", present.HasEntityName)
 	}
 }
+
+func TestDeviceRegistryEntry_DisplayName(t *testing.T) {
+	tests := []struct {
+		name   string
+		device *DeviceRegistryEntry
+		want   string
+	}{
+		{"nil device", nil, ""},
+		{"name_by_user wins", &DeviceRegistryEntry{Name: "TS0201", NameByUser: "Kitchen Sensor"}, "Kitchen Sensor"},
+		{"integration name", &DeviceRegistryEntry{Name: "TS0201"}, "TS0201"},
+		{"unnamed", &DeviceRegistryEntry{}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.device.DisplayName(); got != tt.want {
+				t.Errorf("DisplayName() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

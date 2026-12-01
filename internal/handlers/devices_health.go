@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
@@ -147,7 +148,7 @@ func detectDisabledDevice(device homeassistant.DeviceRegistryEntry, filter map[s
 	}
 	return []DeviceHealthIssue{{
 		DeviceID:     device.ID,
-		Name:         device.Name,
+		Name:         device.DisplayName(),
 		Category:     deviceCategoryDisabled,
 		Details:      fmt.Sprintf("disabled by %s", device.DisabledBy),
 		Manufacturer: device.Manufacturer,
@@ -168,7 +169,7 @@ func detectOrphanedConfigEntries(
 		if _, found := configEntryMap[ceID]; !found {
 			issues = append(issues, DeviceHealthIssue{
 				DeviceID:     device.ID,
-				Name:         device.Name,
+				Name:         device.DisplayName(),
 				Category:     deviceCategoryOrphanedConfigEntry,
 				Details:      fmt.Sprintf("references non-existent config entry %s", ceID),
 				Manufacturer: device.Manufacturer,
@@ -192,7 +193,7 @@ func detectConfigEntryErrors(
 		if ce, found := configEntryMap[ceID]; found && ce.State != "loaded" {
 			issues = append(issues, DeviceHealthIssue{
 				DeviceID:     device.ID,
-				Name:         device.Name,
+				Name:         device.DisplayName(),
 				Category:     deviceCategoryConfigEntryError,
 				Details:      fmt.Sprintf("config entry %s has state %s", ceID, ce.State),
 				Manufacturer: device.Manufacturer,
@@ -212,7 +213,7 @@ func detectNoEntities(
 	}
 	return []DeviceHealthIssue{{
 		DeviceID:     device.ID,
-		Name:         device.Name,
+		Name:         device.DisplayName(),
 		Category:     deviceCategoryNoEntities,
 		Details:      "no entities reference this device",
 		Manufacturer: device.Manufacturer,
@@ -225,7 +226,7 @@ func detectNoConfigEntries(device homeassistant.DeviceRegistryEntry, filter map[
 	}
 	return []DeviceHealthIssue{{
 		DeviceID:     device.ID,
-		Name:         device.Name,
+		Name:         device.DisplayName(),
 		Category:     deviceCategoryNoConfigEntries,
 		Details:      "device has no config entries",
 		Manufacturer: device.Manufacturer,
@@ -304,6 +305,15 @@ func formatDeviceHealthReportJSON(report DeviceHealthReport) (*mcp.ToolsCallResu
 	}, nil
 }
 
+// healthIssueDisplayName renders an issue name on one line for natural output,
+// falling back to the unnamed-device label when the device has no name.
+func healthIssueDisplayName(issue DeviceHealthIssue) string {
+	if name := formatter.SanitizeDisplayName(issue.Name); name != "" {
+		return name
+	}
+	return formatter.UnnamedDeviceLabel
+}
+
 func formatDeviceHealthReportNatural(report DeviceHealthReport) (*mcp.ToolsCallResult, error) {
 	var sb strings.Builder
 
@@ -354,7 +364,7 @@ func formatDeviceHealthReportNatural(report DeviceHealthReport) (*mcp.ToolsCallR
 
 		fmt.Fprintf(&sb, "### %s (%d)\n", categoryNames[cat], len(issues))
 		for _, issue := range issues {
-			fmt.Fprintf(&sb, "- **%s** (`%s`)", issue.Name, issue.DeviceID)
+			fmt.Fprintf(&sb, "- **%s** (`%s`)", healthIssueDisplayName(issue), issue.DeviceID)
 			if issue.Manufacturer != "" {
 				fmt.Fprintf(&sb, " [%s]", issue.Manufacturer)
 			}

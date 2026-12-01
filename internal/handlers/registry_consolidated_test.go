@@ -395,6 +395,13 @@ func TestConsolidatedRegistryHandlers_HandleGetRegistry_All(t *testing.T) {
 	if !strings.Contains(content, "light: 1") {
 		t.Error("Expected content to contain 'light: 1' domain count")
 	}
+	// type=all lists the IDs a caller needs for follow-up calls
+	if !strings.Contains(content, "(light.test1)") {
+		t.Errorf("Expected content to list entity ID light.test1, got %q", content)
+	}
+	if !strings.Contains(content, "- Device 1 (dev1)") {
+		t.Errorf("Expected content to list device ID dev1, got %q", content)
+	}
 
 	// Should contain devices section with manufacturer summary
 	if !strings.Contains(content, "## Devices") {
@@ -410,6 +417,35 @@ func TestConsolidatedRegistryHandlers_HandleGetRegistry_All(t *testing.T) {
 	}
 	if !strings.Contains(content, "Living Room") {
 		t.Error("Expected content to contain 'Living Room' area name")
+	}
+}
+
+func TestConsolidatedRegistryHandlers_HandleGetRegistry_All_DeviceRegistryError(t *testing.T) {
+	t.Parallel()
+
+	h := NewConsolidatedRegistryHandlers()
+	client := &mockConsolidatedRegistryClient{
+		entityRegistry: []homeassistant.EntityRegistryEntry{{EntityID: "light.test1", DeviceID: "dev1"}},
+		deviceErr:      errors.New("boom"),
+		areaRegistry:   []homeassistant.AreaRegistryEntry{{AreaID: "area1", Name: "Living Room"}},
+	}
+
+	result, err := h.handleGetRegistry(context.Background(), client, map[string]any{"type": "all"})
+	if err != nil {
+		t.Fatalf("handleGetRegistry() error = %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("handleGetRegistry() returned error: %v", result.Content)
+	}
+	content := result.Content[0].Text
+	if !strings.Contains(content, "(light.test1)") {
+		t.Errorf("entity IDs must still be listed without the device registry, got %q", content)
+	}
+	if !strings.Contains(content, "Devices: Error -") {
+		t.Errorf("want 'Devices: Error -' line, got %q", content)
+	}
+	if !strings.Contains(content, "## Areas") {
+		t.Errorf("areas section must still render, got %q", content)
 	}
 }
 
@@ -583,6 +619,12 @@ func TestConsolidatedRegistryHandlers_HandleGetRegistry_Entities_FormatNatural(t
 	// Should contain domain breakdown
 	if !strings.Contains(content, "By Domain") {
 		t.Errorf("Expected natural output to contain domain breakdown, got: %s", content[:min(500, len(content))])
+	}
+	// Non-verbose output still lists the entity IDs (#425)
+	for _, id := range []string{"light.test1", "sensor.test2"} {
+		if !strings.Contains(content, id) {
+			t.Errorf("Expected non-verbose natural output to list %s, got: %s", id, content[:min(500, len(content))])
+		}
 	}
 }
 
