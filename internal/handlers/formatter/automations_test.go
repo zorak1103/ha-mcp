@@ -1239,9 +1239,16 @@ func TestNaturalAutomationFormatter_FormatList_UnavailableNotEnabled(t *testing.
 		if strings.Contains(got, "(enabled)") {
 			t.Errorf("verbose list must not label an unavailable automation enabled, got:\n%s", got)
 		}
+		wantPrefix := "1 automations (0 enabled, 0 disabled, 1 unavailable)\n"
+		if !strings.HasPrefix(got, wantPrefix) {
+			t.Errorf("verbose summary: want prefix %q, got:\n%s", wantPrefix, got)
+		}
+		if strings.Contains(got, "Unavailable (") {
+			t.Errorf("verbose list must not add an Unavailable section, got:\n%s", got)
+		}
 	})
 
-	t.Run("non-verbose unchanged (guard)", func(t *testing.T) {
+	t.Run("non-verbose lists unavailable", func(t *testing.T) {
 		t.Parallel()
 
 		f := &NaturalAutomationFormatter{now: goldenNow}
@@ -1249,9 +1256,50 @@ func TestNaturalAutomationFormatter_FormatList_UnavailableNotEnabled(t *testing.
 		if err != nil {
 			t.Fatalf("FormatList() error = %v", err)
 		}
-		want := "1 automations (0 enabled, 1 disabled)\n\nBy mode: single: 1\n"
+		want := "1 automations (0 enabled, 0 disabled, 1 unavailable)\n\nBy mode: single: 1\n\nUnavailable (1):\n- Broken"
 		if got != want {
 			t.Errorf("FormatList() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("non-verbose mixed", func(t *testing.T) {
+		t.Parallel()
+
+		mixed := []homeassistant.Automation{
+			{EntityID: "automation.a", State: "on", FriendlyName: "A"},
+			{EntityID: "automation.b", State: "off", FriendlyName: "B"},
+			{EntityID: "automation.c", State: "unavailable", FriendlyName: "C"},
+			{EntityID: "automation.d", State: "", FriendlyName: "Dee"},
+		}
+		f := &NaturalAutomationFormatter{now: goldenNow}
+		got, err := f.FormatList(context.Background(), mixed, nil, AutomationListOptions{})
+		if err != nil {
+			t.Fatalf("FormatList() error = %v", err)
+		}
+		want := "4 automations (1 enabled, 1 disabled, 2 unavailable)\n\nBy mode: single: 4\n\n" +
+			"Disabled (1):\n- B\n\nUnavailable (2):\n- C\n- Dee (state unknown)"
+		if got != want {
+			t.Errorf("FormatList() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("no unavailable keeps the summary", func(t *testing.T) {
+		t.Parallel()
+
+		plain := []homeassistant.Automation{
+			{EntityID: "automation.a", State: "on", FriendlyName: "A"},
+			{EntityID: "automation.b", State: "off", FriendlyName: "B"},
+		}
+		f := &NaturalAutomationFormatter{now: goldenNow}
+		got, err := f.FormatList(context.Background(), plain, nil, AutomationListOptions{})
+		if err != nil {
+			t.Fatalf("FormatList() error = %v", err)
+		}
+		if !strings.HasPrefix(got, "2 automations (1 enabled, 1 disabled)\n") {
+			t.Errorf("summary changed, got:\n%s", got)
+		}
+		if strings.Contains(got, "unavailable") {
+			t.Errorf("list without unavailable automations mentions unavailable, got:\n%s", got)
 		}
 	})
 }
