@@ -61,12 +61,7 @@ func RegisterUpdateTools(registry *mcp.Registry) {
 					Description: "Create backup before installing (default: true).",
 					Default:     true,
 				},
-				"format": {
-					Type:        "string",
-					Description: "Output format: 'natural' (default, human-readable) or 'json' (structured JSON).",
-					Enum:        []string{"natural", "json"},
-					Default:     "natural",
-				},
+				"format": formatParamSchema(""),
 			},
 			Required: []string{"action"},
 		},
@@ -132,7 +127,7 @@ func (h *UpdateHandlers) handleListUpdates(ctx context.Context, client homeassis
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(updates, "", "  ")
+		jsonData, err := json.Marshal(updates)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal updates: %v", err)), nil
 		}
@@ -164,7 +159,7 @@ func (h *UpdateHandlers) handleReleaseNotes(ctx context.Context, client homeassi
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(response, "", "  ")
+		jsonData, err := json.Marshal(response)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal release notes: %v", err)), nil
 		}

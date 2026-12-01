@@ -107,11 +107,7 @@ func (h *AnalysisHandlers) analyzeEntityTool() mcp.Tool {
 					Type:        "boolean",
 					Description: "If true, include recent state history (last 24 hours). Default: false",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{"natural", formatJSON},
-					Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-				},
+				"format": formatParamSchema(""),
 				"verbose": {
 					Type:        "boolean",
 					Description: "If true, include per-reference config excerpts showing how the entity is used (trigger state values, condition states, action services). Default: false",
@@ -134,11 +130,7 @@ func (h *AnalysisHandlers) getEntityDependenciesTool() mcp.Tool {
 					Type:        "string",
 					Description: "The automation or script entity ID (e.g., 'automation.my_automation', 'script.my_script')",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{"natural", formatJSON},
-					Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-				},
+				"format": formatParamSchema(""),
 			},
 			Required: []string{attrEntityID},
 		},
@@ -308,7 +300,7 @@ func (h *AnalysisHandlers) handleAnalyzeEntity(ctx context.Context, client homea
 	}
 
 	// JSON format
-	output, err := json.MarshalIndent(analysis, "", "  ")
+	output, err := json.Marshal(analysis)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{mcp.NewTextContent(fmt.Sprintf("Error formatting analysis: %v", err))},
@@ -893,7 +885,7 @@ func (h *AnalysisHandlers) handleGetEntityDependencies(ctx context.Context, clie
 	}
 
 	// JSON format
-	output, err := json.MarshalIndent(deps, "", "  ")
+	output, err := json.Marshal(deps)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{mcp.NewTextContent(fmt.Sprintf("Error formatting dependencies: %v", err))},

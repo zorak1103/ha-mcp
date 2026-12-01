@@ -165,11 +165,7 @@ Actions:
 					Type:        "object",
 					Description: "Variables to pass when executing the script",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{"natural", "json"},
-					Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-				},
+				"format":     formatParamSchema(""),
 				"operations": patchOperationsSchema(),
 				"dry_run":    dryRunSchema(),
 			},
@@ -201,11 +197,7 @@ func (h *ScriptHandlers) callServiceTool() mcp.Tool {
 					Type:        schemaTypeObject,
 					Description: "HA-standard service target with entity_id, device_id, area_id, floor_id and/or label_id (e.g., {\"area_id\": \"kitchen\"}). Merged into 'data' and wins on a key clash. State-change confirmation only follows entity_id.",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{"natural", "json"},
-					Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-				},
+				"format": formatParamSchema(""),
 				"return_response": {
 					Type:        "boolean",
 					Description: "Set true for response-type services (e.g., weather.get_forecasts or recorder.get_statistics). Returns the response payload and skips state-change polling; response-type calls may also mutate state, so no state-change confirmation is included. Default false. HA rejects true for services without responses and rejects its absence for services that require one.",
@@ -1029,7 +1021,6 @@ func (h *ScriptHandlers) handleCallService(ctx context.Context, client homeassis
 
 	// Wait for state changes and build diff summary
 	diffs, allChanged := waitForStateChanges(ctx, client, snapshots)
-	stateSummary := formatStateDiffs(diffs, !allChanged)
 
 	f := formatter.New(format)
 	output, err := f.FormatServiceSuccess(ctx, domain, service, targets, data)
@@ -1037,7 +1028,56 @@ func (h *ScriptHandlers) handleCallService(ctx context.Context, client homeassis
 		return errorResult(fmt.Sprintf("Error formatting result: %v", err)), nil
 	}
 
-	return successResult(output + stateSummary), nil
+	if format == formatter.FormatJSON {
+		res, err := serviceSuccessJSON(output, diffs, !allChanged)
+		if err != nil {
+			return errorResult(fmt.Sprintf("Error formatting result: %v", err)), nil
+		}
+		return res, nil
+	}
+	return successResult(output + formatStateDiffs(diffs, !allChanged)), nil
+}
+
+// stateChangeJSON is one confirmed state change in call_service's json output.
+type stateChangeJSON struct {
+	EntityID string `json:"entity_id"`
+	OldState string `json:"old_state"`
+	NewState string `json:"new_state"`
+}
+
+// serviceSuccessJSON keeps call_service's json result one JSON document: confirmed state
+// changes become its state_changes field, unconfirmed ones a separate WARNING block.
+func serviceSuccessJSON(output string, diffs []stateDiff, timedOut bool) (*mcp.ToolsCallResult, error) {
+	var changes []stateChangeJSON
+	var unconfirmed []string
+	for _, d := range diffs {
+		if d.Changed {
+			changes = append(changes, stateChangeJSON{EntityID: d.EntityID, OldState: d.OldState, NewState: d.NewState})
+		} else {
+			unconfirmed = append(unconfirmed, d.EntityID)
+		}
+	}
+
+	if len(changes) > 0 {
+		dec := json.NewDecoder(strings.NewReader(output))
+		dec.UseNumber() // keep large integers in the service data exact
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("decoding service result: %w", err)
+		}
+		doc["state_changes"] = changes
+		body, err := json.Marshal(doc)
+		if err != nil {
+			return nil, fmt.Errorf("encoding service result: %w", err)
+		}
+		output = string(body)
+	}
+
+	var warning string
+	if timedOut && len(unconfirmed) > 0 {
+		warning = "state change not confirmed within timeout for: " + strings.Join(unconfirmed, ", ")
+	}
+	return appendResultWarning(successResult(output), warning), nil
 }
 
 // extractEntityTargets extracts entity IDs from the data map.

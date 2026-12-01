@@ -125,7 +125,7 @@ func (h *ServiceHandlers) handleFilteredDomain(services []homeassistant.Service,
 		details[name] = detail
 	}
 
-	output, err := json.MarshalIndent(details, "", "  ")
+	output, err := json.Marshal(details)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -135,10 +135,9 @@ func (h *ServiceHandlers) handleFilteredDomain(services []homeassistant.Service,
 		}, nil
 	}
 
-	summary := fmt.Sprintf("Domain '%s' has %d service(s)", found.Domain, len(found.Services))
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{
-			mcp.NewTextContent(summary + "\n\n" + string(output)),
+			mcp.NewTextContent(string(output)),
 		},
 	}, nil
 }
@@ -165,7 +164,7 @@ func (h *ServiceHandlers) handleCompactServices(services []homeassistant.Service
 		return cmp.Compare(a.Domain, b.Domain)
 	})
 
-	output, err := json.MarshalIndent(compact, "", "  ")
+	output, err := json.Marshal(compact)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -175,10 +174,9 @@ func (h *ServiceHandlers) handleCompactServices(services []homeassistant.Service
 		}, nil
 	}
 
-	summary := fmt.Sprintf("Found %d service domain(s). Use 'domain' parameter to get detailed service info.", len(compact))
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{
-			mcp.NewTextContent(summary + "\n\n" + string(output)),
+			mcp.NewTextContent(string(output)),
 		},
 	}, nil
 }

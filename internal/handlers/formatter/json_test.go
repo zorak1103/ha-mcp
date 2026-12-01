@@ -3,6 +3,7 @@ package formatter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -260,5 +261,40 @@ func TestJSONFormatter_FormatError(t *testing.T) {
 	// Should have message
 	if parsed["message"] != "connection refused" {
 		t.Errorf("FormatError() message = %v, want %q", parsed["message"], "connection refused")
+	}
+}
+
+func TestJSONFormatter_CompactOutput(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := NewJSONFormatter()
+	entities := []homeassistant.Entity{
+		{EntityID: "light.a", State: "on", Attributes: map[string]any{"friendly_name": "A", "brightness": 255}},
+		{EntityID: "light.b", State: "off"},
+	}
+	history := []homeassistant.HistoryEntry{{EntityID: "light.a", State: "on", LastChanged: 1700000000}}
+
+	outputs := map[string]func() (string, error){
+		"entities compact": func() (string, error) { return f.FormatEntities(ctx, entities, EntityListOptions{}) },
+		"entities verbose": func() (string, error) { return f.FormatEntities(ctx, entities, EntityListOptions{Verbose: true}) },
+		"history":          func() (string, error) { return f.FormatHistory(ctx, "light.a", history, HistoryOptions{}) },
+		"service success": func() (string, error) {
+			return f.FormatServiceSuccess(ctx, "light", "turn_on", []string{"light.a"}, map[string]any{"brightness": 255})
+		},
+		"error": func() (string, error) { return f.FormatError(ctx, errors.New("boom")), nil },
+	}
+	for name, run := range outputs {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			out, err := run()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !json.Valid([]byte(out)) || strings.Contains(out, "\n") {
+				t.Errorf("want one compact JSON document, got:\n%s", out)
+			}
+		})
 	}
 }

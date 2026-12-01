@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -123,7 +125,7 @@ func TestHandleManageDashboard(t *testing.T) {
 				}
 			},
 			wantErr:     false,
-			wantContain: "0 dashboards",
+			wantContain: `"count":0`,
 		},
 		{
 			name: "list - multiple dashboards",
@@ -197,7 +199,7 @@ func TestHandleManageDashboard(t *testing.T) {
 				}
 			},
 			wantErr:     false,
-			wantContain: "Found 1 views",
+			wantContain: `"title":"Overview"`,
 		},
 		{
 			name: "get - specific dashboard by url_path",
@@ -239,7 +241,7 @@ func TestHandleManageDashboard(t *testing.T) {
 				}
 			},
 			wantErr:     false,
-			wantContain: "Found 1 view(s) matching 'overview'",
+			wantContain: `"path":"overview"`,
 		},
 		{
 			name: "get - verbose mode",
@@ -258,7 +260,7 @@ func TestHandleManageDashboard(t *testing.T) {
 				}
 			},
 			wantErr:     false,
-			wantContain: "Lovelace configuration with 1 views",
+			wantContain: `"title":"Home"`,
 		},
 		{
 			name: "get - API error",
@@ -1494,7 +1496,7 @@ func TestHandleManageDashboard_Find(t *testing.T) {
 			},
 			// Searches both the default ("") dashboard and the listed "lovelace" one.
 			wantError:    false,
-			wantContains: []string{"Found 2 match(es)", "views/0/sections/0/cards/0/cards/0/chips/1/entity"},
+			wantContains: []string{"views/0/sections/0/cards/0/cards/0/chips/1/entity"},
 		},
 		{
 			name: "find - explicit url_path skips dashboard listing",
@@ -1516,7 +1518,7 @@ func TestHandleManageDashboard_Find(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"Found 1 match"},
+			wantContains: []string{"views/0/sections/0/cards/0/cards/0/chips/1/entity"},
 		},
 		{
 			name: "find - no matches",
@@ -1567,7 +1569,7 @@ func TestHandleManageDashboard_Find(t *testing.T) {
 			wantContains: []string{"Could not search any dashboard", "default", "lovelace", "ws timeout"},
 		},
 		{
-			name: "find - some dashboard fetches fail, success message includes warning",
+			name: "find - some dashboard fetches fail, hits stay pure JSON (warning block: TestDashboardFind_JSONScanFailureWarning)",
 			args: map[string]any{
 				"action": "find",
 				"search": "device_tracker.example_phone",
@@ -1583,8 +1585,9 @@ func TestHandleManageDashboard_Find(t *testing.T) {
 					return deepCopyMap(nestedConfig), nil
 				}
 			},
-			wantError:    false,
-			wantContains: []string{"Found 1 match", "could not be scanned: lovelace (ws timeout)"},
+			wantError:       false,
+			wantContains:    []string{"views/0/sections/0/cards/0/cards/0/chips/1/entity"},
+			wantNotContains: []string{"could not be scanned"},
 		},
 	}
 
@@ -1650,7 +1653,7 @@ func TestHandleManageDashboard_TargetResolution(t *testing.T) {
 			name:         "get - dashboard_id resolves to its url_path",
 			args:         map[string]any{"action": "get", "dashboard_id": "leak_sensors", "verbose": true},
 			setupMock:    expectTarget("leak-sensors", false),
-			wantContains: []string{"Lovelace configuration"},
+			wantContains: []string{`"views"`},
 		},
 		{
 			name:         "patch - dashboard_id resolves to its url_path",
@@ -1682,13 +1685,13 @@ func TestHandleManageDashboard_TargetResolution(t *testing.T) {
 					return baseConfig(), nil
 				}
 			},
-			wantContains: []string{"Found 1 match"},
+			wantContains: []string{`"path":"`},
 		},
 		{
 			name:         "get - dashboard_id and matching url_path agree",
 			args:         map[string]any{"action": "get", "dashboard_id": "leak_sensors", "url_path": "leak-sensors", "verbose": true},
 			setupMock:    expectTarget("leak-sensors", false),
-			wantContains: []string{"Lovelace configuration"},
+			wantContains: []string{`"views"`},
 		},
 		{
 			name:         "patch - unknown dashboard_id is refused, nothing written",
@@ -1748,7 +1751,7 @@ func TestHandleManageDashboard_TargetResolution(t *testing.T) {
 			name:         "get - no target still reads the default dashboard",
 			args:         map[string]any{"action": "get", "verbose": true},
 			setupMock:    expectTarget("", false),
-			wantContains: []string{"Lovelace configuration"},
+			wantContains: []string{`"views"`},
 		},
 		{
 			name:         "patch - no target still patches the default dashboard",
@@ -1843,4 +1846,171 @@ func TestCreateDashboard_InitDelayHonorsContext(t *testing.T) {
 	if elapsed >= 200*time.Millisecond {
 		t.Errorf("create took %v with a canceled ctx, want < 200ms (init delay must honor ctx)", elapsed)
 	}
+}
+
+// runDashboardJSON runs manage_dashboard and returns the result after checking block 1 is pure JSON.
+func runDashboardJSON(ctx context.Context, t *testing.T, client *UniversalMockClient, args map[string]any) (*mcp.ToolsCallResult, string) {
+	t.Helper()
+	result, err := NewDashboardHandlers().handleManageDashboard(ctx, client, args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return result, pureJSONText(t, result)
+}
+
+func dashboardConfigWithViews() map[string]any {
+	return map[string]any{
+		"title": "Home",
+		"views": []any{
+			map[string]any{"title": "Overview", "path": "overview", "cards": []any{map[string]any{"type": "entities"}}},
+			map[string]any{"title": "Lights", "path": "lights"},
+		},
+	}
+}
+
+func TestDashboardList_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		ListDashboardsFn: func(context.Context) ([]homeassistant.DashboardEntry, error) {
+			return []homeassistant.DashboardEntry{{ID: "d1", URLPath: "energy", Title: "Energy", Mode: "storage"}}, nil
+		},
+	}
+	_, text := runDashboardJSON(context.Background(), t, client, map[string]any{"action": "list", "format": "json"})
+	if fields := jsonObjectFields(t, text); fields["count"] != "1" {
+		t.Errorf("count = %s, want 1", fields["count"])
+	}
+}
+
+func TestDashboardGet_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		GetLovelaceConfigFn: func(context.Context, string) (map[string]any, error) { return dashboardConfigWithViews(), nil },
+	}
+
+	t.Run("compact views", func(t *testing.T) {
+		t.Parallel()
+
+		_, text := runDashboardJSON(context.Background(), t, client, map[string]any{"action": "get"})
+		var views []map[string]any
+		if err := json.Unmarshal([]byte(text), &views); err != nil || len(views) != 2 {
+			t.Errorf("got %s, want an array of 2 compact views", text)
+		}
+	})
+
+	t.Run("verbose", func(t *testing.T) {
+		t.Parallel()
+
+		_, text := runDashboardJSON(context.Background(), t, client, map[string]any{"action": "get", "verbose": true})
+		if fields := jsonObjectFields(t, text); fields["title"] != `"Home"` {
+			t.Errorf("verbose get must return the whole config, got %s", text)
+		}
+	})
+}
+
+func TestDashboardViewFilter_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		GetLovelaceConfigFn: func(context.Context, string) (map[string]any, error) { return dashboardConfigWithViews(), nil },
+	}
+	_, text := runDashboardJSON(context.Background(), t, client, map[string]any{"action": "get", "view": "overview"})
+	var views []map[string]any
+	if err := json.Unmarshal([]byte(text), &views); err != nil || len(views) != 1 || views[0]["path"] != "overview" {
+		t.Errorf("got %s, want only the overview view", text)
+	}
+}
+
+func TestDashboardCreate_JSONLayoutInitFailure(t *testing.T) {
+	t.Parallel()
+
+	created := &homeassistant.DashboardEntry{ID: "lovelace-test", URLPath: "test-dashboard", Title: "Test Dashboard", Mode: "storage"}
+	args := map[string]any{"action": "create", "url_path": "test-dashboard", "title": "Test Dashboard", "mode": "storage", "format": "json"}
+	newClient := func(saveErr error) *UniversalMockClient {
+		return &UniversalMockClient{
+			CreateDashboardFn: func(context.Context, homeassistant.DashboardConfig) (*homeassistant.DashboardEntry, error) {
+				return created, nil
+			},
+			SaveLovelaceConfigFn: func(context.Context, string, map[string]any) error { return saveErr },
+		}
+	}
+
+	t.Run("layout save fails", func(t *testing.T) {
+		t.Parallel()
+
+		// A canceled ctx skips the init delay; the mock fails the save regardless.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		result, text := runDashboardJSON(ctx, t, newClient(errors.New("storage locked")), args)
+		if fields := jsonObjectFields(t, text); fields["url_path"] != `"test-dashboard"` {
+			t.Errorf("block 1 must be the dashboard, got %s", text)
+		}
+		if len(result.Content) != 2 {
+			t.Fatalf("len(Content) = %d, want 2 (JSON + WARNING)", len(result.Content))
+		}
+		warning := result.Content[1].Text
+		if !strings.HasPrefix(warning, "WARNING: ") || !strings.Contains(warning, "Could not initialize default layout") ||
+			!strings.Contains(warning, "storage locked") {
+			t.Errorf("warning block = %q", warning)
+		}
+	})
+
+	t.Run("layout save succeeds", func(t *testing.T) {
+		t.Parallel()
+
+		result, _ := runDashboardJSON(context.Background(), t, newClient(nil), args)
+		if len(result.Content) != 1 {
+			t.Errorf("len(Content) = %d, want 1", len(result.Content))
+		}
+	})
+}
+
+func TestDashboardFind_JSONScanFailureWarning(t *testing.T) {
+	t.Parallel()
+
+	newClient := func(config map[string]any) *UniversalMockClient {
+		return &UniversalMockClient{
+			ListDashboardsFn: func(context.Context) ([]homeassistant.DashboardEntry, error) {
+				return []homeassistant.DashboardEntry{{URLPath: "broken"}}, nil
+			},
+			GetLovelaceConfigFn: func(_ context.Context, urlPath string) (map[string]any, error) {
+				if urlPath == "broken" {
+					return nil, errors.New("config unreadable")
+				}
+				return config, nil
+			},
+		}
+	}
+	withHit := map[string]any{"views": []any{map[string]any{"cards": []any{map[string]any{"type": "tile", "entity": "light.desk"}}}}}
+
+	t.Run("hit plus failed scan", func(t *testing.T) {
+		t.Parallel()
+
+		result, text := runDashboardJSON(context.Background(), t, newClient(withHit), map[string]any{"action": "find", "search": "light.desk"})
+		var hits []map[string]any
+		if err := json.Unmarshal([]byte(text), &hits); err != nil || len(hits) != 1 {
+			t.Errorf("block 1 = %s, want one hit", text)
+		}
+		if len(result.Content) != 2 {
+			t.Fatalf("len(Content) = %d, want 2 (JSON + WARNING)", len(result.Content))
+		}
+		want := "WARNING: " + formatScanFailureWarning([]ScanOutcome{{Source: "broken", Err: errors.New("config unreadable")}})
+		if got := result.Content[1].Text; got != want || strings.Contains(got, "WARNING: WARNING") {
+			t.Errorf("warning block = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("no hit keeps prose", func(t *testing.T) {
+		t.Parallel()
+
+		result, err := NewDashboardHandlers().handleManageDashboard(context.Background(), newClient(map[string]any{"views": []any{}}),
+			map[string]any{"action": "find", "search": "light.desk"})
+		if err != nil || result.IsError {
+			t.Fatalf("unexpected failure: %v %+v", err, result)
+		}
+		if text := result.Content[0].Text; !strings.HasPrefix(text, `No matches for "light.desk" in any dashboard`) {
+			t.Errorf("no-hit result = %q", text)
+		}
+	})
 }

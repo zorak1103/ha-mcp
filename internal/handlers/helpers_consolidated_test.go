@@ -4177,7 +4177,7 @@ func TestManageHelper_GetDetails(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"\"delay_off\"", "\"minutes\": 3", "\"device_id\": \"dev123\""},
+			wantContains: []string{"\"delay_off\"", "\"minutes\":3", "\"device_id\":\"dev123\""},
 		},
 		{
 			name: "get_details for non-template sensor (no enrichment)",
@@ -4415,7 +4415,7 @@ func TestManageHelper_GetDetails_TemplateSubtypeDomains(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"\"availability_template\": \"{{ true }}\"", "\"device_id\": \"dev1\"", "\"state\": \"off\""},
+			wantContains: []string{"\"availability_template\":\"{{ true }}\"", "\"device_id\":\"dev1\"", "\"state\":\"off\""},
 		},
 	}
 
@@ -4882,7 +4882,7 @@ func TestManageHelper_GetDetails_TemplateLight_StateVsStateTemplate(t *testing.T
 				}
 			},
 			wantError:    false,
-			wantContains: []string{`"state": "on"`, `"state_template": "{{ is_state('switch.wrapped', 'on') }}"`},
+			wantContains: []string{`"state":"on"`, `"state_template":"{{ is_state('switch.wrapped', 'on') }}"`},
 		},
 	}
 

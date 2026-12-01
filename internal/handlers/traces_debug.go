@@ -101,7 +101,7 @@ func (h *TraceHandlers) handleDebugTrace(ctx context.Context, client homeassista
 	}
 
 	if format == formatJSON {
-		jsonData, marshalErr := json.MarshalIndent(report, "", "  ")
+		jsonData, marshalErr := json.Marshal(report)
 		if marshalErr != nil {
 			return errorResult(fmt.Sprintf("failed to marshal debug report: %v", marshalErr)), nil
 		}

@@ -391,7 +391,7 @@ func (f *JSONScriptFormatter) FormatList(
 		})
 	}
 
-	data, err := json.MarshalIndent(compact, "", "  ")
+	data, err := json.Marshal(compact)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal scripts: %w", err)
 	}
@@ -403,7 +403,7 @@ func (f *JSONScriptFormatter) FormatDetail(
 	_ context.Context,
 	script homeassistant.Script,
 ) (string, error) {
-	data, err := json.MarshalIndent(script, "", "  ")
+	data, err := json.Marshal(script)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal script: %w", err)
 	}

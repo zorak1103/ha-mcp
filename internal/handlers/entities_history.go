@@ -19,10 +19,14 @@ type historySection struct {
 	exists bool
 }
 
-// historySectionJSON is one entity's block in the multi-entity json output.
+// historySectionJSON is one entity's block in the json output: the whole document for one
+// entity, one array element per entity for several.
 type historySectionJSON struct {
 	EntityID string `json:"entity_id"`
 	Entries  any    `json:"entries"`
+	// TotalCount counts the entity's rows after the state filter and before the limit cut.
+	TotalCount int  `json:"total_count"`
+	NotFound   bool `json:"not_found,omitempty"`
 }
 
 // handleHistory handles mode=history requests (adapted from handleGetHistory).
@@ -136,44 +140,30 @@ func formatHistorySectionNatural(ctx context.Context, section historySection, pa
 	return output, nil
 }
 
-// formatHistorySectionsJSON renders the json format: a summary, a blank line, then the entries.
-// A single entity keeps the original bare array; several entities become an array of
-// {entity_id, entries} objects in request order.
+// formatHistorySectionsJSON renders the json format as one JSON document and nothing else: a
+// single entity is one historySectionJSON object, several are an array of them in request order.
 func formatHistorySectionsJSON(sections []historySection, params *historyParams) (string, error) {
-	if len(sections) == 1 {
-		output, err := formatHistoryOutput(sections[0].result.entries, params.verbose)
-		if err != nil {
-			return "", err
-		}
-		summary := buildHistorySummary(sections[0].entityID, sections[0].result, params.stateFilter, params.verbose)
-		return summary + "\n\n" + string(output), nil
-	}
-
 	blocks := make([]historySectionJSON, 0, len(sections))
-	lines := make([]string, 0, len(sections))
 	for _, section := range sections {
 		entries := section.result.entries
 		if entries == nil {
 			entries = []homeassistant.HistoryEntry{} // an array per entity, never null
 		}
 		blocks = append(blocks, historySectionJSON{
-			EntityID: section.entityID,
-			Entries:  historyEntriesView(entries, params.verbose),
+			EntityID:   section.entityID,
+			Entries:    historyEntriesView(entries, params.verbose),
+			TotalCount: section.result.totalCount,
+			NotFound:   !section.exists,
 		})
-		line := historySummaryLine(section.entityID, section.result, params.stateFilter)
-		if !section.exists {
-			line += " (entity not found in Home Assistant)"
-		}
-		lines = append(lines, line)
 	}
 
-	output, err := json.MarshalIndent(blocks, "", "  ")
+	var data any = blocks
+	if len(blocks) == 1 {
+		data = blocks[0]
+	}
+	output, err := json.Marshal(data)
 	if err != nil {
 		return "", err
 	}
-	summary := strings.Join(lines, "\n")
-	if !params.verbose {
-		summary += VerboseHint
-	}
-	return summary + "\n\n" + string(output), nil
+	return string(output), nil
 }

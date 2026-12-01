@@ -3724,3 +3724,61 @@ func TestManageScript_LossyReorderSave_PollsReload(t *testing.T) {
 		})
 	}
 }
+
+func TestCallService_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+	args := map[string]any{"domain": "light", "service": "turn_on", "data": map[string]any{"entity_id": "light.a"}, "format": "json"}
+	client := func(flips bool) *mockScriptClient {
+		var called atomic.Bool
+		return &mockScriptClient{
+			callServiceFn: func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
+				called.Store(true)
+				return nil, nil
+			},
+			getStateFn: func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+				state := "off"
+				if flips && called.Load() {
+					state = "on"
+				}
+				return &homeassistant.Entity{EntityID: entityID, State: state}, nil
+			},
+		}
+	}
+
+	t.Run("confirmed change is a field", func(t *testing.T) {
+		t.Parallel()
+
+		result, err := NewScriptHandlers().handleCallService(ctx, client(true), args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		fields := jsonObjectFields(t, pureJSONText(t, result))
+		want := compactJSON(t, `[{"entity_id":"light.a","old_state":"off","new_state":"on"}]`)
+		if fields["state_changes"] != want {
+			t.Errorf("state_changes = %s, want %s", fields["state_changes"], want)
+		}
+		if len(result.Content) != 1 {
+			t.Errorf("len(Content) = %d, want 1", len(result.Content))
+		}
+	})
+
+	t.Run("unconfirmed change is a WARNING block", func(t *testing.T) {
+		t.Parallel()
+
+		result, err := NewScriptHandlers().handleCallService(ctx, client(false), args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, has := jsonObjectFields(t, pureJSONText(t, result))["state_changes"]; has {
+			t.Error("no confirmed change, so no state_changes field")
+		}
+		if len(result.Content) != 2 {
+			t.Fatalf("len(Content) = %d, want 2 (JSON + WARNING)", len(result.Content))
+		}
+		if got, want := result.Content[1].Text, "WARNING: state change not confirmed within timeout for: light.a"; got != want {
+			t.Errorf("warning = %q, want %q", got, want)
+		}
+	})
+}

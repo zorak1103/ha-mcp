@@ -254,11 +254,7 @@ Trigger shape: legacy types (state, numeric_state, ...) use flat keys (entity_id
 					Type:        "string",
 					Description: "Pagination cursor from previous response (for list action)",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{"natural", formatJSON},
-					Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-				},
+				"format":     formatParamSchema("action=schema always returns JSON."),
 				"operations": patchOperationsSchema(),
 				"dry_run":    dryRunSchema(),
 			},
@@ -385,12 +381,7 @@ func formatJSONPaginatedAutomations(ctx context.Context, client homeassistant.Cl
 	} else {
 		items, _ = buildCompactAutomationOutput(paginated.Items)
 	}
-	response := buildPaginatedAutomationResponse(paginated, items)
-	summary := BuildPaginationSummary(paginated.Pagination, "automations")
-	if !verbose {
-		summary += VerboseHint
-	}
-	return successResult(summary + "\n\n" + string(response)), nil
+	return successResult(string(buildPaginatedAutomationResponse(paginated, items))), nil
 }
 
 // formatNaturalPaginationNote formats pagination note for natural output.
@@ -1089,7 +1080,7 @@ func buildCompactAutomationOutput(automations []homeassistant.Automation) ([]byt
 			LastTriggered: auto.LastTriggered,
 		})
 	}
-	return json.MarshalIndent(compact, "", "  ")
+	return json.Marshal(compact)
 }
 
 // buildVerboseAutomationOutput formats automations with full config as JSON.
@@ -1117,7 +1108,7 @@ func buildVerboseAutomationOutput(
 		verboseList = append(verboseList, entry)
 	}
 
-	return json.MarshalIndent(verboseList, "", "  ")
+	return json.Marshal(verboseList)
 }
 
 // buildAutomationFiltersMap creates a map of filter values for pagination hash.
@@ -1145,7 +1136,7 @@ func buildPaginatedAutomationResponse(paginated PaginatedResponse[homeassistant.
 		Items:      itemsOutput,
 		Pagination: paginated.Pagination,
 	}
-	result, _ := json.MarshalIndent(response, "", "  ")
+	result, _ := json.Marshal(response)
 	return result
 }
 

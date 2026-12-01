@@ -5,7 +5,6 @@ package integration
 import (
 	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,17 +24,15 @@ func TestLogbookToolDispatch(t *testing.T) {
 }
 
 // logbookEntityIDs returns the entity_id of every entry in a get_logbook
-// entries-mode result ("summary\n\n{json}").
+// entries-mode result (one pure JSON document).
 func (s *LogbookToolDispatchTestSuite) logbookEntityIDs(text string) []string {
-	_, body, ok := strings.Cut(text, "\n\n")
-	s.Require().True(ok, "expected a summary followed by a JSON body, got: %s", text)
-
+	body := text
 	var parsed struct {
 		Entries []struct {
 			EntityID string `json:"entity_id"`
 		} `json:"entries"`
 	}
-	s.Require().NoError(json.Unmarshal([]byte(body), &parsed), "parsing logbook JSON")
+	s.Require().NoError(json.Unmarshal([]byte(body), &parsed), "logbook JSON must be one pure document: %s", body)
 
 	ids := make([]string, 0, len(parsed.Entries))
 	for _, e := range parsed.Entries {
@@ -100,7 +97,7 @@ func (s *LogbookToolDispatchTestSuite) TestGetLogbookEntityIDsFiltersToRequested
 		time.Sleep(500 * time.Millisecond)
 	}
 
-	s.Contains(text, "for 2 entities", "summary should name the entity count")
+	s.True(json.Valid([]byte(text)), "the result must be one pure JSON document: %s", text)
 	for _, id := range seen {
 		s.Contains([]string{idA, idB}, id, "entry for unrequested entity %q returned", id)
 	}

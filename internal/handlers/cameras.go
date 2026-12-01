@@ -43,12 +43,7 @@ func RegisterCameraTools(registry *mcp.Registry) {
 					Type:        "string",
 					Description: "Camera entity ID (e.g., 'camera.front_door').",
 				},
-				"format": {
-					Type:        "string",
-					Description: "Output format: 'natural' (default, human-readable) or 'json' (structured JSON). Note: snapshot always returns image content.",
-					Enum:        []string{"natural", "json"},
-					Default:     "natural",
-				},
+				"format": formatParamSchema("Snapshot always returns image content."),
 			},
 			Required: []string{"action", attrEntityID},
 		},
@@ -115,7 +110,7 @@ func (h *CameraHandlers) handleStream(ctx context.Context, client homeassistant.
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(streamInfo, "", "  ")
+		jsonData, err := json.Marshal(streamInfo)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal stream info: %v", err)), nil
 		}

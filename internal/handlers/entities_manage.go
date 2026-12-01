@@ -117,11 +117,7 @@ func (h *EntityManageHandlers) buildEntityManageSchema() mcp.JSONSchema {
 				Type:        "string",
 				Description: "New entity ID for renaming (update only, must be in format 'domain.object_id')",
 			},
-			"format": {
-				Type:        "string",
-				Description: "Output format: 'natural' (human-readable, default) or 'json' (structured)",
-				Enum:        []string{"natural", "json"},
-			},
+			"format": formatParamSchema(""),
 		},
 		Required: []string{"action"},
 	}

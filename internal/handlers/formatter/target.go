@@ -228,7 +228,7 @@ func (f *JSONTargetFormatter) FormatTriggers(_ context.Context, triggers []strin
 	if triggers == nil {
 		triggers = []string{}
 	}
-	data, err := json.MarshalIndent(triggers, "", "  ")
+	data, err := json.Marshal(triggers)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal triggers: %w", err)
 	}
@@ -240,7 +240,7 @@ func (f *JSONTargetFormatter) FormatConditions(_ context.Context, conditions []s
 	if conditions == nil {
 		conditions = []string{}
 	}
-	data, err := json.MarshalIndent(conditions, "", "  ")
+	data, err := json.Marshal(conditions)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal conditions: %w", err)
 	}
@@ -252,7 +252,7 @@ func (f *JSONTargetFormatter) FormatServices(_ context.Context, services []strin
 	if services == nil {
 		services = []string{}
 	}
-	data, err := json.MarshalIndent(services, "", "  ")
+	data, err := json.Marshal(services)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal services: %w", err)
 	}
@@ -268,7 +268,7 @@ func (f *JSONTargetFormatter) FormatExtractResult(
 	if result == nil {
 		result = &homeassistant.ExtractFromTargetResult{}
 	}
-	data, err := json.MarshalIndent(result, "", "  ")
+	data, err := json.Marshal(result)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal extract result: %w", err)
 	}
@@ -302,7 +302,7 @@ func (f *JSONTargetFormatter) FormatAllTargetInfo(
 		"entities":   result,
 	}
 
-	data, err := json.MarshalIndent(combined, "", "  ")
+	data, err := json.Marshal(combined)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal target info: %w", err)
 	}

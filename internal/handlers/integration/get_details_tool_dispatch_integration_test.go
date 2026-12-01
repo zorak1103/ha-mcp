@@ -209,7 +209,7 @@ func (s *GetDetailsRemediationTestSuite) TestGetDetailsTemplateLight() {
 	})
 	jsonText := resultText(jsonResult)
 	s.Require().False(jsonResult.IsError, "get_details(json) on template_light should succeed, got: %s", jsonText)
-	s.Contains(jsonText, `"state": "off"`, "the entity's real runtime state must survive in JSON too")
+	s.Contains(jsonText, `"state":"off"`, "the entity's real runtime state must survive in JSON too")
 	s.Contains(jsonText, `"state_template"`, "the configured state template should be surfaced separately in JSON")
 }
 
@@ -352,6 +352,6 @@ func (s *GetDetailsRemediationTestSuite) TestGetDetailsGroupEntityIDCollision() 
 	})
 	jsonText := resultText(jsonResult)
 	s.Require().False(jsonResult.IsError, "get_details(json) on light group should succeed, got: %s", jsonText)
-	s.Contains(jsonText, `"entity_id": "`+groupEntityID+`"`, "entity_id must not be overwritten by the member-list attribute")
+	s.Contains(jsonText, `"entity_id":"`+groupEntityID+`"`, "entity_id must not be overwritten by the member-list attribute")
 	s.Contains(jsonText, `"members"`, "member list must be rescued under members")
 }

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -512,5 +513,57 @@ func TestConfigEntryList_RejectsNonStringDomain(t *testing.T) {
 		},
 		{name: "empty domain means no filter", args: map[string]any{"action": "list", "domain": ""}},
 		{name: "empty array domain means no filter", args: map[string]any{"action": "list", "domain": []any{}}},
+	})
+}
+
+func TestConfigEntries_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	entry := homeassistant.ConfigEntryFull{EntryID: "e1", Domain: "hue", Title: "Hue Bridge", State: "loaded"}
+	run := func(t *testing.T, client *UniversalMockClient, args map[string]any) string {
+		t.Helper()
+		result, err := NewConfigEntryHandlers().handleManageConfigEntry(context.Background(), client, args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return pureJSONText(t, result)
+	}
+
+	t.Run("list", func(t *testing.T) {
+		t.Parallel()
+
+		client := &UniversalMockClient{
+			GetConfigEntriesFn: func(context.Context, string) ([]homeassistant.ConfigEntryFull, error) {
+				return []homeassistant.ConfigEntryFull{entry}, nil
+			},
+		}
+		var got []map[string]any
+		text := run(t, client, map[string]any{"action": "list", "domain": "hue", "format": "json"})
+		if err := json.Unmarshal([]byte(text), &got); err != nil || len(got) != 1 {
+			t.Errorf("got %s, want one entry", text)
+		}
+	})
+
+	t.Run("empty list", func(t *testing.T) {
+		t.Parallel()
+
+		client := &UniversalMockClient{
+			GetConfigEntriesFn: func(context.Context, string) ([]homeassistant.ConfigEntryFull, error) { return nil, nil },
+		}
+		if text := run(t, client, map[string]any{"action": "list", "format": "json"}); compactJSON(t, text) != "[]" {
+			t.Errorf("got %s, want []", text)
+		}
+	})
+
+	t.Run("get", func(t *testing.T) {
+		t.Parallel()
+
+		client := &UniversalMockClient{
+			GetConfigEntryFn: func(context.Context, string) (*homeassistant.ConfigEntryFull, error) { return &entry, nil },
+		}
+		fields := jsonObjectFields(t, run(t, client, map[string]any{"action": "get", "entry_id": "e1", "format": "json"}))
+		if fields["title"] != `"Hue Bridge"` || fields["domain"] != `"hue"` {
+			t.Errorf("fields = %v, want title and domain in the JSON", fields)
+		}
 	})
 }

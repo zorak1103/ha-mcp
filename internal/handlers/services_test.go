@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -136,7 +137,7 @@ func TestServiceHandlers_HandleListServices(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"Found 0 service domain(s)"},
+			wantContains: []string{"[]"},
 		},
 		{
 			name: "API error",
@@ -215,5 +216,43 @@ func TestListServices_RejectsNonStringDomain(t *testing.T) {
 		},
 		{name: "empty domain means no filter", args: map[string]any{"domain": ""}},
 		{name: "empty array domain means no filter", args: map[string]any{"domain": []any{}}},
+	})
+}
+
+func TestListServices_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		GetServicesFn: func(context.Context) ([]homeassistant.Service, error) {
+			return []homeassistant.Service{
+				{Domain: "light", Services: map[string]homeassistant.ServiceDefinition{"turn_on": {}, "turn_off": {}}},
+			}, nil
+		},
+	}
+	run := func(t *testing.T, args map[string]any) string {
+		t.Helper()
+		result, err := NewServiceHandlers().handleListServices(context.Background(), client, args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return pureJSONText(t, result)
+	}
+
+	t.Run("domain detail", func(t *testing.T) {
+		t.Parallel()
+
+		if fields := jsonObjectFields(t, run(t, map[string]any{"domain": "light"})); len(fields) != 2 {
+			t.Errorf("fields = %v, want turn_on and turn_off", fields)
+		}
+	})
+
+	t.Run("compact list", func(t *testing.T) {
+		t.Parallel()
+
+		var got []map[string]any
+		text := run(t, map[string]any{})
+		if err := json.Unmarshal([]byte(text), &got); err != nil || len(got) != 1 {
+			t.Errorf("got %s, want one domain", text)
+		}
 	})
 }

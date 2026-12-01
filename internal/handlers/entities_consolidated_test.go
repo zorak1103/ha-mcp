@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -519,7 +520,7 @@ func TestQueryEntities_History(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"20.0", "21.0", "22.0", "Found 3 history entries"},
+			wantContains: []string{"20.0", "21.0", "22.0", `"total_count":3`},
 		},
 		{
 			name: "history with hours",
@@ -530,7 +531,7 @@ func TestQueryEntities_History(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"Found 3 history entries"},
+			wantContains: []string{`"total_count":3`},
 		},
 		{
 			name: "history with state filter",
@@ -541,7 +542,7 @@ func TestQueryEntities_History(t *testing.T) {
 				}
 			},
 			wantError:       false,
-			wantContains:    []string{"21.0", "filtered by state='21.0'"},
+			wantContains:    []string{"21.0", `"total_count":1`},
 			wantNotContains: []string{"20.0", "22.0"},
 		},
 		{
@@ -553,7 +554,7 @@ func TestQueryEntities_History(t *testing.T) {
 				}
 			},
 			wantError:       false,
-			wantContains:    []string{"Showing 2 of 3", "21.0", "22.0"},
+			wantContains:    []string{`"total_count":3`, "21.0", "22.0"},
 			wantNotContains: []string{"20.0"},
 		},
 		{
@@ -666,9 +667,10 @@ func TestHandleHistory_SingleEntityOutputPinned(t *testing.T) {
 	rfc := func(ts int64) string { return time.Unix(ts, 0).Format(time.RFC3339) }
 
 	tests := []struct {
-		name string
-		args map[string]any
-		want string
+		name   string
+		args   map[string]any
+		isJSON bool // the first block must be one pure, compact JSON document
+		want   string
 	}{
 		{
 			name: "natural",
@@ -685,36 +687,20 @@ func TestHandleHistory_SingleEntityOutputPinned(t *testing.T) {
 				minute(lc2) + " → 21.0",
 		},
 		{
-			name: "json compact",
-			args: map[string]any{"format": "json"},
-			want: "Found 2 history entries for sensor.temp (use verbose=true for full details)\n\n" +
-				"[\n" +
-				"  {\n    \"state\": \"20.5\",\n    \"last_changed\": \"" + rfc(lc1) + "\"\n  },\n" +
-				"  {\n    \"state\": \"21.0\",\n    \"last_changed\": \"" + rfc(lc2) + "\"\n  }\n" +
-				"]",
+			name:   "json compact",
+			args:   map[string]any{"format": "json"},
+			isJSON: true,
+			want: `{"entity_id":"sensor.temp","entries":[` +
+				`{"state":"20.5","last_changed":"` + rfc(lc1) + `"},` +
+				`{"state":"21.0","last_changed":"` + rfc(lc2) + `"}],"total_count":2}`,
 		},
 		{
-			name: "json verbose",
-			args: map[string]any{"format": "json", "verbose": true},
-			want: `Found 2 history entries for sensor.temp
-
-[
-  {
-    "entity_id": "sensor.temp",
-    "s": "20.5",
-    "a": {
-      "friendly_name": "Living Room Temp",
-      "unit_of_measurement": "°C"
-    },
-    "lc": 1700000000
-  },
-  {
-    "entity_id": "sensor.temp",
-    "s": "21.0",
-    "lc": 1700003600,
-    "lu": 1700003600
-  }
-]`,
+			name:   "json verbose",
+			args:   map[string]any{"format": "json", "verbose": true},
+			isJSON: true,
+			want: `{"entity_id":"sensor.temp","entries":[` +
+				`{"entity_id":"sensor.temp","s":"20.5","a":{"friendly_name":"Living Room Temp","unit_of_measurement":"°C"},"lc":1700000000},` +
+				`{"entity_id":"sensor.temp","s":"21.0","lc":1700003600,"lu":1700003600}],"total_count":2}`,
 		},
 	}
 
@@ -743,7 +729,11 @@ func TestHandleHistory_SingleEntityOutputPinned(t *testing.T) {
 			if len(result.Content) != 1 {
 				t.Fatalf("len(Content) = %d, want 1", len(result.Content))
 			}
-			if got := result.Content[0].Text; got != tt.want {
+			got := result.Content[0].Text
+			if tt.isJSON {
+				got = pureJSONText(t, result)
+			}
+			if got != tt.want {
 				t.Errorf("output mismatch\ngot:\n%s\nwant:\n%s", got, tt.want)
 			}
 		})
@@ -1820,4 +1810,110 @@ func TestQueryEntitiesHistory_RejectsNonStringTimeBounds(t *testing.T) {
 			args: map[string]any{"mode": "history", "entity_id": "sensor.x", "start_time": []any{}},
 		},
 	})
+}
+
+// runQueryEntitiesJSON runs query_entities with format=json and returns the pure JSON block.
+func runQueryEntitiesJSON(t *testing.T, client *UniversalMockClient, args map[string]any) string {
+	t.Helper()
+	full := map[string]any{"format": "json"}
+	maps.Copy(full, args)
+	result, err := NewConsolidatedEntityQueryHandlers().handleQueryEntities(context.Background(), client, full)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return pureJSONText(t, result)
+}
+
+func TestQueryEntitiesCurrent_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		GetStatesFn: func(context.Context) ([]homeassistant.Entity, error) {
+			return []homeassistant.Entity{testEntity("light.a", "on"), testEntity("light.b", "off"), testEntity("light.c", "on")}, nil
+		},
+	}
+
+	t.Run("paginated", func(t *testing.T) {
+		t.Parallel()
+
+		fields := jsonObjectFields(t, runQueryEntitiesJSON(t, client, map[string]any{"mode": modeCurrent, "limit": float64(2)}))
+		var items []map[string]any
+		if err := json.Unmarshal([]byte(fields["items"]), &items); err != nil || len(items) != 2 {
+			t.Errorf("items = %s, want 2 entries", fields["items"])
+		}
+		var page PaginationMetadata
+		if err := json.Unmarshal([]byte(fields["pagination"]), &page); err != nil || page.Total != 3 || !page.HasMore {
+			t.Errorf("pagination = %s, want total 3 and has_more", fields["pagination"])
+		}
+	})
+
+	t.Run("unpaginated", func(t *testing.T) {
+		t.Parallel()
+
+		var items []map[string]any
+		text := runQueryEntitiesJSON(t, client, map[string]any{"mode": modeCurrent})
+		if err := json.Unmarshal([]byte(text), &items); err != nil || len(items) != 3 {
+			t.Errorf("got %s, want a bare array of 3 entities", text)
+		}
+	})
+}
+
+func TestQueryEntitiesStatistics_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	meanVal := 100.5
+	stats := []homeassistant.StatisticsResult{
+		{StatisticID: "sensor.energy", Start: 1704067200, Mean: &meanVal},
+		{StatisticID: "sensor.energy", Start: 1704070800, Mean: &meanVal},
+	}
+	clientWith := func(rows []homeassistant.StatisticsResult) *UniversalMockClient {
+		return &UniversalMockClient{
+			GetStatisticsFn: func(context.Context, []string, string) ([]homeassistant.StatisticsResult, error) {
+				return rows, nil
+			},
+		}
+	}
+	args := map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}, "limit": float64(1)}
+
+	t.Run("paginated", func(t *testing.T) {
+		t.Parallel()
+
+		fields := jsonObjectFields(t, runQueryEntitiesJSON(t, clientWith(stats), args))
+		var items []map[string]any
+		if err := json.Unmarshal([]byte(fields["items"]), &items); err != nil || len(items) != 1 {
+			t.Errorf("items = %s, want 1 entry", fields["items"])
+		}
+		var page PaginationMetadata
+		if err := json.Unmarshal([]byte(fields["pagination"]), &page); err != nil || page.Total != 2 || !page.HasMore {
+			t.Errorf("pagination = %s, want total 2 and has_more", fields["pagination"])
+		}
+	})
+
+	t.Run("no statistics", func(t *testing.T) {
+		t.Parallel()
+
+		fields := jsonObjectFields(t, runQueryEntitiesJSON(t, clientWith(nil), args))
+		if fields["items"] != "[]" {
+			t.Errorf("items = %s, want []", fields["items"])
+		}
+	})
+}
+
+func TestQueryEntitiesCurrent_JSONIsCompact(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		GetStatesFn: func(context.Context) ([]homeassistant.Entity, error) {
+			return []homeassistant.Entity{testEntity("light.a", "on"), testEntity("light.b", "off")}, nil
+		},
+	}
+	for _, args := range []map[string]any{
+		{"mode": modeCurrent},
+		{"mode": modeCurrent, "limit": float64(1)},
+		{"mode": modeCurrent, "verbose": true},
+	} {
+		if text := runQueryEntitiesJSON(t, client, args); strings.Contains(text, "\n") {
+			t.Errorf("args %v: JSON must be compact, got:\n%s", args, text)
+		}
+	}
 }

@@ -99,11 +99,7 @@ func (h *StatisticsHandlers) manageStatisticsTool() mcp.Tool {
 					Description: "Optional pagination cursor from a previous action=list/validate response's next_cursor, " +
 						"to fetch the next page. Overrides limit/offset.",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{formatNatural, formatJSON},
-					Description: "Output format for action=list/validate: 'natural' for readable text (default), 'json' for structured JSON; ignored for action=clear",
-				},
+				"format": formatParamSchema("Applies to action=list and action=validate; ignored for action=clear."),
 				"dry_run": {
 					Type: "boolean",
 					Description: "For action=clear only: if true, preview which requested ids are present in the recorder database " +
@@ -633,7 +629,7 @@ func formatStatisticListJSON(page PaginatedResponse[homeassistant.StatisticMeta]
 		Truncated:  page.Pagination.HasMore,
 		NextCursor: page.Pagination.NextCursor,
 	}
-	b, err := json.MarshalIndent(resp, "", "  ")
+	b, err := json.Marshal(resp)
 	if err != nil {
 		return "", err
 	}
@@ -768,7 +764,7 @@ func formatValidateJSON(
 		Truncated:      summary.Truncated,
 		NextCursor:     summary.Pagination.NextCursor,
 	}
-	b, err := json.MarshalIndent(resp, "", "  ")
+	b, err := json.Marshal(resp)
 	if err != nil {
 		return "", err
 	}

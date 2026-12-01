@@ -82,11 +82,7 @@ Safe fields that can be updated:
 					Items:       &mcp.JSONSchema{Type: "string"},
 				},
 				"label_mode": arrayModeSchema("labels"),
-				"format": {
-					Type:        "string",
-					Description: "Output format: 'natural' (human-readable, default) or 'json' (structured)",
-					Enum:        []string{"natural", "json"},
-				},
+				"format":     formatParamSchema(""),
 			},
 			Required: []string{"action"},
 		},

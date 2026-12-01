@@ -354,10 +354,10 @@ Most tools support two output formats via the `format` parameter:
 - **`natural` (default)**: LLM-optimized natural language output for better readability and reduced token usage
   - Example: `"Living Room Light is on at 80% brightness. Changed 2h ago."`
 
-- **`json`**: Structured JSON output for backward compatibility and programmatic access
-  - Example: `{"entity_id": "light.living_room", "state": "on", "attributes": {"brightness": 204, ...}}`
+- **`json`**: Structured JSON output for programmatic access. Read and list actions return one compact JSON document (no indentation, no prose before or after it) as the first text block, so it parses as-is; a warning about a degraded success (e.g. a dashboard created without its default layout, a `call_service` state change not confirmed in time) follows as a separate `WARNING: ...` text block. Most write actions answer in text whatever the format. Every tool's `format` description names the size limit below.
+  - Example: `{"entity_id":"light.living_room","state":"on","attributes":{"brightness":204,...}}`
 
-**Tools with format support**: `analyze_entity`, `analyze_target`, `call_service` (response-type payloads are complete in JSON; natural output is bounded with an overflow note), `find_references`, `get_entity_dependencies`, `get_logbook`, `get_registry`, `get_state`, `manage_area`, `manage_automation`, `manage_blueprint`, `manage_calendar`, `manage_camera`, `manage_config_entry`, `manage_dashboard`, `manage_device`, `manage_entity`, `manage_floor`, `manage_hacs`, `manage_helper`, `manage_label`, `manage_person`, `manage_scene`, `manage_script`, `manage_statistics`, `manage_system_log`, `manage_tag`, `manage_todo`, `manage_trace`, `manage_update`, `manage_zone`, `query_devices`, `query_entities`
+**Tools with format support**: `analyze_entity`, `analyze_target`, `call_service` (with `format=json` an ordinary call reports confirmed state changes as a `state_changes` field, `[{"entity_id", "old_state", "new_state"}]`; response-type payloads are complete in JSON; natural output is bounded with an overflow note), `find_references`, `get_entity_dependencies`, `get_logbook`, `get_registry`, `get_state`, `manage_area`, `manage_automation`, `manage_blueprint`, `manage_calendar`, `manage_camera`, `manage_config_entry`, `manage_dashboard`, `manage_device`, `manage_entity`, `manage_floor`, `manage_hacs`, `manage_helper`, `manage_label`, `manage_person`, `manage_scene`, `manage_script`, `manage_statistics`, `manage_system_log`, `manage_tag`, `manage_todo`, `manage_trace`, `manage_update`, `manage_zone`, `query_devices`, `query_entities`
 
 ### JSON size fallback
 
@@ -468,7 +468,7 @@ Pagination: `query_entities` (modes `current`, `statistics`), `get_registry` (ty
 
 ### Get History for Several Entities
 
-`entity_ids` is the multi-entity alternative to `entity_id` (supplying both is an error). The output has one section per entity in request order; `state` and `limit` apply to each entity separately. With `format=json` a single entity keeps the bare array, several entities return an array of `{"entity_id", "entries"}` objects.
+`entity_ids` is the multi-entity alternative to `entity_id` (supplying both is an error). The output has one section per entity in request order; `state` and `limit` apply to each entity separately. With `format=json` the result is one JSON document: a single entity returns one `{"entity_id", "entries", "total_count", "not_found"}` object, several entities return an array of these objects. `total_count` is the entity's row count after `state` and before the `limit` cut (always present); `not_found: true` appears only for an entity Home Assistant does not know.
 
 ```json
 {
@@ -492,7 +492,7 @@ The state column never shows an attribute-only change (a thermostat's `preset_mo
 
 - It asks HA for every state update, so it works for any domain. Without it HA keeps attribute-only updates only for `climate`, `device_tracker`, `humidifier`, `thermostat` and `water_heater`.
 - `limit` counts changes (default 50, newest kept, with a "Showing N of M" notice). A truncated list drops the start row; its first change carries the value before it as `old`.
-- `format=json` returns `{"at", "start", "old", "new"}` objects (a bare array for one entity, `{"entity_id", "changes"}` objects for several); `old`/`new` are omitted when the attribute was absent, maps and lists are rendered as compact JSON cut to 80 characters.
+- `format=json` returns one JSON document: a `{"entity_id", "changes", "total_count", "not_found", "attribute_missing"}` object for one entity, an array of these objects for several. `changes` holds `{"at", "start", "old", "new"}` rows, `total_count` counts the changes without the start row before the `limit` cut, `not_found: true` marks an unknown entity and `attribute_missing: true` an entity whose rows never carry the attribute; `old`/`new` are omitted when the attribute was absent, maps and lists are rendered as compact JSON cut to 80 characters.
 - An attribute that never appears in the range is reported as a note, not an error. It may not exist on the entity, or HA's recorder may not store it: integrations exclude some attributes from history (an `input_number`'s `min`/`max`/`step`/`mode`, a climate's `preset_modes`/`hvac_modes`), and those can never be reported. `attribute` cannot be combined with `state`.
 - The logbook cannot answer this: HA's logbook only records changes of the state value, so `get_logbook` never lists attribute-only changes.
 

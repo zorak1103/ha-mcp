@@ -87,11 +87,7 @@ func (h *SkillHandlers) getSkillTool() mcp.Tool {
 					Type:        "string",
 					Description: "Skill slug to read (required for action=read). Use action=list to discover valid slugs.",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{formatNatural, formatJSON},
-					Description: "Output format: 'natural' for readable text (default), 'json' for structured data",
-				},
+				"format": formatParamSchema(""),
 			},
 			Required: []string{"action"},
 		},
@@ -153,7 +149,7 @@ func (h *SkillHandlers) handleSkillListJSON() (*mcp.ToolsCallResult, error) {
 			URI:         m.URI(),
 		})
 	}
-	b, err := json.MarshalIndent(entries, "", "  ")
+	b, err := json.Marshal(entries)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{mcp.NewTextContent(fmt.Sprintf("error formatting catalog: %v", err))},
@@ -210,7 +206,7 @@ func (h *SkillHandlers) handleSkillReadJSON(slug, body string) (*mcp.ToolsCallRe
 		URI:         meta.URI(),
 		Content:     body,
 	}
-	b, err := json.MarshalIndent(r, "", "  ")
+	b, err := json.Marshal(r)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{mcp.NewTextContent(fmt.Sprintf("error formatting result: %v", err))},

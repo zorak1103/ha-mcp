@@ -159,8 +159,8 @@ func TestSystemHandlers_ResponseFormat(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(content, "Home Assistant 2024.2.0 (RUNNING)") {
-		t.Error("expected summary line in output")
+	if !strings.HasPrefix(content, "{") {
+		t.Errorf("expected the JSON document alone, got: %s", content)
 	}
 }
 
@@ -186,7 +186,25 @@ func TestSystemHandlers_ComponentCount(t *testing.T) {
 	}
 
 	content := result.Content[0].Text
-	if !strings.Contains(content, `"component_count": 5`) {
+	if !strings.Contains(content, `"component_count":5`) {
 		t.Error("expected component_count to be 5")
+	}
+}
+
+func TestSystemInfo_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		GetConfigFn: func(context.Context) (*homeassistant.Config, error) {
+			return &homeassistant.Config{Version: "2024.2.0", State: "RUNNING"}, nil
+		},
+	}
+	result, err := NewSystemHandlers().handleGetSystemInfo(context.Background(), client, map[string]any{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	fields := jsonObjectFields(t, pureJSONText(t, result))
+	if fields["version"] != `"2024.2.0"` || fields["state"] != `"RUNNING"` {
+		t.Errorf("version/state = %s/%s, want them in the JSON", fields["version"], fields["state"])
 	}
 }

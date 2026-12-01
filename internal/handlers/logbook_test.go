@@ -79,7 +79,7 @@ func TestLogbookHandlers_HandleGetLogbook(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"Found 2 logbook entries", "Living Room Light", "entry_count"},
+			wantContains: []string{`"entry_count":2`, "Living Room Light"},
 		},
 		{
 			name: "with hours parameter",
@@ -90,7 +90,7 @@ func TestLogbookHandlers_HandleGetLogbook(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"Found 2 logbook entries"},
+			wantContains: []string{`"entry_count":2`},
 		},
 		{
 			name: "with entity_id filter",
@@ -104,7 +104,7 @@ func TestLogbookHandlers_HandleGetLogbook(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"for light.living_room"},
+			wantContains: []string{`"entry_count":2`},
 		},
 		{
 			name: "with entity_ids filter",
@@ -118,7 +118,7 @@ func TestLogbookHandlers_HandleGetLogbook(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"for 2 entities"},
+			wantContains: []string{`"entry_count":2`},
 		},
 		{
 			name: "entity_id and entity_ids",
@@ -217,19 +217,19 @@ func TestLogbookHandlers_ModeValidation(t *testing.T) {
 			name:         "nil mode means entries",
 			args:         map[string]any{"mode": nil},
 			wantCall:     true,
-			wantContains: []string{"Found 0 logbook entries"},
+			wantContains: []string{`"entry_count":0`},
 		},
 		{
 			name:         "empty mode means entries",
 			args:         map[string]any{"mode": ""},
 			wantCall:     true,
-			wantContains: []string{"Found 0 logbook entries"},
+			wantContains: []string{`"entry_count":0`},
 		},
 		{
 			name:         "placeholder for other-mode arg is accepted",
 			args:         map[string]any{"max_time_delta_seconds": nil},
 			wantCall:     true,
-			wantContains: []string{"Found 0 logbook entries"},
+			wantContains: []string{`"entry_count":0`},
 		},
 	}
 
@@ -294,10 +294,7 @@ func TestLogbookEntries_CursorStableAcrossIDOrder(t *testing.T) {
 	if err != nil || first.IsError {
 		t.Fatalf("first page failed: err=%v result=%+v", err, first)
 	}
-	_, body, ok := strings.Cut(first.Content[0].Text, "\n\n")
-	if !ok {
-		t.Fatalf("no JSON body in %q", first.Content[0].Text)
-	}
+	body := pureJSONText(t, first)
 	var parsed struct {
 		Pagination struct {
 			NextCursor string `json:"next_cursor"`
@@ -377,10 +374,10 @@ func TestLogbookHandlers_EmptyLogbook(t *testing.T) {
 	}
 
 	content := result.Content[0].Text
-	if !strings.Contains(content, "Found 0 logbook entries") {
-		t.Error("expected 'Found 0 logbook entries' in output")
+	if !json.Valid([]byte(content)) {
+		t.Errorf("expected one pure JSON document, got: %s", content)
 	}
-	if !strings.Contains(content, `"entry_count": 0`) {
+	if !strings.Contains(content, `"entry_count":0`) {
 		t.Error("expected entry_count to be 0")
 	}
 }
@@ -471,5 +468,49 @@ func TestGetLogbook_RejectsNonStringTimeBounds(t *testing.T) {
 			name: "empty start_time means default window",
 			args: map[string]any{"start_time": ""},
 		},
+	})
+}
+
+func TestLogbookEntries_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	entries := []homeassistant.LogbookEntry{
+		{When: "2024-01-15T10:00:00Z", Name: "Lamp", EntityID: "light.a", State: "on"},
+		{When: "2024-01-15T10:05:00Z", Name: "Lamp", EntityID: "light.a", State: "off"},
+	}
+	run := func(t *testing.T, rows []homeassistant.LogbookEntry, args map[string]any) map[string]string {
+		t.Helper()
+		client := &UniversalMockClient{
+			GetLogbookFn: func(context.Context, string, string, []string) ([]homeassistant.LogbookEntry, error) {
+				return rows, nil
+			},
+		}
+		result, err := NewLogbookHandlers().handleGetLogbook(context.Background(), client, args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return jsonObjectFields(t, pureJSONText(t, result))
+	}
+
+	t.Run("entries for one entity", func(t *testing.T) {
+		t.Parallel()
+
+		fields := run(t, entries, map[string]any{"entity_id": "light.a"})
+		if fields["entry_count"] != "2" || fields["time_range"] == "" {
+			t.Errorf("entry_count/time_range = %s/%s, want 2 and a range", fields["entry_count"], fields["time_range"])
+		}
+		var got []map[string]any
+		if err := json.Unmarshal([]byte(fields["entries"]), &got); err != nil || len(got) != 2 {
+			t.Errorf("entries = %s, want 2", fields["entries"])
+		}
+	})
+
+	t.Run("no entries", func(t *testing.T) {
+		t.Parallel()
+
+		fields := run(t, nil, map[string]any{})
+		if fields["entries"] != "[]" || fields["entry_count"] != "0" {
+			t.Errorf("entries/entry_count = %s/%s, want []/0", fields["entries"], fields["entry_count"])
+		}
 	})
 }

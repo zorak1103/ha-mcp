@@ -360,9 +360,12 @@ func matchesNameFilter(state homeassistant.Entity, nameContainsLower string) boo
 // formatStatesOutput formats entity states based on verbose flag.
 func formatStatesOutput(states []homeassistant.Entity, verbose bool) ([]byte, error) {
 	if verbose {
-		return json.MarshalIndent(states, "", "  ")
+		if states == nil {
+			states = []homeassistant.Entity{} // an array, never null
+		}
+		return json.Marshal(states)
 	}
-	return json.MarshalIndent(toCompactStates(states), "", "  ")
+	return json.Marshal(toCompactStates(states))
 }
 
 // toCompactStates converts entities to compact format.
@@ -416,7 +419,7 @@ func buildPaginatedStatesResponse(paginated PaginatedResponse[homeassistant.Enti
 		Items:      itemsOutput,
 		Pagination: paginated.Pagination,
 	}
-	result, _ := json.MarshalIndent(response, "", "  ")
+	result, _ := json.Marshal(response)
 	return result
 }
 
@@ -566,38 +569,6 @@ func historyEntriesView(entries []homeassistant.HistoryEntry, verbose bool) any 
 	return compact
 }
 
-// formatHistoryOutput formats entries based on verbose flag.
-func formatHistoryOutput(entries []homeassistant.HistoryEntry, verbose bool) ([]byte, error) {
-	return json.MarshalIndent(historyEntriesView(entries, verbose), "", "  ")
-}
-
-// historySummaryLine describes one entity's result without the verbose hint.
-func historySummaryLine(entityID string, result historyResult, stateFilter string) string {
-	var summary string
-
-	if result.totalCount > len(result.entries) {
-		summary = fmt.Sprintf("Showing %d of %d history entries for %s (limited)",
-			len(result.entries), result.totalCount, entityID)
-	} else {
-		summary = fmt.Sprintf("Found %d history entries for %s", len(result.entries), entityID)
-	}
-
-	if stateFilter != "" {
-		summary += fmt.Sprintf(" (filtered by state='%s')", stateFilter)
-	}
-
-	return summary
-}
-
-// buildHistorySummary creates the summary message for history results.
-func buildHistorySummary(entityID string, result historyResult, stateFilter string, verbose bool) string {
-	summary := historySummaryLine(entityID, result, stateFilter)
-	if !verbose {
-		summary += VerboseHint
-	}
-	return summary
-}
-
 // RegisterTools registers the consolidated query_entities tool.
 func (h *ConsolidatedEntityQueryHandlers) RegisterTools(registry *mcp.Registry) {
 	registry.RegisterTool(h.queryEntitiesTool(), h.handleQueryEntities)
@@ -646,11 +617,7 @@ func queryEntitiesProperties() map[string]mcp.JSONSchema {
 			Enum:        slices.Clone(queryEntitiesModes),
 			Description: "Query mode: current (states), history, statistics, domains, presence, or health",
 		},
-		"format": {
-			Type:        "string",
-			Enum:        []string{"natural", "json"},
-			Description: "Output format: 'natural' for LLM-optimized human-readable output (default), 'json' for structured JSON",
-		},
+		"format": formatParamSchema(""),
 		// Current mode parameters
 		"domain": {
 			Type:        "string",
@@ -840,16 +807,11 @@ func (h *ConsolidatedEntityQueryHandlers) handleCurrent(
 		return errorResult(fmt.Sprintf("Error formatting states: %v", err)), nil
 	}
 
-	summary := BuildPaginationSummary(paginated.Pagination, "entities")
-	if !filterParams.verbose {
-		summary += VerboseHint
-	}
-
 	// Build response with pagination metadata
 	response := buildPaginatedStatesResponse(paginated, output)
 
 	return &mcp.ToolsCallResult{
-		Content: []mcp.ContentBlock{mcp.NewTextContent(summary + "\n\n" + string(response))},
+		Content: []mcp.ContentBlock{mcp.NewTextContent(string(response))},
 	}, nil
 }
 
@@ -1193,16 +1155,19 @@ func (h *ConsolidatedEntityQueryHandlers) handleStatistics(
 	}
 
 	// JSON format (backward compatible)
-	result, err := json.MarshalIndent(paginated.Items, "", "  ")
+	items := paginated.Items
+	if items == nil {
+		items = []homeassistant.StatisticsResult{} // an array, never null
+	}
+	result, err := json.Marshal(items)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting statistics: %v", err)), nil
 	}
 
-	summary := BuildPaginationSummary(paginated.Pagination, "statistics results")
 	response := buildPaginatedStatisticsResponse(paginated, result)
 
 	return &mcp.ToolsCallResult{
-		Content: []mcp.ContentBlock{mcp.NewTextContent(summary + "\n\n" + string(response))},
+		Content: []mcp.ContentBlock{mcp.NewTextContent(string(response))},
 	}, nil
 }
 
@@ -1331,7 +1296,7 @@ func (h *ConsolidatedEntityQueryHandlers) handleDomains(
 		return cmp.Compare(a.Domain, b.Domain)
 	})
 
-	output, err := json.MarshalIndent(domains, "", "  ")
+	output, err := json.Marshal(domains)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting domains: %v", err)), nil
 	}
@@ -1418,7 +1383,7 @@ func buildPaginatedStatisticsResponse(paginated PaginatedResponse[homeassistant.
 		Items:      itemsOutput,
 		Pagination: paginated.Pagination,
 	}
-	result, _ := json.MarshalIndent(response, "", "  ")
+	result, _ := json.Marshal(response)
 	return result
 }
 

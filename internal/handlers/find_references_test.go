@@ -240,7 +240,7 @@ func TestHandleFindReferences(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{`"type": "dashboard"`, `"object_id"`},
+			wantContains: []string{`"type":"dashboard"`, `"object_id"`},
 		},
 	}
 

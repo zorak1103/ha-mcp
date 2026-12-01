@@ -71,11 +71,7 @@ func getAnalyzeTargetProperties() map[string]mcp.JSONSchema {
 			Enum:        []string{targetInfoTriggers, targetInfoConditions, targetInfoServices, targetInfoEntities, targetInfoAll},
 			Description: "Type of information to retrieve: triggers, conditions, services, entities, or all",
 		},
-		"format": {
-			Type:        "string",
-			Enum:        []string{"natural", "json"},
-			Description: "Output format: 'natural' for LLM-optimized human-readable output (default), 'json' for structured JSON",
-		},
+		"format": formatParamSchema(""),
 		// The four target lists below omit Type: each takes a string or an array
 		// of strings (parseTargetIDList), which mcp.JSONSchema cannot express, and
 		// a Type "array" would make the server reject the bare string.

@@ -107,7 +107,7 @@ func (s *DisabledEntityToolDispatchTestSuite) TestAnalyzeEntityDisabledEntity() 
 	})
 	text := resultText(result)
 	s.Require().False(result.IsError, "analyze_entity on a disabled entity should succeed, got: %s", text)
-	s.Contains(text, `"state": ""`, "a stateless entity keeps the empty state field")
+	s.Contains(text, `"state":""`, "a stateless entity keeps the empty state field")
 
 	analysis := s.decodeObject(text)
 	s.Equal("disabled by user", analysis["no_state"], "no_state should say why there is no state")

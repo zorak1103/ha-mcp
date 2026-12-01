@@ -51,7 +51,7 @@ For partial changes to automations, scripts, scenes, or dashboards:
 After any mutation (`create`, `update`, `delete`, `patch`, `call_service`):
 
 - The server snapshots state before, mutates, then polls HA until state changes (default: 5s timeout, 100ms interval).
-- Result appends `State changes: entity: old → new` or a timeout warning.
+- Result appends `State changes: entity: old → new` or a timeout warning (with `format=json`: a `state_changes` field in the JSON and a separate `WARNING:` block).
 - **Do not** call `get_state` manually after a mutation — that duplicates server-side polling and adds latency.
 
 ## Label / Alias Array Modes

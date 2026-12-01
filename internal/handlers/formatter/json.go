@@ -18,7 +18,7 @@ func NewJSONFormatter() *JSONFormatter {
 
 // FormatEntity formats a single entity as JSON.
 func (f *JSONFormatter) FormatEntity(_ context.Context, entity homeassistant.Entity) (string, error) {
-	data, err := json.MarshalIndent(entity, "", "  ")
+	data, err := json.Marshal(entity)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal entity: %w", err)
 	}
@@ -34,7 +34,7 @@ func (f *JSONFormatter) FormatEntityCompact(ctx context.Context, entity homeassi
 // FormatEntities formats a list of entities as JSON.
 func (f *JSONFormatter) FormatEntities(_ context.Context, entities []homeassistant.Entity, opts EntityListOptions) (string, error) {
 	if opts.Verbose {
-		data, err := json.MarshalIndent(entities, "", "  ")
+		data, err := json.Marshal(entities)
 		if err != nil {
 			return "", fmt.Errorf("failed to marshal entities: %w", err)
 		}
@@ -43,7 +43,7 @@ func (f *JSONFormatter) FormatEntities(_ context.Context, entities []homeassista
 
 	// Compact format
 	compact := toCompactEntities(entities)
-	data, err := json.MarshalIndent(compact, "", "  ")
+	data, err := json.Marshal(compact)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal entities: %w", err)
 	}
@@ -52,7 +52,7 @@ func (f *JSONFormatter) FormatEntities(_ context.Context, entities []homeassista
 
 // FormatHistory formats history entries as JSON.
 func (f *JSONFormatter) FormatHistory(_ context.Context, _ string, entries []homeassistant.HistoryEntry, _ HistoryOptions) (string, error) {
-	data, err := json.MarshalIndent(entries, "", "  ")
+	data, err := json.Marshal(entries)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal history: %w", err)
 	}
@@ -74,7 +74,7 @@ func (f *JSONFormatter) FormatServiceSuccess(_ context.Context, domain, service 
 		result["data"] = data
 	}
 
-	output, err := json.MarshalIndent(result, "", "  ")
+	output, err := json.Marshal(result)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal result: %w", err)
 	}
@@ -104,7 +104,7 @@ func (f *JSONFormatter) FormatServiceResponse(_ context.Context, domain, service
 		result["response_complete"] = true
 	}
 
-	output, err := json.MarshalIndent(result, "", "  ")
+	output, err := json.Marshal(result)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal service response: %w", err)
 	}
@@ -117,7 +117,7 @@ func (f *JSONFormatter) FormatError(_ context.Context, err error) string {
 		"error":   true,
 		"message": err.Error(),
 	}
-	output, _ := json.MarshalIndent(result, "", "  ")
+	output, _ := json.Marshal(result)
 	return string(output)
 }
 

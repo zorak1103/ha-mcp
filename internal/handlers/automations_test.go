@@ -670,8 +670,8 @@ func TestManageAutomation_Get_StateUnknownWhenGetStateFails(t *testing.T) {
 
 		text := run(t, newClient(failingState),
 			map[string]any{"action": "get", "automation_id": "kitchen_night", "format": "json"})
-		if !strings.Contains(text, `"state": ""`) {
-			t.Errorf("JSON missing %q:\n%s", `"state": ""`, text)
+		if !strings.Contains(text, `"state":""`) {
+			t.Errorf("JSON missing %q:\n%s", `"state":""`, text)
 		}
 		for _, key := range []string{`"friendly_name"`, `"last_triggered"`} {
 			if strings.Contains(text, key) {
@@ -4941,4 +4941,53 @@ func TestAutomationPairConflict_Toggle(t *testing.T) {
 	if len(calls.toggles) != 0 {
 		t.Errorf("ToggleAutomation must not be called, got %v", calls.toggles)
 	}
+}
+
+func TestAutomationList_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	three := []homeassistant.Automation{
+		testAutomation("a", "on", "A"), testAutomation("b", "off", "B"), testAutomation("c", "on", "C"),
+	}
+	run := func(t *testing.T, automations []homeassistant.Automation, args map[string]any) string {
+		t.Helper()
+		full := map[string]any{"action": "list", "format": "json"}
+		maps.Copy(full, args)
+		result, err := (&AutomationHandlers{}).handleManageAutomation(context.Background(), &mockAutomationClient{automations: automations}, full)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return pureJSONText(t, result)
+	}
+
+	t.Run("paginated", func(t *testing.T) {
+		t.Parallel()
+
+		fields := jsonObjectFields(t, run(t, three, map[string]any{"limit": float64(2)}))
+		var items []map[string]any
+		if err := json.Unmarshal([]byte(fields["items"]), &items); err != nil || len(items) != 2 {
+			t.Errorf("items = %s, want 2 entries", fields["items"])
+		}
+		var page PaginationMetadata
+		if err := json.Unmarshal([]byte(fields["pagination"]), &page); err != nil || page.Total != 3 || !page.HasMore {
+			t.Errorf("pagination = %s, want total 3 and has_more", fields["pagination"])
+		}
+	})
+
+	t.Run("paginated without automations", func(t *testing.T) {
+		t.Parallel()
+
+		fields := jsonObjectFields(t, run(t, []homeassistant.Automation{}, map[string]any{"limit": float64(2)}))
+		if fields["items"] != "[]" {
+			t.Errorf("items = %s, want []", fields["items"])
+		}
+	})
+
+	t.Run("unpaginated without automations", func(t *testing.T) {
+		t.Parallel()
+
+		if got := compactJSON(t, run(t, []homeassistant.Automation{}, nil)); got != "[]" {
+			t.Errorf("got %s, want []", got)
+		}
+	})
 }

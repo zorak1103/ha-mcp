@@ -220,7 +220,7 @@ func (f *NaturalFormatter) FormatServiceResponse(ctx context.Context, domain, se
 		return header + "\n\n(service returned no response data)" + stateWaitNote, nil
 	}
 
-	payload, err := json.MarshalIndent(response, "", "  ")
+	payload, err := json.MarshalIndent(response, "", "  ") //nolint:forbidigo // natural output
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal service response: %w", err)
 	}

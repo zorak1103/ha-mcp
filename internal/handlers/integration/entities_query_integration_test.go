@@ -49,21 +49,21 @@ type historyJSONSection struct {
 	Entries  []struct {
 		State string `json:"state"`
 	} `json:"entries"`
+	TotalCount int  `json:"total_count"`
+	NotFound   bool `json:"not_found"`
 }
 
-// historySections parses the multi-entity json output ("summary\n\n[{entity_id, entries}]").
+// historySections parses the multi-entity json output, a pure JSON array of
+// {entity_id, entries, total_count, not_found} objects.
 func (s *EntitiesQueryTestSuite) historySections(text string) []historyJSONSection {
-	_, body, ok := strings.Cut(text, "\n\n")
-	s.Require().True(ok, "expected a summary followed by a JSON body, got: %s", text)
-
 	var sections []historyJSONSection
-	s.Require().NoError(json.Unmarshal([]byte(body), &sections), "parsing history JSON: %s", body)
+	s.Require().NoError(json.Unmarshal([]byte(text), &sections), "history JSON must be one pure JSON array: %s", text)
 	return sections
 }
 
 // TestQueryEntitiesHistory_SingleAndMultipleEntities verifies that entity_ids returns one
 // section per entity in request order, that every section holds that entity's own rows
-// (HA's compressed rows carry no entity_id), and that entity_id still returns the bare array.
+// (HA's compressed rows carry no entity_id), and that entity_id returns one section object.
 func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_SingleAndMultipleEntities() {
 	idA := s.createToggledBoolean("qh_a")
 	idB := s.createToggledBoolean("qh_b")
@@ -99,13 +99,11 @@ func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_SingleAndMultipleEntit
 		"mode": "history", "entity_id": idA, "hours": 1.0, "format": "json",
 	})
 	s.Require().False(single.IsError, "single-entity query should succeed, got: %s", resultText(single))
-	_, body, ok := strings.Cut(resultText(single), "\n\n")
-	s.Require().True(ok)
-	var rows []struct {
-		State string `json:"state"`
-	}
-	s.Require().NoError(json.Unmarshal([]byte(body), &rows), "entity_id keeps the bare array shape: %s", body)
-	s.Len(rows, len(sections[1].Entries), "entity_id and entity_ids must see the same rows")
+	var one historyJSONSection
+	s.Require().NoError(json.Unmarshal([]byte(resultText(single)), &one), "entity_id returns one pure JSON object: %s", resultText(single))
+	s.Equal(idA, one.EntityID)
+	s.Len(one.Entries, len(sections[1].Entries), "entity_id and entity_ids must see the same rows")
+	s.Equal(len(one.Entries), one.TotalCount, "without a limit total_count equals the rows shown")
 
 	both := s.CallTool("query_entities", map[string]any{
 		"mode": "history", "entity_id": idA, "entity_ids": []any{idB},
@@ -194,6 +192,10 @@ func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_AttributeChanges() {
 	// The recorder commits asynchronously: poll until both changes are visible.
 	var rows []attributeChangeRow
 	var text string
+	var section struct {
+		Changes    []attributeChangeRow `json:"changes"`
+		TotalCount int                  `json:"total_count"`
+	}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		result := s.CallTool("query_entities", map[string]any{
@@ -202,10 +204,9 @@ func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_AttributeChanges() {
 		s.Require().False(result.IsError, "query_entities should succeed, got: %s", resultText(result))
 
 		text = resultText(result)
-		_, body, ok := strings.Cut(text, "\n\n")
-		s.Require().True(ok, "expected a summary followed by a JSON body, got: %s", text)
-		rows = nil
-		s.Require().NoError(json.Unmarshal([]byte(body), &rows), "parsing attribute history: %s", body)
+		section.Changes = nil
+		s.Require().NoError(json.Unmarshal([]byte(text), &section), "attribute history must be one pure JSON object: %s", text)
+		rows = section.Changes
 		if len(rows) >= 3 {
 			break
 		}
@@ -222,7 +223,7 @@ func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_AttributeChanges() {
 	s.Equal(second, rows[1].New)
 	s.Equal(second, rows[2].Old)
 	s.Equal(third, rows[2].New)
-	s.Contains(text, "Found 2 changes of attribute friendly_name for "+entityID)
+	s.Equal(2, section.TotalCount, "two changes after the start row: %s", text)
 
 	natural := s.CallTool("query_entities", map[string]any{
 		"mode": "history", "entity_id": entityID, "attribute": "friendly_name", "hours": 1.0,

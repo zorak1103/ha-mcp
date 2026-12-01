@@ -16,7 +16,7 @@ Whenever the user mentions HA entities, automations, scripts, scenes, helpers, d
 - Use `format=natural` for reads — LLM-optimized prose, 30-60% fewer tokens than JSON.
 - Call `manage_*:get` **before** `update` or `patch` — `list` returns summary only, Config is not populated.
 - Use `manage_automation` / `manage_script` / `manage_scene` for CRUD — never `call_service` for lifecycle.
-- Smart Wait is server-side — after mutations the server polls and appends `State changes: entity: old → new` — do not poll manually.
+- Smart Wait is server-side — after mutations the server polls and appends `State changes: entity: old → new` (with `format=json`: a `state_changes` field) — do not poll manually.
 - All IDs accept entity_id, config UUID, or friendly-name substring — use whichever you have.
 
 ## Skills

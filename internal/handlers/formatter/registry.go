@@ -496,7 +496,7 @@ func (f *JSONRegistryFormatter) FormatEntityRegistry(
 	if entries == nil {
 		entries = []homeassistant.EntityRegistryEntry{}
 	}
-	data, err := json.MarshalIndent(entries, "", "  ")
+	data, err := json.Marshal(entries)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal entity registry: %w", err)
 	}
@@ -528,7 +528,7 @@ func (f *JSONRegistryFormatter) FormatDeviceRegistry(
 			}
 		}
 
-		data, err := json.MarshalIndent(augmented, "", "  ")
+		data, err := json.Marshal(augmented)
 		if err != nil {
 			return "", fmt.Errorf("failed to marshal device registry: %w", err)
 		}
@@ -536,7 +536,7 @@ func (f *JSONRegistryFormatter) FormatDeviceRegistry(
 	}
 
 	// Default: just marshal the entries
-	data, err := json.MarshalIndent(entries, "", "  ")
+	data, err := json.Marshal(entries)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal device registry: %w", err)
 	}
@@ -551,7 +551,7 @@ func (f *JSONRegistryFormatter) FormatAreaRegistry(
 	if entries == nil {
 		entries = []homeassistant.AreaRegistryEntry{}
 	}
-	data, err := json.MarshalIndent(entries, "", "  ")
+	data, err := json.Marshal(entries)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal area registry: %w", err)
 	}
@@ -582,7 +582,7 @@ func (f *JSONRegistryFormatter) FormatAllRegistries(
 		"areas":    areas,
 	}
 
-	data, err := json.MarshalIndent(combined, "", "  ")
+	data, err := json.Marshal(combined)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal combined registry: %w", err)
 	}

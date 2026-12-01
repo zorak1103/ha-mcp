@@ -86,11 +86,7 @@ Matching: substring by default (search "light.kitchen" also finds "light.kitchen
 					Description: "Config types to search. Default: all of automation, script, scene, dashboard, helper_template.",
 					Items:       &mcp.JSONSchema{Type: "string", Enum: findReferencesTypes},
 				},
-				"format": {
-					Type:        "string",
-					Description: "Output format: 'natural' (default, human-readable) or 'json' (structured data)",
-					Enum:        []string{"natural", formatJSON},
-				},
+				"format": formatParamSchema(""),
 			},
 			Required: []string{"search"},
 		},
@@ -141,7 +137,7 @@ func (h *FindReferencesHandlers) handleFindReferences(ctx context.Context, clien
 	}
 
 	result := findReferencesResult{Hits: hits, ScannedSources: scanned, FailedSources: failedSources}
-	output, err := json.MarshalIndent(result, "", "  ")
+	output, err := json.Marshal(result)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error formatting results: %v", err)), nil
 	}

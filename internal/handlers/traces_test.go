@@ -366,8 +366,12 @@ func TestHandleGetTrace_ExplicitParamsBackwardCompat(t *testing.T) {
 			if len(result.Content) != 1 {
 				t.Fatalf("len(Content) = %d, want 1", len(result.Content))
 			}
-			if got := result.Content[0].Text; got != tt.want {
-				t.Errorf("output mismatch\ngot:\n%s\nwant:\n%s", got, tt.want)
+			want := tt.want
+			if tt.format == "json" {
+				want = compactJSON(t, want) // the literal is indented for reading; the output is compact
+			}
+			if got := result.Content[0].Text; got != want {
+				t.Errorf("output mismatch\ngot:\n%s\nwant:\n%s", got, want)
 			}
 		})
 	}
@@ -1489,7 +1493,7 @@ func TestManageTrace_Get_LatestRun(t *testing.T) {
 		{
 			name:    "prefixed automation_id, json",
 			args:    map[string]any{"automation_id": "automation.morning_routine", "format": "json"},
-			wantOut: []string{`"selected_run_id": "r3"`, `"run_id": "r3"`, `"state": "stopped"`},
+			wantOut: []string{`"selected_run_id":"r3"`, `"run_id":"r3"`, `"state":"stopped"`},
 		},
 		{
 			name:    "entity_id without domain or run_id",
@@ -1581,7 +1585,7 @@ func TestManageTrace_Get_LatestRunNoTraces(t *testing.T) {
 		dontWant string
 	}{
 		{name: "resolved, natural", resolved: true, want: "No traces found for automation.ev_charging", dontWant: "could not be resolved"},
-		{name: "resolved, json", resolved: true, format: "json", want: `"warning": "No traces found for automation.ev_charging`, dontWant: "could not be resolved"},
+		{name: "resolved, json", resolved: true, format: "json", want: `"warning":"No traces found for automation.ev_charging`, dontWant: "could not be resolved"},
 		{name: "unresolved, natural", want: "could not be resolved"},
 		{name: "unresolved, json", format: "json", want: "could not be resolved"},
 	}

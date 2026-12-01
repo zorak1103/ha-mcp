@@ -295,7 +295,7 @@ func countByCategory(issues []DeviceHealthIssue) map[string]int {
 // Formatting functions
 
 func formatDeviceHealthReportJSON(report DeviceHealthReport) (*mcp.ToolsCallResult, error) {
-	data, err := json.MarshalIndent(report, "", "  ")
+	data, err := json.Marshal(report)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal report: %w", err)
 	}

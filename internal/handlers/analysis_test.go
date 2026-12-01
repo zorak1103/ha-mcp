@@ -624,8 +624,8 @@ func TestHandleAnalyzeEntity_DisabledEntityFallsBackToRegistry(t *testing.T) {
 		t.Fatalf("json: IsError = true, want false: %s", result.Content[0].Text)
 	}
 	raw := result.Content[0].Text
-	if !strings.Contains(raw, `"state": ""`) {
-		t.Errorf("json: want %s in output, got:\n%s", `"state": ""`, raw)
+	if !strings.Contains(raw, `"state":""`) {
+		t.Errorf("json: want %s in output, got:\n%s", `"state":""`, raw)
 	}
 	var analysis EntityAnalysis
 	if err := json.Unmarshal([]byte(raw), &analysis); err != nil {
