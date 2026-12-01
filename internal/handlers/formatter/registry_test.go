@@ -169,6 +169,56 @@ func TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseCap(t *testing.
 	}
 }
 
+// TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseDisabledCap pins
+// that disabled entities count toward the cap only with IncludeDisabled.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseDisabledCap(t *testing.T) {
+	entries := lightEntries(201)
+	entries[200].DisabledBy = "user"
+	f := NewNaturalRegistryFormatter()
+
+	result, err := f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if strings.Contains(result, "more") {
+		t.Errorf("200 listable entities must not show a more line, got tail:\n%s", result[max(0, len(result)-200):])
+	}
+	if strings.Contains(result, "light.l200") {
+		t.Errorf("disabled entity listed without IncludeDisabled")
+	}
+
+	result, err = f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{IncludeDisabled: true})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if !strings.Contains(result, "... and 1 more") {
+		t.Errorf("IncludeDisabled with 201 listable must show '... and 1 more', got tail:\n%s", result[max(0, len(result)-200):])
+	}
+}
+
+// TestNaturalRegistryFormatter_FormatEntityRegistry_NothingListable pins that
+// the "Entities:" header is omitted when every entry is disabled and hidden.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_NothingListable(t *testing.T) {
+	entries := []homeassistant.EntityRegistryEntry{{EntityID: "switch.b", DisabledBy: "user"}}
+	f := NewNaturalRegistryFormatter()
+
+	result, err := f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if strings.Contains(result, "Entities:") {
+		t.Errorf("no Entities: header expected when nothing is listable, got:\n%s", result)
+	}
+
+	result, err = f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{IncludeDisabled: true})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if !strings.Contains(result, "Entities:\n- switch.b (switch.b)") {
+		t.Errorf("IncludeDisabled should list the entity, got:\n%s", result)
+	}
+}
+
 func TestNaturalRegistryFormatter_FormatDeviceRegistry_Empty(t *testing.T) {
 	f := NewNaturalRegistryFormatter()
 	result, err := f.FormatDeviceRegistry(context.Background(), nil, RegistryOptions{})
@@ -261,6 +311,20 @@ func TestNaturalRegistryFormatter_FormatDeviceRegistry_VerboseShowsIDAndUserName
 		if strings.Contains(result, "default name:") {
 			t.Errorf("output should not contain %q, got:\n%s", "default name:", result)
 		}
+	})
+
+	t.Run("name with newline and parentheses stays on one line", func(t *testing.T) {
+		entries := []homeassistant.DeviceRegistryEntry{{ID: "dev1", NameByUser: "Lamp (old)\nx"}}
+		for _, opts := range []RegistryOptions{{Verbose: true}, {}} {
+			result, err := f.FormatDeviceRegistry(context.Background(), entries, opts)
+			if err != nil {
+				t.Fatalf("FormatDeviceRegistry() error = %v", err)
+			}
+			assertHasLine(t, result, "- Lamp old x (dev1)")
+		}
+		var sb strings.Builder
+		WriteDevicesSummary(&sb, entries, false)
+		assertHasLine(t, sb.String(), "- Lamp old x (dev1)")
 	})
 
 	t.Run("entity map only", func(t *testing.T) {
@@ -712,7 +776,9 @@ func TestDeviceLabel(t *testing.T) {
 	}{
 		{"name_by_user wins", homeassistant.DeviceRegistryEntry{Name: "TS0201", NameByUser: "Kitchen Sensor"}, "Kitchen Sensor"},
 		{"integration name", homeassistant.DeviceRegistryEntry{Name: "TS0201"}, "TS0201"},
-		{"unnamed", homeassistant.DeviceRegistryEntry{}, UnnamedDeviceLabel},
+		{"unnamed", homeassistant.DeviceRegistryEntry{}, "Unnamed device"},
+		{"name that sanitizes to empty", homeassistant.DeviceRegistryEntry{NameByUser: "()"}, "Unnamed device"},
+		{"newline and parentheses", homeassistant.DeviceRegistryEntry{NameByUser: "Lamp (old)\nx"}, "Lamp old x"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -720,9 +786,6 @@ func TestDeviceLabel(t *testing.T) {
 				t.Errorf("deviceLabel() = %q, want %q", got, tt.want)
 			}
 		})
-	}
-	if UnnamedDeviceLabel != "Unnamed device" {
-		t.Errorf("UnnamedDeviceLabel = %q", UnnamedDeviceLabel)
 	}
 }
 

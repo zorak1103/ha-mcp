@@ -50,10 +50,11 @@ func (f *NaturalRegistryFormatter) FormatEntityRegistry(
 		result.WriteString("\n")
 	}
 
-	result.WriteString("Entities:\n")
 	if opts.Verbose {
+		result.WriteString("Entities:\n")
 		f.writeVerboseEntityList(&result, entries, opts)
-	} else {
+	} else if hasListableEntity(entries, opts.IncludeDisabled) {
+		result.WriteString("Entities:\n")
 		writeCompactEntityList(&result, entries, opts)
 	}
 
@@ -87,6 +88,13 @@ func (f *NaturalRegistryFormatter) writeVerboseEntityList(
 	}
 }
 
+// hasListableEntity reports whether any entry would be listed.
+func hasListableEntity(entries []homeassistant.EntityRegistryEntry, includeDisabled bool) bool {
+	return includeDisabled && len(entries) > 0 || slices.ContainsFunc(entries, func(e homeassistant.EntityRegistryEntry) bool {
+		return e.DisabledBy == ""
+	})
+}
+
 // writeCompactEntityList writes one "- Name (entity_id)" line per listable
 // entity. Without an explicit opts.Limit it stops at EntityListCap.
 func writeCompactEntityList(
@@ -99,11 +107,9 @@ func writeCompactEntityList(
 		if !opts.IncludeDisabled && e.DisabledBy != "" {
 			continue
 		}
-		if opts.Limit <= 0 && listed >= EntityListCap {
-			listed++
-			continue
+		if opts.Limit > 0 || listed < EntityListCap {
+			fmt.Fprintf(result, "- %s\n", entityLabel(e, opts.Devices))
 		}
-		fmt.Fprintf(result, "- %s\n", entityLabel(e, opts.Devices))
 		listed++
 	}
 	if opts.Limit <= 0 && listed > EntityListCap {
@@ -199,10 +205,11 @@ func (f *NaturalRegistryFormatter) FormatDeviceRegistry(
 // UnnamedDeviceLabel names a device that has neither name_by_user nor name.
 const UnnamedDeviceLabel = "Unnamed device"
 
-// deviceLabel returns the name a device is shown by: name_by_user first, then
-// name, then UnnamedDeviceLabel (the same name analyze_entity shows).
+// deviceLabel returns the name a device is shown by, sanitized to one line:
+// name_by_user first, then name, then UnnamedDeviceLabel when there is none or
+// it sanitizes to nothing.
 func deviceLabel(d homeassistant.DeviceRegistryEntry) string {
-	if name := d.DisplayName(); name != "" {
+	if name := SanitizeDisplayName(d.DisplayName()); name != "" {
 		return name
 	}
 	return UnnamedDeviceLabel

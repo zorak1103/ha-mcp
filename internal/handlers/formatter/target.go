@@ -108,7 +108,7 @@ func (f *NaturalTargetFormatter) FormatExtractResult(
 func writeDeviceLines(out *strings.Builder, ids []string, opts TargetOptions) {
 	for _, id := range ids {
 		if d, ok := opts.Devices[id]; ok {
-			fmt.Fprintf(out, "- %s (%s)\n", SanitizeDisplayName(deviceLabel(d)), id)
+			fmt.Fprintf(out, "- %s (%s)\n", deviceLabel(d), id)
 			continue
 		}
 		fmt.Fprintf(out, "- %s\n", id)

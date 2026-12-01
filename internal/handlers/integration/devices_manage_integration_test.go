@@ -327,9 +327,9 @@ func (s *DeviceManageIntegrationTestSuite) TestGetRegistryEntitiesAndAllNaturalS
 		}
 	}
 	s.Empty(missing, "natural get_registry type=all must list the first %d enabled entity ids", len(listed))
-	moreLine := fmt.Sprintf("... and %d more: use get_registry type=entities with limit/cursor",
-		len(enabledIDs)-formatter.EntityListCap)
 	if len(enabledIDs) > formatter.EntityListCap {
+		moreLine := fmt.Sprintf("... and %d more: use get_registry type=entities with limit/cursor",
+			len(enabledIDs)-formatter.EntityListCap)
 		s.Contains(all, moreLine, "type=all must point to type=entities paging past the cap")
 	} else {
 		s.NotContains(all, "more: use get_registry type=entities", "type=all must not show a more line under the cap")

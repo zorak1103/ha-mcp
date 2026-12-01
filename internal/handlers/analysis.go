@@ -1371,11 +1371,7 @@ func (h *AnalysisHandlers) extractRegistryInfo(snapshot *AnalysisSnapshot, entit
 	// Resolve device details
 	if entry.DeviceID != "" {
 		if device := snapshot.FindDeviceByID(entry.DeviceID); device != nil {
-			name := device.NameByUser
-			if name == "" {
-				name = device.Name
-			}
-			reg.DeviceName = name
+			reg.DeviceName = device.DisplayName()
 			reg.Manufacturer = device.Manufacturer
 			reg.Model = string(device.Model)
 		}

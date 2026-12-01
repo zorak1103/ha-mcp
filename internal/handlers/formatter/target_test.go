@@ -286,6 +286,22 @@ func TestNaturalTargetFormatter_FormatExtractResult_DeviceNames(t *testing.T) {
 	}
 }
 
+func TestNaturalTargetFormatter_FormatExtractResult_DeviceNameSanitizesToEmpty(t *testing.T) {
+	f := NewNaturalTargetFormatter()
+	extractResult := &homeassistant.ExtractFromTargetResult{ReferencedDevices: []string{"dev1"}}
+	opts := TargetOptions{Devices: map[string]homeassistant.DeviceRegistryEntry{
+		"dev1": {ID: "dev1", NameByUser: "()"},
+	}}
+
+	result, err := f.FormatExtractResult(context.Background(), extractResult, opts)
+	if err != nil {
+		t.Fatalf("FormatExtractResult() error = %v", err)
+	}
+	if !strings.Contains(result, "- Unnamed device (dev1)\n") {
+		t.Errorf("want unnamed device line, got %q", result)
+	}
+}
+
 func TestWriteTargetEntitiesSection_DevicesWithoutEntities(t *testing.T) {
 	var out strings.Builder
 	opts := TargetOptions{Devices: map[string]homeassistant.DeviceRegistryEntry{
