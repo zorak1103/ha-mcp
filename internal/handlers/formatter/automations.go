@@ -623,45 +623,8 @@ func (f *NaturalAutomationFormatter) writeConditionsSection(result *strings.Buil
 	fmt.Fprintf(result, "Conditions (%d):\n", len(conditions))
 	for _, c := range conditions {
 		result.WriteString("- ")
-		result.WriteString(f.formatCondition(c))
+		result.WriteString(formatCondition(c))
 		result.WriteString("\n")
-	}
-}
-
-func (f *NaturalAutomationFormatter) formatCondition(condition any) string {
-	condMap, ok := condition.(map[string]any)
-	if !ok {
-		return "unknown condition"
-	}
-
-	condType, _ := condMap["condition"].(string)
-	entityID := stringOrList(condMap["entity_id"], entityListSep)
-
-	switch condType {
-	case "state":
-		state := stringOrList(condMap["state"], StateListSep)
-		return fmt.Sprintf("state: %s = %s", entityID, state)
-	case "time":
-		after, _ := condMap["after"].(string)
-		before, _ := condMap["before"].(string)
-		if after != "" && before != "" {
-			return fmt.Sprintf("time: %s - %s", after, before)
-		}
-		return "time condition"
-	case "numeric_state":
-		parts := []string{entityID}
-		if v, ok := condMap["above"]; ok {
-			parts = append(parts, fmt.Sprintf("above %v", v))
-		}
-		if v, ok := condMap["below"]; ok {
-			parts = append(parts, fmt.Sprintf("below %v", v))
-		}
-		return "numeric_state: " + strings.Join(parts, " ")
-	default:
-		if entityID != "" {
-			return fmt.Sprintf("%s: %s", condType, entityID)
-		}
-		return condType
 	}
 }
 
@@ -702,6 +665,10 @@ func (f *NaturalAutomationFormatter) formatNonServiceAction(actionMap map[string
 	// Check for complex action types
 	if result := f.formatComplexAction(actionMap); result != "" {
 		return result
+	}
+
+	if text, ok := formatConditionStep(actionMap); ok {
+		return text
 	}
 
 	if text, ok := formatDeviceAction(actionMap); ok {
@@ -785,7 +752,7 @@ func (f *NaturalAutomationFormatter) formatChooseBlock(choicesVal any) string {
 		if conds, ok := cm["conditions"].([]any); ok && len(conds) > 0 {
 			for _, c := range conds {
 				b.WriteString("\n    if: ")
-				b.WriteString(f.formatCondition(c))
+				b.WriteString(formatCondition(c))
 			}
 		}
 		if seq, ok := cm["sequence"].([]any); ok {
@@ -805,7 +772,7 @@ func (f *NaturalAutomationFormatter) formatIfBlock(actionMap map[string]any) str
 	if conds, ok := actionMap["if"].([]any); ok {
 		for _, c := range conds {
 			b.WriteString("\n  if: ")
-			b.WriteString(f.formatCondition(c))
+			b.WriteString(formatCondition(c))
 		}
 	}
 	if then, ok := actionMap["then"].([]any); ok {

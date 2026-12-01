@@ -765,6 +765,31 @@ func TestFormatChooseAction_ShowsOptionContent(t *testing.T) {
 	}
 }
 
+// TestFormatChooseAction_DeviceCondition pins that a device condition in a choose
+// option renders through the shared condition renderer (#432).
+func TestFormatChooseAction_DeviceCondition(t *testing.T) {
+	t.Parallel()
+
+	f := NewNaturalAutomationFormatter()
+	action := map[string]any{
+		"choose": []any{
+			map[string]any{
+				"conditions": []any{
+					map[string]any{"condition": "device", "device_id": "d1", "domain": "light", "type": "is_on", "entity_id": "e1"},
+				},
+				"sequence": []any{
+					map[string]any{"action": "light.turn_off", "target": map[string]any{"entity_id": "light.a"}},
+				},
+			},
+		},
+	}
+
+	const want = "if: device condition (domain: light, type: is_on, device_id: d1, entity_id: e1)"
+	if got := f.formatAction(action); !strings.Contains(got, want) {
+		t.Errorf("choose output missing %q, got:\n%s", want, got)
+	}
+}
+
 // TestFormatIfAction_ShowsBranches verifies that if/then/else output includes
 // both the condition and the branch actions.
 // Regression test: if/then/else output previously omitted the branch actions instead
@@ -963,10 +988,15 @@ func TestNaturalAutomationFormatter_ListEntityID(t *testing.T) {
 			cond: map[string]any{"condition": "custom", "entity_id": []any{"sensor.x"}},
 			want: "custom: sensor.x",
 		},
+		{
+			name: "device condition",
+			cond: map[string]any{"condition": "device", "device_id": "d1", "domain": "light", "type": "is_on", "entity_id": "e1"},
+			want: "device condition (domain: light, type: is_on, device_id: d1, entity_id: e1)",
+		},
 	}
 	for _, tt := range conditionTests {
 		t.Run("condition/"+tt.name, func(t *testing.T) {
-			if got := f.formatCondition(tt.cond); got != tt.want {
+			if got := formatCondition(tt.cond); got != tt.want {
 				t.Errorf("formatCondition() = %q, want %q", got, tt.want)
 			}
 		})

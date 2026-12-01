@@ -113,7 +113,7 @@ func TestFormatActionTarget(t *testing.T) {
 			want: "device action (domain: light, type: turn_on, device_id: abc123, entity_id: light.x)",
 		},
 		{
-			name: "inline device condition in an action list is no device action",
+			name: "inline device condition step renders as a condition",
 			action: map[string]any{
 				"condition": "device",
 				"device_id": "abc123",
@@ -121,7 +121,7 @@ func TestFormatActionTarget(t *testing.T) {
 				"type":      "is_on",
 				"entity_id": "light.x",
 			},
-			want: "action (condition, device_id, domain, entity_id, type)",
+			want: "condition: device condition (domain: light, type: is_on, device_id: abc123, entity_id: light.x)",
 		},
 	}
 
@@ -208,6 +208,52 @@ func TestFormatDeviceAction(t *testing.T) {
 			got, ok := formatDeviceAction(tt.m)
 			if got != tt.want || ok != tt.wantOK {
 				t.Errorf("formatDeviceAction() = (%q, %v), want (%q, %v)", got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+// TestFormatConditionStep pins condition steps in an action list or script sequence
+// (#432): "condition: " plus the shared condition rendering, one line; a map without a
+// non-empty condition string is no condition step.
+func TestFormatConditionStep(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		m      map[string]any
+		want   string
+		wantOK bool
+	}{
+		{
+			name:   "state step",
+			m:      map[string]any{"condition": "state", "entity_id": "light.a", "state": "on"},
+			want:   "condition: state: light.a = on",
+			wantOK: true,
+		},
+		{
+			name:   "shorthand template",
+			m:      map[string]any{"condition": "{{ is_state('x',\n 'on') }}"},
+			want:   "condition: {{ is_state('x', 'on') }}",
+			wantOK: true,
+		},
+		{
+			name: "no condition key",
+			m:    map[string]any{"delay": "00:01:00"},
+		},
+		{
+			name: "empty condition",
+			m:    map[string]any{"condition": ""},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := formatConditionStep(tt.m)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("formatConditionStep() = (%q, %v), want (%q, %v)", got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}
