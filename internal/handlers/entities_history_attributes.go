@@ -139,7 +139,7 @@ func renderAttributeHistory(
 	if params.format == formatter.FormatNatural {
 		return formatAttributeSectionsNatural(ctx, sections, params), nil
 	}
-	return formatAttributeSectionsJSON(sections, params)
+	return formatAttributeSectionsJSON(sections)
 }
 
 func buildAttributeSections(
@@ -245,23 +245,6 @@ func formatAttributeSectionNatural(ctx context.Context, section attributeSection
 	return text
 }
 
-func attributeSummaryLine(section attributeSection, attr string) string {
-	switch {
-	case !section.hasRows:
-		line := fmt.Sprintf("No history for %s", section.entityID)
-		if !section.exists {
-			line += " (entity not found in Home Assistant)"
-		}
-		return line
-	case !section.seen:
-		return fmt.Sprintf("Attribute %s not present in any history row of %s (%s)", attr, section.entityID, attributeNotRecordedHint)
-	}
-	if shown := section.shownChanges(); section.total > shown {
-		return fmt.Sprintf("Showing %d of %d changes of attribute %s for %s (limited)", shown, section.total, attr, section.entityID)
-	}
-	return fmt.Sprintf("Found %d %s of attribute %s for %s", section.total, changeNoun(section.total), attr, section.entityID)
-}
-
 func attributeChangesJSON(section attributeSection) []attributeChangeJSON {
 	out := make([]attributeChangeJSON, 0, len(section.changes)) // an array, never null
 	for _, change := range section.changes {
@@ -275,33 +258,38 @@ func attributeChangesJSON(section attributeSection) []attributeChangeJSON {
 	return out
 }
 
-// formatAttributeSectionsJSON mirrors the state view: summary line(s), a blank line, then the
-// data. One entity gives a bare array; several give {entity_id, changes} objects in request order.
-func formatAttributeSectionsJSON(sections []attributeSection, params *historyParams) (string, error) {
-	lines := make([]string, 0, len(sections))
+// attributeSectionJSON is one entity's block in the attribute history json output.
+type attributeSectionJSON struct {
+	EntityID string                `json:"entity_id"`
+	Changes  []attributeChangeJSON `json:"changes"`
+	// TotalCount counts the changes without the start row, before the limit cut.
+	TotalCount int  `json:"total_count"`
+	NotFound   bool `json:"not_found,omitempty"`
+	// AttributeMissing marks an entity with history rows none of which carries the attribute.
+	AttributeMissing bool `json:"attribute_missing,omitempty"`
+}
+
+// formatAttributeSectionsJSON mirrors the state view: one JSON document and nothing else, a
+// single attributeSectionJSON object for one entity, an array of them in request order for several.
+func formatAttributeSectionsJSON(sections []attributeSection) (string, error) {
+	blocks := make([]attributeSectionJSON, 0, len(sections))
 	for _, section := range sections {
-		lines = append(lines, attributeSummaryLine(section, params.attribute))
-	}
-	summary := strings.Join(lines, "\n")
-
-	var data any
-	if len(sections) == 1 {
-		data = attributeChangesJSON(sections[0])
-	} else {
-		type block struct {
-			EntityID string                `json:"entity_id"`
-			Changes  []attributeChangeJSON `json:"changes"`
-		}
-		blocks := make([]block, 0, len(sections))
-		for _, section := range sections {
-			blocks = append(blocks, block{EntityID: section.entityID, Changes: attributeChangesJSON(section)})
-		}
-		data = blocks
+		blocks = append(blocks, attributeSectionJSON{
+			EntityID:         section.entityID,
+			Changes:          attributeChangesJSON(section),
+			TotalCount:       section.total,
+			NotFound:         !section.exists,
+			AttributeMissing: section.hasRows && !section.seen,
+		})
 	}
 
-	body, err := json.MarshalIndent(data, "", "  ")
+	var data any = blocks
+	if len(blocks) == 1 {
+		data = blocks[0]
+	}
+	body, err := json.Marshal(data)
 	if err != nil {
 		return "", fmt.Errorf("marshal attribute history: %w", err)
 	}
-	return summary + "\n\n" + string(body), nil
+	return string(body), nil
 }

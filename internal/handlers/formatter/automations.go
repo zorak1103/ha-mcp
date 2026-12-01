@@ -879,7 +879,7 @@ func (f *JSONAutomationFormatter) FormatList(
 		})
 	}
 
-	data, err := json.MarshalIndent(compact, "", "  ")
+	data, err := json.Marshal(compact)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal automations: %w", err)
 	}
@@ -891,7 +891,7 @@ func (f *JSONAutomationFormatter) FormatDetail(
 	_ context.Context,
 	automation homeassistant.Automation,
 ) (string, error) {
-	data, err := json.MarshalIndent(automation, "", "  ")
+	data, err := json.Marshal(automation)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal automation: %w", err)
 	}

@@ -61,11 +61,7 @@ func (h *SystemLogHandlers) manageSystemLogTool() mcp.Tool {
 					Type:        "boolean",
 					Description: "Include exception stack traces in the output. Default: true. Set to false to reduce token usage.",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{formatNatural, formatJSON},
-					Description: "Output format: 'natural' for readable text (default), 'json' for structured JSON",
-				},
+				"format": formatParamSchema(""),
 			},
 			Required: []string{"action"},
 		},
@@ -214,7 +210,7 @@ func formatSystemLogJSON(entries []homeassistant.SystemLogEntry, includeExceptio
 		}
 		entries = stripped
 	}
-	b, err := json.MarshalIndent(entries, "", "  ")
+	b, err := json.Marshal(entries)
 	if err != nil {
 		return "", err
 	}

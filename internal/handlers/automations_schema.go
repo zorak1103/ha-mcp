@@ -82,7 +82,7 @@ var automationSchema = struct {
 }
 
 func (h *AutomationHandlers) handleSchema() (*mcp.ToolsCallResult, error) {
-	data, err := json.MarshalIndent(automationSchema, "", "  ")
+	data, err := json.Marshal(automationSchema)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error formatting schema: %v", err)), nil
 	}

@@ -163,7 +163,7 @@ func TestHandleCorrelation_SingleEntityEmpty(t *testing.T) {
 		if report.TotalEvents != 3 {
 			t.Errorf("total_events = %d, want 3", report.TotalEvents)
 		}
-		if !strings.Contains(text, `"correlations": []`) {
+		if !strings.Contains(text, `"correlations":[]`) {
 			t.Errorf("want an empty correlations array (not null), got: %s", text)
 		}
 		if !slices.Equal(report.EntityIDs, []string{"climate.living_room"}) {
@@ -247,7 +247,7 @@ func TestHandleCorrelation_TwoEntitiesNoGroupsHasNoHint(t *testing.T) {
 		if strings.Contains(text, `"hint"`) {
 			t.Errorf("want no hint key with 2 entities, got: %s", text)
 		}
-		if !strings.Contains(text, `"correlations": []`) {
+		if !strings.Contains(text, `"correlations":[]`) {
 			t.Errorf("want an empty correlations array, got: %s", text)
 		}
 	})

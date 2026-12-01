@@ -108,23 +108,20 @@ func TestHandleHistory_Attribute_JSONSingleEntity(t *testing.T) {
 	t.Parallel()
 
 	var call attrHistoryCall
-	text, isErr := runMultiHistory(t, call.client(presetRows("")), map[string]any{
-		"entity_id": attrEntity, "attribute": "preset_mode", "format": "json",
+	text := runHistoryJSON(t, call.client(presetRows("")), map[string]any{
+		"entity_id": attrEntity, "attribute": "preset_mode",
 	})
-	if isErr {
-		t.Fatalf("unexpected error result: %s", text)
-	}
 
-	summary, body, found := strings.Cut(text, "\n\n")
-	if !found {
-		t.Fatalf("expected summary and body separated by a blank line, got: %s", text)
+	var got struct {
+		EntityID   string           `json:"entity_id"`
+		Changes    []map[string]any `json:"changes"`
+		TotalCount int              `json:"total_count"`
 	}
-	if want := "Found 2 changes of attribute preset_mode for climate.office"; summary != want {
-		t.Errorf("summary = %q, want %q", summary, want)
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatalf("one entity must return one JSON object: %v\n%s", err, text)
 	}
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(body), &rows); err != nil {
-		t.Fatalf("body is not a bare json array: %v\n%s", err, body)
+	if got.EntityID != attrEntity || got.TotalCount != 2 {
+		t.Errorf("entity_id/total_count = %q/%d, want %q/2", got.EntityID, got.TotalCount, attrEntity)
 	}
 	wantAt := func(ts int64) string { return time.Unix(ts, 0).Format(time.RFC3339) }
 	want := []map[string]any{
@@ -132,12 +129,12 @@ func TestHandleHistory_Attribute_JSONSingleEntity(t *testing.T) {
 		{"at": wantAt(attrHistTS + 900), "old": "comfort", "new": "eco"},
 		{"at": wantAt(attrHistTS + 3600), "old": "eco", "new": "comfort"},
 	}
-	if len(rows) != len(want) {
-		t.Fatalf("got %d rows, want %d: %s", len(rows), len(want), body)
+	if len(got.Changes) != len(want) {
+		t.Fatalf("got %d changes, want %d: %s", len(got.Changes), len(want), text)
 	}
 	for i := range want {
-		if fmt.Sprint(rows[i]) != fmt.Sprint(want[i]) {
-			t.Errorf("row[%d] = %v, want %v", i, rows[i], want[i])
+		if fmt.Sprint(got.Changes[i]) != fmt.Sprint(want[i]) {
+			t.Errorf("changes[%d] = %v, want %v", i, got.Changes[i], want[i])
 		}
 	}
 }
@@ -147,27 +144,21 @@ func TestHandleHistory_Attribute_MultiEntityJSON(t *testing.T) {
 
 	rows := presetRows("")
 	var call attrHistoryCall
-	text, isErr := runMultiHistory(t, call.client(rows, "climate.gone"), map[string]any{
+	text := runHistoryJSON(t, call.client(rows, "climate.gone"), map[string]any{
 		"entity_ids": []any{"climate.gone", attrEntity, "climate.missing"},
-		"attribute":  "preset_mode", "format": "json",
+		"attribute":  "preset_mode",
 	})
-	if isErr {
-		t.Fatalf("unexpected error result: %s", text)
-	}
 	if !call.opts.AllUpdates {
 		t.Error("attribute mode must request every state update")
 	}
 
-	summary, body, found := strings.Cut(text, "\n\n")
-	if !found {
-		t.Fatalf("expected summary and body separated by a blank line, got: %s", text)
-	}
 	var blocks []struct {
 		EntityID string           `json:"entity_id"`
 		Changes  []map[string]any `json:"changes"`
+		NotFound bool             `json:"not_found"`
 	}
-	if err := json.Unmarshal([]byte(body), &blocks); err != nil {
-		t.Fatalf("body: %v\n%s", err, body)
+	if err := json.Unmarshal([]byte(text), &blocks); err != nil {
+		t.Fatalf("output: %v\n%s", err, text)
 	}
 	gotIDs := make([]string, 0, len(blocks))
 	for _, b := range blocks {
@@ -177,13 +168,13 @@ func TestHandleHistory_Attribute_MultiEntityJSON(t *testing.T) {
 		}
 	}
 	if !slices.Equal(gotIDs, []string{"climate.gone", attrEntity, "climate.missing"}) {
-		t.Errorf("sections = %v, want request order", gotIDs)
+		t.Fatalf("sections = %v, want request order", gotIDs)
 	}
 	if len(blocks[1].Changes) != 3 {
 		t.Errorf("climate.office has %d rows, want 3 (start + 2 changes)", len(blocks[1].Changes))
 	}
-	if !strings.Contains(summary, "climate.missing") || !strings.Contains(summary, "entity not found in Home Assistant") {
-		t.Errorf("summary must flag the unknown entity, got:\n%s", summary)
+	if blocks[0].NotFound || blocks[1].NotFound || !blocks[2].NotFound {
+		t.Errorf("not_found = %v/%v/%v, want only climate.missing flagged", blocks[0].NotFound, blocks[1].NotFound, blocks[2].NotFound)
 	}
 }
 
@@ -204,13 +195,60 @@ func TestHandleHistory_Attribute_NotPresentInAnyRow(t *testing.T) {
 		t.Errorf("note must mention that the recorder can exclude attributes, got %q", text)
 	}
 
-	jsonText, _ := runMultiHistory(t, call.client(presetRows("")), map[string]any{
-		"entity_id": attrEntity, "attribute": "fan_mode", "format": "json",
+	jsonText := runHistoryJSON(t, call.client(presetRows("")), map[string]any{
+		"entity_id": attrEntity, "attribute": "fan_mode",
 	})
-	summary, body, _ := strings.Cut(jsonText, "\n\n")
-	if !strings.HasPrefix(summary, "Attribute fan_mode not present in any history row of climate.office") ||
-		!strings.Contains(summary, "recorder may not store it") || body != "[]" {
-		t.Errorf("json summary/body = %q / %q", summary, body)
+	want := compactJSON(t, `{"entity_id":"climate.office","changes":[],"total_count":0,"attribute_missing":true}`)
+	if got := compactJSON(t, jsonText); got != want {
+		t.Errorf("json = %s, want %s", got, want)
+	}
+}
+
+func TestAttributeHistoryJSON_SingleEntityObject(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		rows     map[string][]homeassistant.HistoryEntry
+		entityID string
+		attr     string
+		want     string
+	}{
+		{
+			name: "attribute present", rows: presetRows(""), entityID: attrEntity, attr: "preset_mode",
+			want: `{"entity_id":"climate.office","total_count":2}`,
+		},
+		{
+			name: "attribute never recorded", rows: presetRows(""), entityID: attrEntity, attr: "fan_mode",
+			want: `{"entity_id":"climate.office","total_count":0,"attribute_missing":true}`,
+		},
+		{
+			name: "entity missing", rows: map[string][]homeassistant.HistoryEntry{}, entityID: "climate.nope", attr: "preset_mode",
+			want: `{"entity_id":"climate.nope","total_count":0,"not_found":true}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var call attrHistoryCall
+			text := runHistoryJSON(t, call.client(tt.rows), map[string]any{"entity_id": tt.entityID, "attribute": tt.attr})
+			var got map[string]any
+			if err := json.Unmarshal([]byte(text), &got); err != nil {
+				t.Fatalf("one entity must return one JSON object: %v\n%s", err, text)
+			}
+			if _, ok := got["changes"].([]any); !ok {
+				t.Errorf("changes must be an array: %s", text)
+			}
+			delete(got, "changes")
+			var want map[string]any
+			if err := json.Unmarshal([]byte(tt.want), &want); err != nil {
+				t.Fatalf("bad want: %v", err)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("fields = %v, want %v", got, want)
+			}
+		})
 	}
 }
 

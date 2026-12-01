@@ -92,11 +92,7 @@ func getRegistryProperties() map[string]mcp.JSONSchema {
 			Enum:        slices.Clone(registryTypes),
 			Description: "Registry type to query: entities, devices, areas, or all",
 		},
-		"format": {
-			Type:        "string",
-			Enum:        []string{"natural", "json"},
-			Description: "Output format: 'natural' for LLM-optimized human-readable output (default), 'json' for structured JSON",
-		},
+		"format": formatParamSchema(""),
 		"domain": {
 			Type:        "string",
 			Description: "Filter entities by domain (e.g., 'light', 'switch', 'sensor'). Only for type=entities",

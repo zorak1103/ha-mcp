@@ -71,12 +71,7 @@ func RegisterTraceTools(registry *mcp.Registry) {
 					Type:        "number",
 					Description: "Number of hours to look back for logbook entries in 'debug' action (default: 6).",
 				},
-				"format": {
-					Type:        "string",
-					Description: "Output format: 'natural' (default, human-readable) or 'json' (structured JSON).",
-					Enum:        []string{"natural", "json"},
-					Default:     "natural",
-				},
+				"format": formatParamSchema(""),
 				"wait": {
 					Type:        "boolean",
 					Description: "If true and no traces are found immediately, poll until a trace appears or the wait timeout expires. Use after triggering an automation to give Home Assistant time to record the trace asynchronously. Default: false.",
@@ -258,7 +253,7 @@ func (h *TraceHandlers) handleListTraces(ctx context.Context, client homeassista
 // result, falling back to the raw trace/list response.
 func formatTraceListJSON(response any, traces []any, wait bool, warning string) (*mcp.ToolsCallResult, error) {
 	if warning != "" {
-		jsonData, err := json.MarshalIndent(map[string]any{"traces": traces, "warning": warning}, "", "  ")
+		jsonData, err := json.Marshal(map[string]any{"traces": traces, "warning": warning})
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal traces: %v", err)), nil
 		}
@@ -269,7 +264,7 @@ func formatTraceListJSON(response any, traces []any, wait bool, warning string) 
 	if wait && len(traces) > 0 {
 		toMarshal = traces
 	}
-	jsonData, err := json.MarshalIndent(toMarshal, "", "  ")
+	jsonData, err := json.Marshal(toMarshal)
 	if err != nil {
 		return errorResult(fmt.Sprintf("failed to marshal traces: %v", err)), nil
 	}
@@ -522,7 +517,7 @@ func latestTraceRunID(ctx context.Context, client homeassistant.Client, domain, 
 	if format != formatJSON {
 		return "", successResult(warning)
 	}
-	jsonData, err := json.MarshalIndent(map[string]any{"trace": nil, "warning": warning}, "", "  ")
+	jsonData, err := json.Marshal(map[string]any{"trace": nil, "warning": warning})
 	if err != nil {
 		return "", errorResult(fmt.Sprintf("failed to marshal trace: %v", err))
 	}
@@ -551,7 +546,7 @@ func formatTraceGetJSON(response any, selectedRunID, warning string) (*mcp.Tools
 			toMarshal = map[string]any{"trace": response, "selected_run_id": selectedRunID}
 		}
 	}
-	jsonData, err := json.MarshalIndent(toMarshal, "", "  ")
+	jsonData, err := json.Marshal(toMarshal)
 	if err != nil {
 		return errorResult(fmt.Sprintf("failed to marshal trace: %v", err)), nil
 	}

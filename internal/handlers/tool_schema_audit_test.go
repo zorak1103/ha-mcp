@@ -801,3 +801,49 @@ func TestIntegrationCallTool_UseDeclaredArguments(t *testing.T) {
 		t.Error(f)
 	}
 }
+
+// TestToolSchemas_FormatParamShared pins that every tool's format parameter comes from
+// formatParamSchema, so each one names the JSON size limit and the same enum and default.
+func TestToolSchemas_FormatParamShared(t *testing.T) {
+	t.Parallel()
+
+	seen := 0
+	for _, tool := range auditRegisteredTools() {
+		format, ok := tool.InputSchema.Properties["format"]
+		if !ok {
+			continue
+		}
+		seen++
+		if !strings.HasPrefix(format.Description, formatParamDescription) {
+			t.Errorf("%s: format description %q does not start with formatParamDescription", tool.Name, format.Description)
+		}
+		if format.Type != "string" || format.Default != "natural" || !slices.Equal(format.Enum, []string{"natural", "json"}) {
+			t.Errorf("%s: format schema = %+v, want type string, default natural, enum [natural json]", tool.Name, format)
+		}
+		switch tool.Name {
+		case "manage_camera":
+			if !strings.Contains(format.Description, "napshot") {
+				t.Errorf("manage_camera: format description lost the snapshot note: %q", format.Description)
+			}
+		case "manage_statistics":
+			if !strings.Contains(format.Description, "clear") {
+				t.Errorf("manage_statistics: format description lost the action=clear note: %q", format.Description)
+			}
+		case "manage_dashboard":
+			if !strings.Contains(format.Description, "get and find always return JSON") {
+				t.Errorf("manage_dashboard: format description must say get/find ignore it: %q", format.Description)
+			}
+		case "get_logbook":
+			if !strings.Contains(format.Description, "mode=entries always returns JSON") {
+				t.Errorf("get_logbook: format description must say mode=entries ignores it: %q", format.Description)
+			}
+		case "manage_automation":
+			if !strings.Contains(format.Description, "action=schema always returns JSON") {
+				t.Errorf("manage_automation: format description must say action=schema ignores it: %q", format.Description)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no tool declares a format parameter; the audit registry is empty")
+	}
+}

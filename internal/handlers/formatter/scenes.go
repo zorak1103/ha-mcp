@@ -255,7 +255,7 @@ func (f *JSONSceneFormatter) FormatList(
 		scenes = []SceneInfo{}
 	}
 
-	data, err := json.MarshalIndent(scenes, "", "  ")
+	data, err := json.Marshal(scenes)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal scenes: %w", err)
 	}
@@ -267,7 +267,7 @@ func (f *JSONSceneFormatter) FormatDetail(
 	_ context.Context,
 	scene homeassistant.Entity,
 ) (string, error) {
-	data, err := json.MarshalIndent(scene, "", "  ")
+	data, err := json.Marshal(scene)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal scene: %w", err)
 	}

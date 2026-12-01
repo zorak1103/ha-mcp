@@ -93,11 +93,7 @@ Actions:
 				},
 				"operations": patchOperationsSchema(),
 				"dry_run":    dryRunSchema(),
-				"format": {
-					Type:        "string",
-					Enum:        []string{"natural", "json"},
-					Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-				},
+				"format":     formatParamSchema(""),
 			},
 			Required: []string{"action"},
 		},

@@ -157,7 +157,7 @@ func (h *MediaHandlers) handleSignPath(
 		"expires_in":  fmt.Sprintf("%d seconds", expires),
 	}
 
-	output, err := json.MarshalIndent(result, "", "  ")
+	output, err := json.Marshal(result)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -212,7 +212,7 @@ func (h *MediaHandlers) handleBrowseMedia(
 		}, nil
 	}
 
-	output, err := json.MarshalIndent(result, "", "  ")
+	output, err := json.Marshal(result)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{

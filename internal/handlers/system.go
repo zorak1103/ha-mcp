@@ -105,7 +105,7 @@ func (h *SystemHandlers) handleGetSystemInfo(
 		},
 	}
 
-	output, err := json.MarshalIndent(info, "", "  ")
+	output, err := json.Marshal(info)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -115,10 +115,9 @@ func (h *SystemHandlers) handleGetSystemInfo(
 		}, nil
 	}
 
-	summary := fmt.Sprintf("Home Assistant %s (%s)", config.Version, config.State)
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{
-			mcp.NewTextContent(summary + "\n\n" + string(output)),
+			mcp.NewTextContent(string(output)),
 		},
 	}, nil
 }

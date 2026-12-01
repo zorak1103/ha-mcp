@@ -66,7 +66,7 @@ func TestConfigHandlers_HandleValidateConfig(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"Configuration is valid", `"valid": true`, `"result": "valid"`},
+			wantContains: []string{`"valid":true`, `"result":"valid"`},
 		},
 		{
 			name: "invalid configuration",
@@ -80,7 +80,7 @@ func TestConfigHandlers_HandleValidateConfig(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{"Configuration is invalid", `"valid": false`, `"result": "invalid"`, "invalid_integration"},
+			wantContains: []string{`"valid":false`, `"result":"invalid"`, "invalid_integration"},
 		},
 		{
 			name: "API error",
@@ -135,8 +135,8 @@ func TestConfigHandlers_ResponseFormat(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(content, "Configuration is valid") {
-		t.Error("expected summary line in output")
+	if !strings.HasPrefix(content, "{") {
+		t.Errorf("expected the JSON document alone, got: %s", content)
 	}
 }
 
@@ -166,10 +166,36 @@ func TestConfigHandlers_InvalidConfigWithErrors(t *testing.T) {
 	}
 
 	content := result.Content[0].Text
-	if !strings.Contains(content, "Configuration is invalid") {
-		t.Error("expected 'Configuration is invalid' in output")
+	if !strings.Contains(content, `"valid":false`) {
+		t.Error("expected valid=false in output")
 	}
 	if !strings.Contains(content, "Unknown schema") {
 		t.Error("expected error details in output")
+	}
+}
+
+func TestCheckConfig_JSONIsPure(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		result    string
+		wantValid string
+	}{{"valid", "true"}, {"invalid", "false"}} {
+		t.Run(tt.result, func(t *testing.T) {
+			t.Parallel()
+
+			client := &UniversalMockClient{
+				CheckConfigFn: func(context.Context) (*homeassistant.ConfigCheckResult, error) {
+					return &homeassistant.ConfigCheckResult{Result: tt.result}, nil
+				},
+			}
+			result, err := NewConfigHandlers().handleValidateConfig(context.Background(), client, map[string]any{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if fields := jsonObjectFields(t, pureJSONText(t, result)); fields["valid"] != tt.wantValid {
+				t.Errorf("valid = %s, want %s", fields["valid"], tt.wantValid)
+			}
+		})
 	}
 }

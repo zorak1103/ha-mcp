@@ -80,11 +80,7 @@ func (h *TagHandlers) buildTagSchema() mcp.JSONSchema {
 				Type:        "string",
 				Description: "Filter by tag name containing this string (for list action, case-insensitive)",
 			},
-			"format": {
-				Type:        "string",
-				Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-				Enum:        []string{"natural", "json"},
-			},
+			"format": formatParamSchema(""),
 		},
 		Required: []string{"action"},
 	}

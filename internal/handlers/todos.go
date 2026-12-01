@@ -94,12 +94,7 @@ func buildTodoSchemaProperties() map[string]mcp.JSONSchema {
 			Description: "Filter items by status: 'needs_action' or 'completed' (for 'get_items').",
 			Enum:        []string{"needs_action", "completed"},
 		},
-		"format": {
-			Type:        "string",
-			Description: "Output format: 'natural' (default, human-readable) or 'json' (structured JSON).",
-			Enum:        []string{formatNatural, formatJSON},
-			Default:     formatNatural,
-		},
+		"format": formatParamSchema(""),
 	}
 }
 
@@ -152,7 +147,7 @@ func (h *TodoHandlers) handleListTodos(ctx context.Context, client homeassistant
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(todos, "", "  ")
+		jsonData, err := json.Marshal(todos)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal todos: %v", err)), nil
 		}
@@ -192,7 +187,7 @@ func (h *TodoHandlers) handleGetItems(ctx context.Context, client homeassistant.
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(items, "", "  ")
+		jsonData, err := json.Marshal(items)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal items: %v", err)), nil
 		}

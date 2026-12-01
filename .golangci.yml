@@ -36,6 +36,7 @@ linters:
           - goconst
           - nilnil     # Mock implementations often return nil, nil
           - tparallel  # Not all test structures benefit from t.Parallel
+          - forbidigo  # Tests may build indented JSON fixtures
       
       # Exclude deprecation warnings in tests
       - path: '(.+)_test\.go'
@@ -101,6 +102,7 @@ linters:
     - whitespace    # Check for unnecessary whitespace
     - gocognit      # Check cognitive complexity
     - funlen        # Check function length
+    - forbidigo     # Forbid json.MarshalIndent: format=json output must be compact
 
   disable:
     - godox         # Don't fail on TODO/FIXME comments
@@ -212,6 +214,11 @@ linters:
       
     misspell:
       locale: US
+
+    forbidigo:
+      forbid:
+        - pattern: '^json\.MarshalIndent$'
+          msg: "format=json output must be compact (json.Marshal); JSON embedded in natural output needs //nolint:forbidigo // natural output"
 
 issues:
   # Maximum issues count per one linter

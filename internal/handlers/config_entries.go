@@ -56,11 +56,7 @@ func (h *ConfigEntryHandlers) manageConfigEntryTool() mcp.Tool {
 					Type:        "string",
 					Description: "(For action=get) The config entry ID to retrieve (e.g., from entity registry's config_entry_id field). Use get_registry with type=entities and verbose=true to find the config_entry_id for a specific entity.",
 				},
-				"format": {
-					Type:        "string",
-					Description: "Output format: 'natural' (default, human-readable LLM-optimized) or 'json' (structured data)",
-					Enum:        []string{"natural", "json"},
-				},
+				"format": formatParamSchema(""),
 			},
 			Required: []string{"action"},
 		},
@@ -111,7 +107,7 @@ func (h *ConfigEntryHandlers) handleListConfigEntries(
 		return h.formatListNatural(entries, domain), nil
 	}
 
-	return h.formatListJSON(entries, domain)
+	return h.formatListJSON(entries)
 }
 
 // handleGetConfigEntry handles requests to get a single config entry.
@@ -288,19 +284,17 @@ func (h *ConfigEntryHandlers) formatListNatural(entries []homeassistant.ConfigEn
 }
 
 // formatListJSON formats config entry list as JSON.
-func (h *ConfigEntryHandlers) formatListJSON(entries []homeassistant.ConfigEntryFull, domain string) (*mcp.ToolsCallResult, error) {
-	output, err := json.MarshalIndent(entries, "", "  ")
+func (h *ConfigEntryHandlers) formatListJSON(entries []homeassistant.ConfigEntryFull) (*mcp.ToolsCallResult, error) {
+	if entries == nil {
+		entries = []homeassistant.ConfigEntryFull{} // an array, never null
+	}
+	output, err := json.Marshal(entries)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error formatting response: %v", err)), nil
 	}
 
-	summary := fmt.Sprintf("Found %d config entries", len(entries))
-	if domain != "" {
-		summary += fmt.Sprintf(" for domain '%s'", domain)
-	}
-
 	return &mcp.ToolsCallResult{
-		Content: []mcp.ContentBlock{mcp.NewTextContent(summary + "\n\n" + string(output))},
+		Content: []mcp.ContentBlock{mcp.NewTextContent(string(output))},
 	}, nil
 }
 
@@ -315,7 +309,7 @@ func (h *ConfigEntryHandlers) formatGetNatural(entry *homeassistant.ConfigEntryF
 
 	if len(entry.Options) > 0 {
 		output.WriteString("\n\nOptions:")
-		optionsJSON, _ := json.MarshalIndent(entry.Options, "  ", "  ")
+		optionsJSON, _ := json.MarshalIndent(entry.Options, "  ", "  ") //nolint:forbidigo // natural output
 		fmt.Fprintf(&output, "\n  %s", string(optionsJSON))
 	}
 
@@ -326,13 +320,12 @@ func (h *ConfigEntryHandlers) formatGetNatural(entry *homeassistant.ConfigEntryF
 
 // formatGetJSON formats single config entry as JSON.
 func (h *ConfigEntryHandlers) formatGetJSON(entry *homeassistant.ConfigEntryFull) (*mcp.ToolsCallResult, error) {
-	output, err := json.MarshalIndent(entry, "", "  ")
+	output, err := json.Marshal(entry)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error formatting response: %v", err)), nil
 	}
 
-	summary := fmt.Sprintf("Config entry '%s' (%s)", entry.Title, entry.Domain)
 	return &mcp.ToolsCallResult{
-		Content: []mcp.ContentBlock{mcp.NewTextContent(summary + "\n\n" + string(output))},
+		Content: []mcp.ContentBlock{mcp.NewTextContent(string(output))},
 	}, nil
 }

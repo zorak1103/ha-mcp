@@ -81,11 +81,7 @@ func (h *LogbookHandlers) getLogbookTool() mcp.Tool {
 					Type:        "integer",
 					Description: "Maximum time difference in seconds to group correlated events (default: 60). Only for mode=correlation; rejected in mode=entries",
 				},
-				"format": {
-					Type:        "string",
-					Enum:        []string{"natural", "json"},
-					Description: "Output format: 'natural' for LLM-optimized output (default), 'json' for structured JSON",
-				},
+				"format": formatParamSchema("mode=entries always returns JSON."),
 				"limit": {
 					Type:        "integer",
 					Description: "Maximum number of logbook entries to return (max 1000, default: no limit). Use with 'cursor' for pagination. Only for mode=entries; rejected in mode=correlation",
@@ -253,7 +249,7 @@ func (h *LogbookHandlers) handleEntriesMode(
 	// Apply pagination
 	paginated := ApplyPagination(entries, paginationParams)
 
-	output, err := buildLogbookResponsePaginated(paginated, startTime, endTime, entityIDs)
+	output, err := buildLogbookResponsePaginated(paginated, startTime, endTime)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -292,7 +288,7 @@ type paginatedLogbookResponse struct {
 }
 
 // buildLogbookResponsePaginated builds the response from paginated logbook entries.
-func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.LogbookEntry], startTime, endTime time.Time, entityIDs []string) (string, error) {
+func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.LogbookEntry], startTime, endTime time.Time) (string, error) {
 	compactEntries := make([]logbookCompactEntry, 0, len(paginated.Items))
 	for _, entry := range paginated.Items {
 		compactEntries = append(compactEntries, logbookCompactEntry{
@@ -316,18 +312,10 @@ func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.Log
 		Pagination: paginationMeta,
 	}
 
-	output, err := json.MarshalIndent(response, "", "  ")
+	output, err := json.Marshal(response)
 	if err != nil {
 		return "", fmt.Errorf("formatting response: %w", err)
 	}
 
-	summary := BuildPaginationSummary(paginated.Pagination, "logbook entries")
-	switch {
-	case len(entityIDs) == 1:
-		summary += fmt.Sprintf(" for %s", entityIDs[0])
-	case len(entityIDs) > 1:
-		summary += fmt.Sprintf(" for %d entities", len(entityIDs))
-	}
-
-	return summary + "\n\n" + string(output), nil
+	return string(output), nil
 }

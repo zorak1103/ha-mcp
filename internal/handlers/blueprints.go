@@ -96,12 +96,7 @@ func RegisterBlueprintTools(registry *mcp.Registry) {
 					Type:        "string",
 					Description: "Blueprint URL (required for 'import' action). Must use https:// and point to a publicly reachable host. Example: https://raw.githubusercontent.com/<user>/<repo>/main/blueprint.yaml",
 				},
-				"format": {
-					Type:        "string",
-					Description: "Output format: 'natural' (default, human-readable) or 'json' (structured JSON).",
-					Enum:        []string{"natural", "json"},
-					Default:     "natural",
-				},
+				"format": formatParamSchema(""),
 			},
 			Required: []string{"action"},
 		},
@@ -154,7 +149,7 @@ func (h *BlueprintHandlers) handleListBlueprints(ctx context.Context, client hom
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(response, "", "  ")
+		jsonData, err := json.Marshal(response)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal blueprints: %v", err)), nil
 		}
@@ -189,7 +184,7 @@ func (h *BlueprintHandlers) handleImportBlueprint(ctx context.Context, client ho
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(response, "", "  ")
+		jsonData, err := json.Marshal(response)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal import result: %v", err)), nil
 		}

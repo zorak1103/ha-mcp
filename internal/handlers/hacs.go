@@ -59,12 +59,7 @@ func buildHACSSchema() *mcp.Tool {
 						hacsActionRefresh, hacsActionToggleBeta,
 					},
 				},
-				"format": {
-					Type:        "string",
-					Description: "Output format (natural: human-readable, json: structured JSON)",
-					Enum:        []string{"natural", "json"},
-					Default:     "natural",
-				},
+				"format": formatParamSchema(""),
 				"repository_id": {
 					Type:        "string",
 					Description: "Repository ID (required for get, releases, release_notes, download, uninstall, remove_repository, refresh, toggle_beta)",
@@ -175,7 +170,7 @@ func (h *HACSHandlers) handleInfo(ctx context.Context, client homeassistant.Clie
 	}
 
 	if format == formatJSON {
-		b, _ := json.MarshalIndent(result, "", "  ")
+		b, _ := json.Marshal(result)
 		return successResult(string(b)), nil
 	}
 	return successResult(h.formatInfo(result)), nil
@@ -202,7 +197,7 @@ func (h *HACSHandlers) handleList(ctx context.Context, client homeassistant.Clie
 	}
 
 	if format == formatJSON {
-		b, _ := json.MarshalIndent(result, "", "  ")
+		b, _ := json.Marshal(result)
 		return successResult(string(b)), nil
 	}
 	return successResult(h.formatList(result)), nil
@@ -222,7 +217,7 @@ func (h *HACSHandlers) handleGet(ctx context.Context, client homeassistant.Clien
 	}
 
 	if format == formatJSON {
-		b, _ := json.MarshalIndent(result, "", "  ")
+		b, _ := json.Marshal(result)
 		return successResult(string(b)), nil
 	}
 	return successResult(h.formatRepository(result)), nil
@@ -242,7 +237,7 @@ func (h *HACSHandlers) handleReleases(ctx context.Context, client homeassistant.
 	}
 
 	if format == formatJSON {
-		b, _ := json.MarshalIndent(result, "", "  ")
+		b, _ := json.Marshal(result)
 		return successResult(string(b)), nil
 	}
 	return successResult(h.formatReleases(result)), nil
@@ -262,7 +257,7 @@ func (h *HACSHandlers) handleReleaseNotes(ctx context.Context, client homeassist
 	}
 
 	if format == formatJSON {
-		b, _ := json.MarshalIndent(result, "", "  ")
+		b, _ := json.Marshal(result)
 		return successResult(string(b)), nil
 	}
 	return successResult(h.formatReleaseNotes(result)), nil
@@ -275,7 +270,7 @@ func (h *HACSHandlers) handleCritical(ctx context.Context, client homeassistant.
 	}
 
 	if format == formatJSON {
-		b, _ := json.MarshalIndent(result, "", "  ")
+		b, _ := json.Marshal(result)
 		return successResult(string(b)), nil
 	}
 	return successResult(h.formatCritical(result)), nil

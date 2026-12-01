@@ -138,7 +138,7 @@ func buildPaginatedEntityRegistryResponse(paginated PaginatedResponse[homeassist
 		Items:      json.RawMessage(itemsOutput),
 		Pagination: paginated.Pagination,
 	}
-	result, _ := json.MarshalIndent(response, "", "  ")
+	result, _ := json.Marshal(response)
 	return string(result)
 }
 
@@ -238,6 +238,6 @@ func buildPaginatedDeviceRegistryResponse(paginated PaginatedResponse[homeassist
 		Items:      itemsOutput,
 		Pagination: paginated.Pagination,
 	}
-	result, _ := json.MarshalIndent(response, "", "  ")
+	result, _ := json.Marshal(response)
 	return result
 }

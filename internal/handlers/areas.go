@@ -131,11 +131,7 @@ func (h *AreaHandlers) buildAreaSchema() mcp.JSONSchema {
 				Type:        "boolean",
 				Description: "Include automation sections for this area. Only for get action. Returns two sections: 'Assigned to Area' (automations whose entity registry area_id matches this area) and 'Referencing Area Entities' (automations that reference entities located in this area).",
 			},
-			"format": {
-				Type:        "string",
-				Enum:        []string{"natural", formatJSON},
-				Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-			},
+			"format": formatParamSchema(""),
 		},
 		Required: []string{"action"},
 	}

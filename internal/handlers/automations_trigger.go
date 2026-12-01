@@ -227,7 +227,7 @@ func describeTriggerRun(run map[string]any, entityID string) string {
 // triggerOutput renders the trigger result as natural text (default) or json.
 func triggerOutput(result automationTriggerResult, format string) *mcp.ToolsCallResult {
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(result, "", "  ")
+		jsonData, err := json.Marshal(result)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal trigger result: %v", err))
 		}

@@ -152,7 +152,7 @@ func formatCorrelationOutput(report CorrelationReport, args map[string]any) *mcp
 
 	var output string
 	if format == formatter.FormatJSON {
-		data, marshalErr := json.MarshalIndent(report, "", "  ")
+		data, marshalErr := json.Marshal(report)
 		if marshalErr != nil {
 			return errorResult(fmt.Sprintf("Error formatting correlation report: %v", marshalErr))
 		}

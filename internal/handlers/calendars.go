@@ -70,7 +70,7 @@ func buildCalendarSchemaProperties() map[string]mcp.JSONSchema {
 		"uid":              {Type: "string", Description: "Event unique ID (required for 'delete_event')."},
 		"recurrence_id":    {Type: "string", Description: "Recurrence ID for deleting specific occurrence (for 'delete_event')."},
 		"recurrence_range": {Type: "string", Description: "Recurrence deletion range: 'THISANDFUTURE' (the RFC 5545 value Home Assistant expects; 'THIS_AND_FUTURE' is also accepted) (for 'delete_event').", Enum: []string{"THISANDFUTURE", "THIS_AND_FUTURE"}},
-		"format":           {Type: "string", Description: "Output format: 'natural' (default, human-readable) or 'json' (structured JSON).", Enum: []string{formatNatural, formatJSON}, Default: formatNatural},
+		"format":           formatParamSchema(""),
 	}
 }
 
@@ -113,7 +113,7 @@ func (h *CalendarHandlers) handleListCalendars(ctx context.Context, client homea
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(calendars, "", "  ")
+		jsonData, err := json.Marshal(calendars)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal calendars: %v", err)), nil
 		}
@@ -150,7 +150,7 @@ func (h *CalendarHandlers) handleGetEvents(ctx context.Context, client homeassis
 
 	// Format output
 	if format == formatJSON {
-		jsonData, err := json.MarshalIndent(events, "", "  ")
+		jsonData, err := json.Marshal(events)
 		if err != nil {
 			return errorResult(fmt.Sprintf("failed to marshal events: %v", err)), nil
 		}

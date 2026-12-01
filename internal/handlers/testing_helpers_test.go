@@ -45,6 +45,43 @@ func compactJSON(t *testing.T, s string) string {
 	return buf.String()
 }
 
+// jsonObjectFields parses text as one JSON object and returns its fields as raw, compacted JSON.
+func jsonObjectFields(t *testing.T, text string) map[string]string {
+	t.Helper()
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		t.Fatalf("not a JSON object: %v\n%s", err, text)
+	}
+	fields := make(map[string]string, len(raw))
+	for k, v := range raw {
+		fields[k] = compactJSON(t, string(v))
+	}
+	return fields
+}
+
+// pureJSONText returns the first content block of a format=json result after checking that it
+// is one parseable JSON document, with no prose before or after it in the same block.
+func pureJSONText(t *testing.T, result *mcp.ToolsCallResult) string {
+	t.Helper()
+	if result == nil {
+		t.Fatal("result is nil")
+	}
+	if len(result.Content) == 0 {
+		t.Fatal("result has no content")
+	}
+	block := result.Content[0]
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", block.Text)
+	}
+	if block.Type != "text" {
+		t.Fatalf("Content[0].Type = %q, want text", block.Type)
+	}
+	if !json.Valid([]byte(block.Text)) {
+		t.Fatalf("Content[0] is not one JSON document:\n%s", block.Text)
+	}
+	return block.Text
+}
+
 // UniversalMockClient is a flexible mock for all handler tests.
 // It implements the homeassistant.Client interface with configurable function hooks.
 // If a hook is nil, the method returns a sensible default (empty slice or zero value).

@@ -45,11 +45,7 @@ func (h *EntityHandlers) getStateTool() mcp.Tool {
 					Description: "Array of entity IDs for batch query (e.g., ['light.living_room', 'light.bedroom']). Use entity_id OR entity_ids, not both.",
 					Items:       &mcp.JSONSchema{Type: "string"},
 				},
-				"format": {
-					Type:        "string",
-					Description: "Output format: 'natural' (default, human-readable LLM-optimized) or 'json' (structured data)",
-					Enum:        []string{"natural", "json"},
-				},
+				"format": formatParamSchema(""),
 			},
 		},
 	}
@@ -264,7 +260,7 @@ func (h *EntityHandlers) formatBatchJSON(states []homeassistant.Entity, notFound
 		RegistryOnly: registryOnlyEntities(notFound, registered),
 	}
 
-	data, err := json.MarshalIndent(result, "", "  ")
+	data, err := json.Marshal(result)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{mcp.NewTextContent(fmt.Sprintf("Error formatting JSON: %v", err))},

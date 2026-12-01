@@ -137,11 +137,7 @@ func (h *DashboardHandlers) buildDashboardViewProperties() map[string]mcp.JSONSc
 			Type:        "boolean",
 			Description: "If true, return full configuration including all cards (for get action). Default: false (compact overview)",
 		},
-		"format": {
-			Type:        "string",
-			Description: "Output format: 'natural' (default, human-readable) or 'json' (structured data)",
-			Enum:        []string{"natural", "json"},
-		},
+		"format":     formatParamSchema("Actions get and find always return JSON."),
 		"operations": patchOperationsSchema(),
 		"dry_run":    dryRunSchema(),
 	}
@@ -292,8 +288,7 @@ func (h *DashboardHandlers) handleGet(
 	}
 
 	if verbose {
-		summary := fmt.Sprintf("Lovelace configuration with %d views", len(views))
-		return formatLovelaceResponse(config, summary)
+		return formatLovelaceResponse(config)
 	}
 
 	return h.handleCompactViews(views)
@@ -361,7 +356,7 @@ func (h *DashboardHandlers) handleUpdate(
 
 	formatStr, _ := args["format"].(string)
 	if formatStr == formatJSON {
-		return h.formatDashboardJSON(dashboard, "Dashboard updated successfully")
+		return h.formatDashboardJSON(dashboard, "")
 	}
 	return h.formatDashboardNatural(dashboard, "Dashboard updated successfully")
 }
@@ -513,11 +508,8 @@ func (h *DashboardHandlers) handleFind(ctx context.Context, client homeassistant
 		return successResult(msg), nil
 	}
 
-	summary := fmt.Sprintf("Found %d match(es) for %q", len(hits), search)
-	if len(failedDetails) > 0 {
-		summary += "\n" + formatScanFailureWarning(failedDetails)
-	}
-	return formatLovelaceResponse(hits, summary)
+	res, fmtErr := formatLovelaceResponse(hits)
+	return appendResultWarning(res, formatScanFailureWarning(failedDetails)), fmtErr
 }
 
 // findTargetURLPaths returns the url_paths to search for handleFind: just the
@@ -710,16 +702,16 @@ func (h *DashboardHandlers) initializeDashboardLayout(
 		// Dashboard exists, but layout initialization failed
 		// Return success with a note about manual configuration
 		formatStr, _ := args["format"].(string)
-		successMsg := fmt.Sprintf("Dashboard created successfully. Note: Could not initialize default layout (%v). Please configure views manually.", err)
+		layoutNote := fmt.Sprintf("Could not initialize default layout (%v). Please configure views manually.", err)
 		if formatStr == formatJSON {
-			return h.formatDashboardJSON(dashboard, successMsg)
+			return h.formatDashboardJSON(dashboard, layoutNote)
 		}
-		return h.formatDashboardNatural(dashboard, successMsg)
+		return h.formatDashboardNatural(dashboard, "Dashboard created successfully. Note: "+layoutNote)
 	}
 
 	formatStr, _ := args["format"].(string)
 	if formatStr == formatJSON {
-		return h.formatDashboardJSON(dashboard, "Dashboard created successfully with modern section layout")
+		return h.formatDashboardJSON(dashboard, "")
 	}
 	return h.formatDashboardNatural(dashboard, "Dashboard created successfully with modern section layout")
 }
@@ -734,13 +726,12 @@ func (h *DashboardHandlers) formatListJSON(dashboards []homeassistant.DashboardE
 		"dashboards": dashboards,
 	}
 
-	output, err := json.MarshalIndent(result, "", "  ")
+	output, err := json.Marshal(result)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error formatting dashboards: %v", err)), nil
 	}
 
-	summary := fmt.Sprintf("Found %d dashboards", len(dashboards))
-	return successResult(summary + "\n\n" + string(output)), nil
+	return successResult(string(output)), nil
 }
 
 func (h *DashboardHandlers) formatListNatural(dashboards []homeassistant.DashboardEntry) (*mcp.ToolsCallResult, error) {
@@ -775,13 +766,15 @@ func (h *DashboardHandlers) formatListNatural(dashboards []homeassistant.Dashboa
 	return successResult(strings.Join(parts, "\n")), nil
 }
 
-func (h *DashboardHandlers) formatDashboardJSON(dashboard *homeassistant.DashboardEntry, message string) (*mcp.ToolsCallResult, error) {
-	output, err := json.MarshalIndent(dashboard, "", "  ")
+// formatDashboardJSON returns the dashboard as the only JSON block; a non-empty warning (a
+// degraded success such as a failed layout init) follows as a separate WARNING block.
+func (h *DashboardHandlers) formatDashboardJSON(dashboard *homeassistant.DashboardEntry, warning string) (*mcp.ToolsCallResult, error) {
+	output, err := json.Marshal(dashboard)
 	if err != nil {
 		return errorResult(fmt.Sprintf("error formatting dashboard: %v", err)), nil
 	}
 
-	return successResult(message + "\n\n" + string(output)), nil
+	return appendResultWarning(successResult(string(output)), warning), nil
 }
 
 func (h *DashboardHandlers) formatDashboardNatural(dashboard *homeassistant.DashboardEntry, message string) (*mcp.ToolsCallResult, error) {
@@ -895,9 +888,9 @@ func buildCompactViews(views []any) []compactViewEntry {
 	return compact
 }
 
-// formatLovelaceResponse creates a ToolsCallResult with JSON-formatted data.
-func formatLovelaceResponse(data any, summary string) (*mcp.ToolsCallResult, error) {
-	output, err := json.MarshalIndent(data, "", "  ")
+// formatLovelaceResponse creates a ToolsCallResult whose only block is the JSON-formatted data.
+func formatLovelaceResponse(data any) (*mcp.ToolsCallResult, error) {
+	output, err := json.Marshal(data)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -909,7 +902,7 @@ func formatLovelaceResponse(data any, summary string) (*mcp.ToolsCallResult, err
 
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{
-			mcp.NewTextContent(summary + "\n\n" + string(output)),
+			mcp.NewTextContent(string(output)),
 		},
 	}, nil
 }
@@ -926,15 +919,12 @@ func (h *DashboardHandlers) handleFilteredViews(views []any, filter string) (*mc
 		}, nil
 	}
 
-	summary := fmt.Sprintf("Found %d view(s) matching '%s'", len(filteredViews), filter)
-	return formatLovelaceResponse(filteredViews, summary)
+	return formatLovelaceResponse(filteredViews)
 }
 
 // handleCompactViews handles requests for compact view output.
 func (h *DashboardHandlers) handleCompactViews(views []any) (*mcp.ToolsCallResult, error) {
-	compact := buildCompactViews(views)
-	summary := fmt.Sprintf("Found %d views", len(compact)) + VerboseHint
-	return formatLovelaceResponse(compact, summary)
+	return formatLovelaceResponse(buildCompactViews(views))
 }
 
 // buildDashboardConfig builds a DashboardConfig from args map.

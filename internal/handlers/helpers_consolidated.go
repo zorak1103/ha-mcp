@@ -570,11 +570,7 @@ func (h *ConsolidatedHelperHandlers) manageHelperTool() mcp.Tool {
 			Description: "Operation to perform: list, create, update, delete, or get_details",
 			Enum:        []string{"list", "create", "update", "delete", "get_details"},
 		},
-		"format": {
-			Type:        "string",
-			Description: "Output format: 'natural' (default) for LLM-optimized text, 'json' for structured data",
-			Enum:        []string{"natural", "json"},
-		},
+		"format": formatParamSchema(""),
 		"verbose": {
 			Type:        "boolean",
 			Description: "Include additional details in list output (default: false)",

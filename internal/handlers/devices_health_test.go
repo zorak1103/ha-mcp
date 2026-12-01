@@ -260,7 +260,7 @@ func TestQueryDevices_Health_Analyze(t *testing.T) {
 				}
 			},
 			wantError:    false,
-			wantContains: []string{`"issues"`, `"statistics"`, `"category": "disabled"`, `"device_id": "device1"`},
+			wantContains: []string{`"issues"`, `"statistics"`, `"category":"disabled"`, `"device_id":"device1"`},
 		},
 	}
 

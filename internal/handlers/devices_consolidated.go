@@ -50,11 +50,7 @@ func buildQueryDevicesSchema() mcp.JSONSchema {
 				Description: "Query mode: health (device health check)",
 				Enum:        []string{deviceModeHealth},
 			},
-			"format": {
-				Type:        "string",
-				Description: "Output format: natural (LLM-friendly), json (structured)",
-				Enum:        []string{"natural", "json"},
-			},
+			"format": formatParamSchema(""),
 			"categories": {
 				Type:        "array",
 				Description: "Filter health check categories (empty = all)",

@@ -40,6 +40,10 @@ manage_automation action=list
 # (format=natural is the default — no need to specify)
 ```
 
+## What format=json returns
+
+Read and list actions return one compact JSON document (no indentation, no prose before or after it) as the first text block: parse it as-is. A warning about a degraded success (a failed layout init, a dashboard that could not be scanned, a state change not confirmed in time) comes as a separate `WARNING: ...` text block after it. Most write actions answer in text whatever the format.
+
 ## Size limit
 
 A `format=json` response over `HA_MCP_MAX_JSON_RESPONSE_BYTES` (default 20480 bytes, 0 = off) is handled by the server: an unpaginated read is replaced by a natural rerun; everything else is kept as JSON and tagged.

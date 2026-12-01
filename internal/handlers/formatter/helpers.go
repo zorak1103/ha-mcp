@@ -897,7 +897,7 @@ func (f *JSONHelperFormatter) FormatList(
 		})
 	}
 
-	data, err := json.MarshalIndent(compact, "", "  ")
+	data, err := json.Marshal(compact)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal helpers: %w", err)
 	}
@@ -913,7 +913,7 @@ func (f *JSONHelperFormatter) FormatScheduleDetail(
 		detail = map[string]any{}
 	}
 
-	data, err := json.MarshalIndent(detail, "", "  ")
+	data, err := json.Marshal(detail)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal schedule detail: %w", err)
 	}
@@ -929,7 +929,7 @@ func (f *JSONHelperFormatter) FormatCounterDetail(
 		detail = map[string]any{}
 	}
 
-	data, err := json.MarshalIndent(detail, "", "  ")
+	data, err := json.Marshal(detail)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal counter detail: %w", err)
 	}
@@ -945,7 +945,7 @@ func (f *JSONHelperFormatter) FormatTimerDetail(
 		detail = map[string]any{}
 	}
 
-	data, err := json.MarshalIndent(detail, "", "  ")
+	data, err := json.Marshal(detail)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal timer detail: %w", err)
 	}
@@ -962,7 +962,7 @@ func (f *JSONHelperFormatter) FormatHelperDetail(
 		detail = map[string]any{}
 	}
 
-	data, err := json.MarshalIndent(detail, "", "  ")
+	data, err := json.Marshal(detail)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal helper detail: %w", err)
 	}

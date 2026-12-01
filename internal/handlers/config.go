@@ -64,7 +64,7 @@ func (h *ConfigHandlers) handleValidateConfig(
 		Errors: result.Errors,
 	}
 
-	output, err := json.MarshalIndent(response, "", "  ")
+	output, err := json.Marshal(response)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -74,16 +74,9 @@ func (h *ConfigHandlers) handleValidateConfig(
 		}, nil
 	}
 
-	var summary string
-	if response.Valid {
-		summary = "Configuration is valid"
-	} else {
-		summary = "Configuration is invalid"
-	}
-
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{
-			mcp.NewTextContent(summary + "\n\n" + string(output)),
+			mcp.NewTextContent(string(output)),
 		},
 	}, nil
 }
