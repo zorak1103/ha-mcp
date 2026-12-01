@@ -20,9 +20,10 @@ const (
 
 // State and mode constants.
 const (
-	stateOn    = "on"
-	stateOff   = "off"
-	modeSingle = "single"
+	stateOn          = "on"
+	stateOff         = "off"
+	stateUnavailable = "unavailable"
+	modeSingle       = "single"
 )
 
 // Automation state labels shown in natural output.
@@ -90,11 +91,15 @@ func (f *NaturalAutomationFormatter) FormatList(
 
 	var result strings.Builder
 
-	// Count enabled/disabled
-	enabled, disabled := f.countByState(automations)
+	// Count enabled/disabled/unavailable
+	enabled, disabled, unavailable := f.countByState(automations)
 
-	// Summary line
-	fmt.Fprintf(&result, "%d automations (%d enabled, %d disabled)\n\n", len(automations), enabled, disabled)
+	// Summary line; the unavailable count only appears when there is one.
+	fmt.Fprintf(&result, "%d automations (%d enabled, %d disabled", len(automations), enabled, disabled)
+	if unavailable > 0 {
+		fmt.Fprintf(&result, ", %d unavailable", unavailable)
+	}
+	result.WriteString(")\n\n")
 
 	// Mode breakdown
 	modeCounts := f.countByMode(automations, configs)
@@ -121,17 +126,39 @@ func (f *NaturalAutomationFormatter) FormatList(
 			f.writeAutomationLine(&result, auto, configs, true)
 		}
 	} else {
-		// Non-verbose: show disabled section only
-		disabledAutomations := f.getDisabled(automations)
-		if len(disabledAutomations) > 0 {
-			fmt.Fprintf(&result, "Disabled (%d):\n", len(disabledAutomations))
-			for _, auto := range disabledAutomations {
-				fmt.Fprintf(&result, "- %s\n", f.getDisplayName(auto))
-			}
-		}
+		f.writeStateSections(&result, automations)
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
+}
+
+// writeStateSections writes the non-verbose "Disabled (N):" and "Unavailable (N):"
+// sections, separated by one blank line. An unavailable automation whose state is not
+// literally "unavailable" (e.g. empty after a failed GetState) carries its state label.
+func (f *NaturalAutomationFormatter) writeStateSections(result *strings.Builder, automations []homeassistant.Automation) {
+	disabledAutomations := f.getDisabled(automations)
+	if len(disabledAutomations) > 0 {
+		fmt.Fprintf(result, "Disabled (%d):\n", len(disabledAutomations))
+		for _, auto := range disabledAutomations {
+			fmt.Fprintf(result, "- %s\n", f.getDisplayName(auto))
+		}
+	}
+
+	unavailableAutomations := f.getUnavailable(automations)
+	if len(unavailableAutomations) == 0 {
+		return
+	}
+	if len(disabledAutomations) > 0 {
+		result.WriteString("\n")
+	}
+	fmt.Fprintf(result, "Unavailable (%d):\n", len(unavailableAutomations))
+	for _, auto := range unavailableAutomations {
+		if auto.State == stateUnavailable {
+			fmt.Fprintf(result, "- %s\n", f.getDisplayName(auto))
+			continue
+		}
+		fmt.Fprintf(result, "- %s (%s)\n", f.getDisplayName(auto), automationStateLabel(auto.State))
+	}
 }
 
 // FormatDetail formats a single automation with full details.
@@ -215,12 +242,17 @@ func (f *NaturalAutomationFormatter) writeConfigBody(result *strings.Builder, cf
 
 // Helper methods for NaturalAutomationFormatter
 
-func (f *NaturalAutomationFormatter) countByState(automations []homeassistant.Automation) (enabled, disabled int) {
+// countByState counts automations by state: enabled (on), disabled (off) and
+// unavailable (every other state, including the empty state of a failed GetState).
+func (f *NaturalAutomationFormatter) countByState(automations []homeassistant.Automation) (enabled, disabled, unavailable int) {
 	for _, auto := range automations {
-		if auto.State == "on" {
+		switch auto.State {
+		case stateOn:
 			enabled++
-		} else {
+		case stateOff:
 			disabled++
+		default:
+			unavailable++
 		}
 	}
 	return
@@ -296,6 +328,17 @@ func (f *NaturalAutomationFormatter) getDisabled(automations []homeassistant.Aut
 		}
 	}
 	return disabled
+}
+
+// getUnavailable returns the automations whose state is neither on nor off, in input order.
+func (f *NaturalAutomationFormatter) getUnavailable(automations []homeassistant.Automation) []homeassistant.Automation {
+	var unavailable []homeassistant.Automation
+	for _, auto := range automations {
+		if auto.State != stateOn && auto.State != stateOff {
+			unavailable = append(unavailable, auto)
+		}
+	}
+	return unavailable
 }
 
 // getDisplayName returns FriendlyName, else Config.Alias (nil-safe), else the entity slug.
@@ -402,7 +445,7 @@ func (f *NaturalAutomationFormatter) formatKnownTrigger(platform, entityID strin
 		event, _ := triggerMap["event"].(string)
 		return fmt.Sprintf("sun: %s", event)
 	case "device":
-		return f.formatDeviceTrigger(triggerMap)
+		return formatDeviceConfig("device trigger", triggerMap)
 	case "numeric_state":
 		return f.formatNumericStateTrigger(entityID, triggerMap)
 	case "zone":
@@ -548,20 +591,6 @@ func (f *NaturalAutomationFormatter) formatZoneTrigger(entityID string, triggerM
 	return fmt.Sprintf("zone: %s %s %s", entityID, event, zone)
 }
 
-func (f *NaturalAutomationFormatter) formatDeviceTrigger(triggerMap map[string]any) string {
-	deviceID, _ := triggerMap["device_id"].(string)
-	dtype, _ := triggerMap["type"].(string)
-	subtype, _ := triggerMap["subtype"].(string)
-
-	if dtype != "" && subtype != "" {
-		return fmt.Sprintf("device: %s (%s/%s)", deviceID, dtype, subtype)
-	}
-	if dtype != "" {
-		return fmt.Sprintf("device: %s (%s)", deviceID, dtype)
-	}
-	return fmt.Sprintf("device: %s", deviceID)
-}
-
 func (f *NaturalAutomationFormatter) formatTemplateTrigger(triggerMap map[string]any) string {
 	tmpl, _ := triggerMap["value_template"].(string)
 	if tmpl != "" {
@@ -594,45 +623,8 @@ func (f *NaturalAutomationFormatter) writeConditionsSection(result *strings.Buil
 	fmt.Fprintf(result, "Conditions (%d):\n", len(conditions))
 	for _, c := range conditions {
 		result.WriteString("- ")
-		result.WriteString(f.formatCondition(c))
+		result.WriteString(formatCondition(c))
 		result.WriteString("\n")
-	}
-}
-
-func (f *NaturalAutomationFormatter) formatCondition(condition any) string {
-	condMap, ok := condition.(map[string]any)
-	if !ok {
-		return "unknown condition"
-	}
-
-	condType, _ := condMap["condition"].(string)
-	entityID := stringOrList(condMap["entity_id"], entityListSep)
-
-	switch condType {
-	case "state":
-		state := stringOrList(condMap["state"], StateListSep)
-		return fmt.Sprintf("state: %s = %s", entityID, state)
-	case "time":
-		after, _ := condMap["after"].(string)
-		before, _ := condMap["before"].(string)
-		if after != "" && before != "" {
-			return fmt.Sprintf("time: %s - %s", after, before)
-		}
-		return "time condition"
-	case "numeric_state":
-		parts := []string{entityID}
-		if v, ok := condMap["above"]; ok {
-			parts = append(parts, fmt.Sprintf("above %v", v))
-		}
-		if v, ok := condMap["below"]; ok {
-			parts = append(parts, fmt.Sprintf("below %v", v))
-		}
-		return "numeric_state: " + strings.Join(parts, " ")
-	default:
-		if entityID != "" {
-			return fmt.Sprintf("%s: %s", condType, entityID)
-		}
-		return condType
 	}
 }
 
@@ -673,6 +665,10 @@ func (f *NaturalAutomationFormatter) formatNonServiceAction(actionMap map[string
 	// Check for complex action types
 	if result := f.formatComplexAction(actionMap); result != "" {
 		return result
+	}
+
+	if text, ok := formatConditionStep(actionMap); ok {
+		return text
 	}
 
 	if text, ok := formatDeviceAction(actionMap); ok {
@@ -756,7 +752,7 @@ func (f *NaturalAutomationFormatter) formatChooseBlock(choicesVal any) string {
 		if conds, ok := cm["conditions"].([]any); ok && len(conds) > 0 {
 			for _, c := range conds {
 				b.WriteString("\n    if: ")
-				b.WriteString(f.formatCondition(c))
+				b.WriteString(formatCondition(c))
 			}
 		}
 		if seq, ok := cm["sequence"].([]any); ok {
@@ -776,7 +772,7 @@ func (f *NaturalAutomationFormatter) formatIfBlock(actionMap map[string]any) str
 	if conds, ok := actionMap["if"].([]any); ok {
 		for _, c := range conds {
 			b.WriteString("\n  if: ")
-			b.WriteString(f.formatCondition(c))
+			b.WriteString(formatCondition(c))
 		}
 	}
 	if then, ok := actionMap["then"].([]any); ok {

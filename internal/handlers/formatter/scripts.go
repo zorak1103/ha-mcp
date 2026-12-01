@@ -299,8 +299,8 @@ func (f *NaturalScriptFormatter) formatSequenceStep(step any) string {
 	}
 
 	// Check for condition
-	if condition, ok := stepMap["condition"].(string); ok {
-		return fmt.Sprintf("condition: %s", condition)
+	if text, ok := formatConditionStep(stepMap); ok {
+		return text
 	}
 
 	// Check for choose

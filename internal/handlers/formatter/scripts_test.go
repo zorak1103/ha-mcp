@@ -307,6 +307,39 @@ func TestNaturalScriptFormatter_FullTargetsAndDeviceAction(t *testing.T) {
 	}
 }
 
+// TestNaturalScriptFormatter_ConditionSteps pins script condition steps (#432): they
+// render through the shared condition renderer, with entity and values, behind a
+// "condition: " prefix; device conditions read "device condition (...)".
+func TestNaturalScriptFormatter_ConditionSteps(t *testing.T) {
+	t.Parallel()
+
+	f := NewNaturalScriptFormatter()
+	script := homeassistant.Script{
+		EntityID:     "script.conds",
+		State:        "off",
+		FriendlyName: "Conds",
+		Config: &homeassistant.ScriptConfig{
+			Alias: "Conds",
+			Sequence: []any{
+				map[string]any{"condition": "state", "entity_id": "light.a", "state": "on"},
+				map[string]any{"condition": "device", "device_id": "d1", "domain": "light", "type": "is_on", "entity_id": "e1"},
+			},
+		},
+	}
+
+	result, err := f.FormatDetail(context.Background(), script)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "1. condition: state: light.a = on\n"; !strings.Contains(result, want) {
+		t.Errorf("expected %q in output, got: %s", want, result)
+	}
+	const lastStep = "\n2. condition: device condition (domain: light, type: is_on, device_id: d1, entity_id: e1)"
+	if !strings.HasSuffix(result, lastStep) {
+		t.Errorf("expected output to end with %q, got: %s", lastStep, result)
+	}
+}
+
 func TestJSONScriptFormatter_FormatList(t *testing.T) {
 	ctx := context.Background()
 	f := NewJSONScriptFormatter()

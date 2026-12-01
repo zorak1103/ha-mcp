@@ -113,7 +113,7 @@ func TestFormatActionTarget(t *testing.T) {
 			want: "device action (domain: light, type: turn_on, device_id: abc123, entity_id: light.x)",
 		},
 		{
-			name: "inline device condition in an action list is no device action",
+			name: "inline device condition step renders as a condition",
 			action: map[string]any{
 				"condition": "device",
 				"device_id": "abc123",
@@ -121,7 +121,7 @@ func TestFormatActionTarget(t *testing.T) {
 				"type":      "is_on",
 				"entity_id": "light.x",
 			},
-			want: "action (condition, device_id, domain, entity_id, type)",
+			want: "condition: device condition (domain: light, type: is_on, device_id: abc123, entity_id: light.x)",
 		},
 	}
 
@@ -186,6 +186,12 @@ func TestFormatDeviceAction(t *testing.T) {
 			m:    map[string]any{"condition": "device", "device_id": "d1", "domain": "light", "type": "is_on"},
 		},
 		{
+			name:   "subtype is rendered",
+			m:      map[string]any{"device_id": "d1", "domain": "zha", "type": "press", "subtype": "b1"},
+			want:   "device action (domain: zha, type: press, subtype: b1, device_id: d1)",
+			wantOK: true,
+		},
+		{
 			name: "empty device_id",
 			m:    map[string]any{"device_id": "", "domain": "light", "type": "turn_on"},
 		},
@@ -202,6 +208,99 @@ func TestFormatDeviceAction(t *testing.T) {
 			got, ok := formatDeviceAction(tt.m)
 			if got != tt.want || ok != tt.wantOK {
 				t.Errorf("formatDeviceAction() = (%q, %v), want (%q, %v)", got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+// TestFormatConditionStep pins condition steps in an action list or script sequence
+// (#432): "condition: " plus the shared condition rendering, one line; a map without a
+// non-empty condition string is no condition step.
+func TestFormatConditionStep(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		m      map[string]any
+		want   string
+		wantOK bool
+	}{
+		{
+			name:   "state step",
+			m:      map[string]any{"condition": "state", "entity_id": "light.a", "state": "on"},
+			want:   "condition: state: light.a = on",
+			wantOK: true,
+		},
+		{
+			name:   "shorthand template",
+			m:      map[string]any{"condition": "{{ is_state('x',\n 'on') }}"},
+			want:   "condition: {{ is_state('x', 'on') }}",
+			wantOK: true,
+		},
+		{
+			name: "no condition key",
+			m:    map[string]any{"delay": "00:01:00"},
+		},
+		{
+			name: "empty condition",
+			m:    map[string]any{"condition": ""},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := formatConditionStep(tt.m)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("formatConditionStep() = (%q, %v), want (%q, %v)", got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+// TestFormatDeviceConfig pins the one device renderer shared by device triggers,
+// conditions and actions (#432): fixed key order domain, type, subtype, device_id,
+// entity_id; absent keys skipped; values flattened to one line; the bare kind when
+// none of the keys has a value.
+func TestFormatDeviceConfig(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		kind string
+		m    map[string]any
+		want string
+	}{
+		{
+			name: "full trigger",
+			kind: "device trigger",
+			m: map[string]any{
+				"trigger": "device", "domain": "zha", "type": "remote_button_short_press",
+				"subtype": "button_1", "device_id": "d1", "entity_id": "e1",
+			},
+			want: "device trigger (domain: zha, type: remote_button_short_press, subtype: button_1, device_id: d1, entity_id: e1)",
+		},
+		{
+			name: "no keys",
+			kind: "device trigger",
+			m:    map[string]any{"trigger": "device"},
+			want: "device trigger",
+		},
+		{
+			name: "list and line break",
+			kind: "device condition",
+			m:    map[string]any{"type": "a\nb", "entity_id": []any{"e1", "e2"}},
+			want: "device condition (type: a b, entity_id: e1, e2)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := formatDeviceConfig(tt.kind, tt.m); got != tt.want {
+				t.Errorf("formatDeviceConfig(%q) = %q, want %q", tt.kind, got, tt.want)
 			}
 		})
 	}
