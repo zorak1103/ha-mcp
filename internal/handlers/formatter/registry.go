@@ -151,19 +151,16 @@ func (f *NaturalRegistryFormatter) FormatDeviceRegistry(
 	return strings.TrimSuffix(result.String(), "\n"), nil
 }
 
-// unnamedDeviceLabel names a device that has neither name_by_user nor name.
-const unnamedDeviceLabel = "Unnamed device"
+// UnnamedDeviceLabel names a device that has neither name_by_user nor name.
+const UnnamedDeviceLabel = "Unnamed device"
 
 // deviceLabel returns the name a device is shown by: name_by_user first, then
-// name, then unnamedDeviceLabel (the same name analyze_entity shows).
+// name, then UnnamedDeviceLabel (the same name analyze_entity shows).
 func deviceLabel(d homeassistant.DeviceRegistryEntry) string {
-	if d.NameByUser != "" {
-		return d.NameByUser
+	if name := d.DisplayName(); name != "" {
+		return name
 	}
-	if d.Name != "" {
-		return d.Name
-	}
-	return unnamedDeviceLabel
+	return UnnamedDeviceLabel
 }
 
 // writeVerboseDeviceList writes one detailed line per device (plus its

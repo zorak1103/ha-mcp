@@ -615,3 +615,25 @@ func TestNaturalRegistryFormatter_SanitizesEntityNames(t *testing.T) {
 		t.Errorf("device list has a forged line:\n%s", devices)
 	}
 }
+
+func TestDeviceLabel(t *testing.T) {
+	tests := []struct {
+		name   string
+		device homeassistant.DeviceRegistryEntry
+		want   string
+	}{
+		{"name_by_user wins", homeassistant.DeviceRegistryEntry{Name: "TS0201", NameByUser: "Kitchen Sensor"}, "Kitchen Sensor"},
+		{"integration name", homeassistant.DeviceRegistryEntry{Name: "TS0201"}, "TS0201"},
+		{"unnamed", homeassistant.DeviceRegistryEntry{}, UnnamedDeviceLabel},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := deviceLabel(tt.device); got != tt.want {
+				t.Errorf("deviceLabel() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if UnnamedDeviceLabel != "Unnamed device" {
+		t.Errorf("UnnamedDeviceLabel = %q", UnnamedDeviceLabel)
+	}
+}
