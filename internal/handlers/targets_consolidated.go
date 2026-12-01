@@ -296,7 +296,7 @@ func (h *ConsolidatedTargetHandlers) handleTargetEntities(
 	}
 
 	f := formatter.NewTargetFormatter(format)
-	output, err := f.FormatExtractResult(ctx, result, formatter.TargetOptions{})
+	output, err := f.FormatExtractResult(ctx, result, targetFormatOptions(ctx, client, format, result))
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting response: %v", err)), nil
 	}
@@ -328,7 +328,11 @@ func (h *ConsolidatedTargetHandlers) handleAllInfo(
 		h.formatSectionWithError(&result, "Triggers", triggers, triggersErr)
 		h.formatSectionWithError(&result, "Conditions", conditions, conditionsErr)
 		h.formatSectionWithError(&result, "Services", services, servicesErr)
-		h.formatExtractedSectionWithError(&result, extracted, extractedErr)
+		if extractedErr != nil {
+			fmt.Fprintf(&result, "## Entities\n\nError: %v\n\n", extractedErr)
+		} else {
+			formatter.WriteTargetEntitiesSection(&result, extracted, targetFormatOptions(ctx, client, format, extracted))
+		}
 		return &mcp.ToolsCallResult{Content: []mcp.ContentBlock{mcp.NewTextContent(result.String())}}, nil
 	}
 
@@ -347,7 +351,7 @@ func (h *ConsolidatedTargetHandlers) handleAllInfo(
 	}
 
 	f := formatter.NewTargetFormatter(format)
-	output, err := f.FormatAllTargetInfo(ctx, triggers, conditions, services, extracted, formatter.TargetOptions{})
+	output, err := f.FormatAllTargetInfo(ctx, triggers, conditions, services, extracted, targetFormatOptions(ctx, client, format, extracted))
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting response: %v", err)), nil
 	}
@@ -368,67 +372,19 @@ func (h *ConsolidatedTargetHandlers) formatSectionWithError(result *strings.Buil
 	result.WriteString("\n")
 }
 
-func (h *ConsolidatedTargetHandlers) formatExtractedSectionWithError(result *strings.Builder, extracted *homeassistant.ExtractFromTargetResult, err error) {
-	result.WriteString("## Entities\n\n")
-	if err != nil {
-		fmt.Fprintf(result, "Error: %v\n\n", err)
-		return
+// targetFormatOptions loads the device names the natural formatter needs. The
+// device registry is read only for natural output with referenced devices; a
+// failed read yields no names (bare IDs) instead of failing the tool.
+func targetFormatOptions(
+	ctx context.Context,
+	client homeassistant.Client,
+	format formatter.Format,
+	result *homeassistant.ExtractFromTargetResult,
+) formatter.TargetOptions {
+	if format != formatter.FormatNatural || result == nil || len(result.ReferencedDevices) == 0 {
+		return formatter.TargetOptions{}
 	}
-	if extracted == nil {
-		result.WriteString("No entities found.\n")
-		return
-	}
-	fmt.Fprintf(result, "Referenced entities (%d):\n", len(extracted.ReferencedEntities))
-	for _, e := range extracted.ReferencedEntities {
-		fmt.Fprintf(result, "- %s\n", e)
-	}
-	result.WriteString("\n")
-
-	if len(extracted.ReferencedDevices) > 0 {
-		fmt.Fprintf(result, "Referenced devices (%d):\n", len(extracted.ReferencedDevices))
-		for _, d := range extracted.ReferencedDevices {
-			fmt.Fprintf(result, "- %s\n", d)
-		}
-		result.WriteString("\n")
-	}
-
-	if len(extracted.ReferencedAreas) > 0 {
-		fmt.Fprintf(result, "Referenced areas (%d):\n", len(extracted.ReferencedAreas))
-		for _, a := range extracted.ReferencedAreas {
-			fmt.Fprintf(result, "- %s\n", a)
-		}
-		result.WriteString("\n")
-	}
-
-	h.formatMissingItems(extracted, result)
-}
-
-func (h *ConsolidatedTargetHandlers) formatMissingItems(
-	extracted *homeassistant.ExtractFromTargetResult,
-	result *strings.Builder,
-) {
-	hasMissing := len(extracted.MissingDevices) > 0 ||
-		len(extracted.MissingAreas) > 0 ||
-		len(extracted.MissingFloors) > 0 ||
-		len(extracted.MissingLabels) > 0
-
-	if !hasMissing {
-		return
-	}
-
-	result.WriteString("Missing references:\n")
-	if len(extracted.MissingDevices) > 0 {
-		fmt.Fprintf(result, "- Devices: %v\n", extracted.MissingDevices)
-	}
-	if len(extracted.MissingAreas) > 0 {
-		fmt.Fprintf(result, "- Areas: %v\n", extracted.MissingAreas)
-	}
-	if len(extracted.MissingFloors) > 0 {
-		fmt.Fprintf(result, "- Floors: %v\n", extracted.MissingFloors)
-	}
-	if len(extracted.MissingLabels) > 0 {
-		fmt.Fprintf(result, "- Labels: %v\n", extracted.MissingLabels)
-	}
+	return formatter.TargetOptions{Devices: deviceRegistryByID(ctx, client)}
 }
 
 // RegisterConsolidatedTargetTools registers the consolidated analyze_target tool.
