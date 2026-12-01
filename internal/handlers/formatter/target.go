@@ -61,7 +61,11 @@ func formatStringList(headerFmt string, items []string) string {
 }
 
 // FormatExtractResult formats entity extraction results.
-func (f *NaturalTargetFormatter) FormatExtractResult(_ context.Context, result *homeassistant.ExtractFromTargetResult) (string, error) {
+func (f *NaturalTargetFormatter) FormatExtractResult(
+	_ context.Context,
+	result *homeassistant.ExtractFromTargetResult,
+	opts TargetOptions,
+) (string, error) {
 	if result == nil {
 		return MsgNoEntitiesFound, nil
 	}
@@ -82,9 +86,7 @@ func (f *NaturalTargetFormatter) FormatExtractResult(_ context.Context, result *
 
 	if len(result.ReferencedDevices) > 0 {
 		out.WriteString("Devices:\n")
-		for _, d := range result.ReferencedDevices {
-			fmt.Fprintf(&out, "- %s\n", d)
-		}
+		writeDeviceLines(&out, result.ReferencedDevices, opts)
 		out.WriteString("\n")
 	}
 
@@ -96,12 +98,24 @@ func (f *NaturalTargetFormatter) FormatExtractResult(_ context.Context, result *
 		out.WriteString("\n")
 	}
 
-	f.formatMissingItems(result, &out)
+	writeMissingItems(result, &out)
 
 	return strings.TrimSuffix(out.String(), "\n"), nil
 }
 
-func (f *NaturalTargetFormatter) formatMissingItems(result *homeassistant.ExtractFromTargetResult, out *strings.Builder) {
+// writeDeviceLines writes one "- name (id)" line per device ID; a device missing
+// from opts.Devices (or a nil map) is written as a bare "- id" line.
+func writeDeviceLines(out *strings.Builder, ids []string, opts TargetOptions) {
+	for _, id := range ids {
+		if d, ok := opts.Devices[id]; ok {
+			fmt.Fprintf(out, "- %s (%s)\n", SanitizeDisplayName(deviceLabel(d)), id)
+			continue
+		}
+		fmt.Fprintf(out, "- %s\n", id)
+	}
+}
+
+func writeMissingItems(result *homeassistant.ExtractFromTargetResult, out *strings.Builder) {
 	hasMissing := len(result.MissingDevices) > 0 ||
 		len(result.MissingAreas) > 0 ||
 		len(result.MissingFloors) > 0 ||
@@ -131,13 +145,14 @@ func (f *NaturalTargetFormatter) FormatAllTargetInfo(
 	_ context.Context,
 	triggers, conditions, services []string,
 	result *homeassistant.ExtractFromTargetResult,
+	opts TargetOptions,
 ) (string, error) {
 	var out strings.Builder
 
 	f.formatSection(&out, "Triggers", triggers, msgNoTriggersAvail, "%d applicable triggers:\n")
 	f.formatSection(&out, "Conditions", conditions, msgNoConditionsAvail, "%d applicable conditions:\n")
 	f.formatSection(&out, "Services", services, msgNoServicesAvail, "%d callable services:\n")
-	f.formatEntitiesSection(&out, result)
+	WriteTargetEntitiesSection(&out, result, opts)
 
 	return strings.TrimSuffix(out.String(), "\n"), nil
 }
@@ -156,18 +171,36 @@ func (f *NaturalTargetFormatter) formatSection(out *strings.Builder, name string
 	out.WriteString("\n")
 }
 
-// formatEntitiesSection writes the entities section to the output.
-func (f *NaturalTargetFormatter) formatEntitiesSection(out *strings.Builder, result *homeassistant.ExtractFromTargetResult) {
+// WriteTargetEntitiesSection writes the "## Entities" section: the referenced
+// entities, devices (named via opts) and areas, then the missing references.
+// "No entities found." is written only when nothing at all is referenced or missing.
+func WriteTargetEntitiesSection(out *strings.Builder, result *homeassistant.ExtractFromTargetResult, opts TargetOptions) {
 	out.WriteString("## Entities\n\n")
-	if result == nil || len(result.ReferencedEntities) == 0 {
+	if isEmptyTargetResult(result) {
 		out.WriteString(MsgNoEntitiesFound + "\n")
 		return
 	}
 
 	writeRefList(out, "Referenced entities", result.ReferencedEntities)
-	writeRefList(out, "Referenced devices", result.ReferencedDevices)
+	if len(result.ReferencedDevices) > 0 {
+		fmt.Fprintf(out, "Referenced devices (%d):\n", len(result.ReferencedDevices))
+		writeDeviceLines(out, result.ReferencedDevices, opts)
+		out.WriteString("\n")
+	}
 	writeRefList(out, "Referenced areas", result.ReferencedAreas)
-	f.formatMissingItems(result, out)
+	writeMissingItems(result, out)
+}
+
+// isEmptyTargetResult reports whether result references and misses nothing.
+func isEmptyTargetResult(result *homeassistant.ExtractFromTargetResult) bool {
+	return result == nil ||
+		len(result.ReferencedEntities) == 0 &&
+			len(result.ReferencedDevices) == 0 &&
+			len(result.ReferencedAreas) == 0 &&
+			len(result.MissingDevices) == 0 &&
+			len(result.MissingAreas) == 0 &&
+			len(result.MissingFloors) == 0 &&
+			len(result.MissingLabels) == 0
 }
 
 // writeRefList writes a reference list section if not empty.
@@ -227,7 +260,11 @@ func (f *JSONTargetFormatter) FormatServices(_ context.Context, services []strin
 }
 
 // FormatExtractResult formats extraction result as JSON.
-func (f *JSONTargetFormatter) FormatExtractResult(_ context.Context, result *homeassistant.ExtractFromTargetResult) (string, error) {
+func (f *JSONTargetFormatter) FormatExtractResult(
+	_ context.Context,
+	result *homeassistant.ExtractFromTargetResult,
+	_ TargetOptions,
+) (string, error) {
 	if result == nil {
 		result = &homeassistant.ExtractFromTargetResult{}
 	}
@@ -243,6 +280,7 @@ func (f *JSONTargetFormatter) FormatAllTargetInfo(
 	_ context.Context,
 	triggers, conditions, services []string,
 	result *homeassistant.ExtractFromTargetResult,
+	_ TargetOptions,
 ) (string, error) {
 	if triggers == nil {
 		triggers = []string{}

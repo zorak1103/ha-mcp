@@ -91,7 +91,7 @@ func TestNaturalTargetFormatter_FormatServices_WithItems(t *testing.T) {
 
 func TestNaturalTargetFormatter_FormatExtractResult_Nil(t *testing.T) {
 	f := NewNaturalTargetFormatter()
-	result, err := f.FormatExtractResult(context.Background(), nil)
+	result, err := f.FormatExtractResult(context.Background(), nil, TargetOptions{})
 	if err != nil {
 		t.Fatalf("FormatExtractResult() error = %v", err)
 	}
@@ -108,7 +108,7 @@ func TestNaturalTargetFormatter_FormatExtractResult_WithData(t *testing.T) {
 		ReferencedAreas:    []string{"living_room"},
 	}
 
-	result, err := f.FormatExtractResult(context.Background(), extractResult)
+	result, err := f.FormatExtractResult(context.Background(), extractResult, TargetOptions{})
 	if err != nil {
 		t.Fatalf("FormatExtractResult() error = %v", err)
 	}
@@ -132,7 +132,7 @@ func TestNaturalTargetFormatter_FormatExtractResult_WithMissing(t *testing.T) {
 		MissingAreas:       []string{"missing_area"},
 	}
 
-	result, err := f.FormatExtractResult(context.Background(), extractResult)
+	result, err := f.FormatExtractResult(context.Background(), extractResult, TargetOptions{})
 	if err != nil {
 		t.Fatalf("FormatExtractResult() error = %v", err)
 	}
@@ -155,7 +155,7 @@ func TestNaturalTargetFormatter_FormatAllTargetInfo(t *testing.T) {
 		ReferencedEntities: []string{"light.living_room"},
 	}
 
-	result, err := f.FormatAllTargetInfo(context.Background(), triggers, conditions, services, extractResult)
+	result, err := f.FormatAllTargetInfo(context.Background(), triggers, conditions, services, extractResult, TargetOptions{})
 	if err != nil {
 		t.Fatalf("FormatAllTargetInfo() error = %v", err)
 	}
@@ -223,7 +223,7 @@ func TestJSONTargetFormatter_FormatExtractResult(t *testing.T) {
 		ReferencedEntities: []string{"light.living_room"},
 	}
 
-	result, err := f.FormatExtractResult(context.Background(), extractResult)
+	result, err := f.FormatExtractResult(context.Background(), extractResult, TargetOptions{})
 	if err != nil {
 		t.Fatalf("FormatExtractResult() error = %v", err)
 	}
@@ -243,7 +243,7 @@ func TestJSONTargetFormatter_FormatAllTargetInfo(t *testing.T) {
 		ReferencedEntities: []string{"light.living_room"},
 	}
 
-	result, err := f.FormatAllTargetInfo(context.Background(), triggers, conditions, services, extractResult)
+	result, err := f.FormatAllTargetInfo(context.Background(), triggers, conditions, services, extractResult, TargetOptions{})
 	if err != nil {
 		t.Fatalf("FormatAllTargetInfo() error = %v", err)
 	}
@@ -260,5 +260,68 @@ func TestJSONTargetFormatter_FormatAllTargetInfo(t *testing.T) {
 	}
 	if !strings.Contains(result, `"entities"`) {
 		t.Errorf("FormatAllTargetInfo() should contain entities JSON field, got %q", result)
+	}
+}
+
+func TestNaturalTargetFormatter_FormatExtractResult_DeviceNames(t *testing.T) {
+	f := NewNaturalTargetFormatter()
+	extractResult := &homeassistant.ExtractFromTargetResult{
+		ReferencedDevices: []string{"dev1", "dev2", "dev3"},
+		MissingDevices:    []string{"dev4"},
+	}
+	opts := TargetOptions{Devices: map[string]homeassistant.DeviceRegistryEntry{
+		"dev1": {ID: "dev1", NameByUser: "Kitchen Sensor"},
+		"dev3": {ID: "dev3", NameByUser: "Lamp (old)\nx"},
+	}}
+
+	result, err := f.FormatExtractResult(context.Background(), extractResult, opts)
+	if err != nil {
+		t.Fatalf("FormatExtractResult() error = %v", err)
+	}
+
+	for _, want := range []string{"- Kitchen Sensor (dev1)\n", "- dev2\n", "- Lamp old x (dev3)\n", "- Devices: [dev4]"} {
+		if !strings.Contains(result, want) {
+			t.Errorf("FormatExtractResult() missing %q, got %q", want, result)
+		}
+	}
+}
+
+func TestWriteTargetEntitiesSection_DevicesWithoutEntities(t *testing.T) {
+	var out strings.Builder
+	opts := TargetOptions{Devices: map[string]homeassistant.DeviceRegistryEntry{
+		"dev1": {ID: "dev1", NameByUser: "Kitchen Sensor"},
+	}}
+	WriteTargetEntitiesSection(&out, &homeassistant.ExtractFromTargetResult{ReferencedDevices: []string{"dev1"}}, opts)
+
+	got := out.String()
+	if !strings.Contains(got, "Referenced devices (1):") || !strings.Contains(got, "- Kitchen Sensor (dev1)") {
+		t.Errorf("devices not listed, got %q", got)
+	}
+	if strings.Contains(got, MsgNoEntitiesFound) {
+		t.Errorf("devices swallowed by %q, got %q", MsgNoEntitiesFound, got)
+	}
+}
+
+func TestWriteTargetEntitiesSection_Empty(t *testing.T) {
+	for name, result := range map[string]*homeassistant.ExtractFromTargetResult{
+		"nil":   nil,
+		"empty": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			WriteTargetEntitiesSection(&out, result, TargetOptions{})
+			if got := out.String(); got != "## Entities\n\n"+MsgNoEntitiesFound+"\n" {
+				t.Errorf("got %q", got)
+			}
+		})
+	}
+}
+
+func TestWriteTargetEntitiesSection_MissingOnly(t *testing.T) {
+	var out strings.Builder
+	WriteTargetEntitiesSection(&out, &homeassistant.ExtractFromTargetResult{MissingAreas: []string{"gone"}}, TargetOptions{})
+	got := out.String()
+	if strings.Contains(got, MsgNoEntitiesFound) || !strings.Contains(got, "- Areas: [gone]") {
+		t.Errorf("missing references not listed, got %q", got)
 	}
 }

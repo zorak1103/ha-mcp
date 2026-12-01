@@ -296,7 +296,7 @@ func (h *ConsolidatedTargetHandlers) handleTargetEntities(
 	}
 
 	f := formatter.NewTargetFormatter(format)
-	output, err := f.FormatExtractResult(ctx, result)
+	output, err := f.FormatExtractResult(ctx, result, formatter.TargetOptions{})
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting response: %v", err)), nil
 	}
@@ -347,7 +347,7 @@ func (h *ConsolidatedTargetHandlers) handleAllInfo(
 	}
 
 	f := formatter.NewTargetFormatter(format)
-	output, err := f.FormatAllTargetInfo(ctx, triggers, conditions, services, extracted)
+	output, err := f.FormatAllTargetInfo(ctx, triggers, conditions, services, extracted, formatter.TargetOptions{})
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting response: %v", err)), nil
 	}
