@@ -187,7 +187,7 @@ Trigger shape: legacy types (state, numeric_state, ...) use flat keys (entity_id
 				},
 				"automation_id": {
 					Type:        "string",
-					Description: "Automation identifier. For create: optional config/storage ID (e.g. 'my_automation') — controls the REST API key, not the entity_id (HA always derives entity_id from the slugified alias). Useful when you need a stable config ID independent of the display name. For other actions: accepts the entity ID (automation.xyz) or config.id (UUID); get also accepts an alias/friendly_name (case-insensitive partial match); update/patch/delete also accept a friendly name equal to exactly one automation's (case-insensitive, no partial match: a fragment or a shared name is refused with candidates); toggle/trigger take an exact entity_id or config id (no alias). Required for get/update/delete/toggle/trigger/patch unless entity_id is given.",
+					Description: "Automation identifier. For create: optional config/storage ID (e.g. 'my_automation') — controls the REST API key, not the entity_id (HA always derives entity_id from the slugified alias). Useful when you need a stable config ID independent of the display name. For other actions: accepts the entity ID (automation.xyz) or config.id (UUID); get also accepts an alias/friendly_name (case-insensitive partial match); update/patch/delete also accept a friendly name equal to exactly one automation's (case-insensitive, no partial match: a fragment or a shared name is refused with candidates); toggle/trigger take an exact entity_id or config id (no alias). Required for get/update/delete/toggle/trigger/patch unless entity_id is given; if both are given they must name the same automation (matched by entity_id, slug or config id, never alias).",
 				},
 				"alias": {
 					Type:        "string",
@@ -400,7 +400,7 @@ func formatNaturalPaginationNote(paginated PaginatedResponse[homeassistant.Autom
 }
 
 func (h *AutomationHandlers) handleGet(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
-	automationID, errResult := resolveAutomationTarget(automationActionGet, automationIDListHint, args)
+	automationID, errResult := resolveAutomationTarget(ctx, client, automationActionGet, automationIDListHint, args)
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -549,7 +549,7 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 		return errorResult(err.Error()), nil
 	}
 
-	automationID, errResult := resolveAutomationTarget(automationActionUpdate, automationIDListHint, args)
+	automationID, errResult := resolveAutomationTarget(ctx, client, automationActionUpdate, automationIDListHint, args)
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -640,7 +640,7 @@ func automationStoredJSON(cfg homeassistant.AutomationConfig, configID string) (
 }
 
 func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
-	automationID, errResult := resolveAutomationTarget(automationActionDelete, automationIDListHint, args)
+	automationID, errResult := resolveAutomationTarget(ctx, client, automationActionDelete, automationIDListHint, args)
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -677,7 +677,7 @@ func (h *AutomationHandlers) handleDelete(ctx context.Context, client homeassist
 }
 
 func (h *AutomationHandlers) handleToggle(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
-	automationID, errResult := resolveAutomationTarget(automationActionToggle, automationIDListHint, args)
+	automationID, errResult := resolveAutomationTarget(ctx, client, automationActionToggle, automationIDListHint, args)
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -708,7 +708,7 @@ func (h *AutomationHandlers) handleToggle(ctx context.Context, client homeassist
 
 //nolint:funlen // Patch handler
 func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
-	automationID, errResult := resolveAutomationTarget(automationActionPatch, automationIDListHint, args)
+	automationID, errResult := resolveAutomationTarget(ctx, client, automationActionPatch, automationIDListHint, args)
 	if errResult != nil {
 		return errResult, nil
 	}

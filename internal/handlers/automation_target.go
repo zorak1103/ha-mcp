@@ -32,13 +32,15 @@ var errAmbiguousAutomationMatch = errors.New("ambiguous automation identifier")
 // prefix: on list the same argument filters by referenced entity, so a value
 // such as "light.kitchen" must never silently fall back to filtering or to an
 // alias search. When both arguments are given they must name the same
-// automation, otherwise the call is rejected instead of silently picking one.
+// automation, otherwise the call is rejected instead of silently picking one:
+// a pair that agrees as strings is used as given without an API call, any other
+// pair is decided by resolveAutomationPair and yields the real entity_id.
 // A non-string value is rejected as well, because the server's type check lets
 // a JSON number through for a string property. action and missingHint only
 // shape the error texts; args stays the last parameter for the schema audit.
 //
 // The returned error result is non-nil exactly when target is empty.
-func resolveAutomationTarget(action, missingHint string, args map[string]any) (target string, errResult *mcp.ToolsCallResult) {
+func resolveAutomationTarget(ctx context.Context, client homeassistant.Client, action, missingHint string, args map[string]any) (target string, errResult *mcp.ToolsCallResult) {
 	automationID, errMsg := stringArgValue("automation_id", args["automation_id"])
 	if errMsg != "" {
 		return "", errorResult(errMsg)
@@ -56,11 +58,14 @@ func resolveAutomationTarget(action, missingHint string, args map[string]any) (t
 
 	switch {
 	case automationID != "" && entityID != "":
-		if resolved, _ := normalizeAutomationID(automationID); resolved != entityID {
-			return "", errorResult(fmt.Sprintf(
-				"automation_id %q conflicts with entity_id %q: pass only one of them", automationID, entityID))
+		if resolved, _ := normalizeAutomationID(automationID); resolved == entityID {
+			return automationID, nil
 		}
-		return automationID, nil
+		target, err := resolveAutomationPair(ctx, client, automationID, entityID)
+		if err != nil {
+			return "", errorResult(err.Error())
+		}
+		return target, nil
 	case automationID != "":
 		return automationID, nil
 	case entityID != "":
@@ -118,6 +123,54 @@ func resolveAutomationEntityID(ctx context.Context, client homeassistant.Client,
 		return entityID, nil
 	}
 	return "", fmt.Errorf("%w: %s (matched against entity_id and config id)%s", errAutomationNotFound, input, automationHintSuffix(hints))
+}
+
+// errAutomationPairConflict marks a matchAutomationPair failure: automation_id and entity_id do not
+// name the same automation, or one of them names none.
+var errAutomationPairConflict = errors.New("automation_id conflicts with entity_id")
+
+// matchAutomationPair decides a call that passes both automation_id and entity_id. Each side is
+// matched with matchAutomationEntityID (entity_id, bare slug or config id; never a friendly name);
+// when both name the same automation its real entity id is returned. Otherwise the error wraps
+// errAutomationPairConflict and names what each side resolved to: the call must never fall back to
+// either name, since that would act on the automation the caller may not have meant.
+func matchAutomationPair(automations []homeassistant.Automation, automationID, entityID string) (string, error) {
+	fromID, _ := matchAutomationEntityID(automations, automationID)
+	fromEntity, _ := matchAutomationEntityID(automations, entityID)
+	if fromID != "" && fromID == fromEntity {
+		return fromID, nil
+	}
+	return "", automationPairConflictError(fmt.Sprintf(
+		"automation_id %q (%s) conflicts with entity_id %q (%s): pass only one of them",
+		automationID, pairSideLabel(fromID), entityID, pairSideLabel(fromEntity)))
+}
+
+// automationPairConflictError is matchAutomationPair's error: its text is the user-facing message
+// alone (a %w prefix would repeat the sentinel's text), and it unwraps to errAutomationPairConflict.
+type automationPairConflictError string
+
+func (e automationPairConflictError) Error() string { return string(e) }
+
+func (automationPairConflictError) Unwrap() error { return errAutomationPairConflict }
+
+// pairSideLabel names what one side of an automation_id/entity_id pair resolved to.
+func pairSideLabel(entityID string) string {
+	if entityID == "" {
+		return "no automation"
+	}
+	return entityID
+}
+
+// resolveAutomationPair lists the automations once and decides the pair with matchAutomationPair.
+// A list failure means the pair cannot be verified: it is returned as an error that does not wrap
+// errAutomationPairConflict.
+func resolveAutomationPair(ctx context.Context, client homeassistant.Client, automationID, entityID string) (string, error) {
+	automations, err := client.ListAutomations(ctx)
+	if err != nil {
+		return "", fmt.Errorf("cannot check automation_id %q against entity_id %q: listing automations: %w",
+			automationID, entityID, err)
+	}
+	return matchAutomationPair(automations, automationID, entityID)
 }
 
 // automationHintSuffix renders matchAutomationEntityID's hints as the "; did you mean …?" tail

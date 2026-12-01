@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1465,4 +1466,11 @@ func TestHandlerTestCase_WithMock(t *testing.T) {
 	}
 
 	runHandlerTestCases(t, tests, handler)
+}
+
+// automationListing returns a ListAutomationsFn that lists the given automations.
+func automationListing(automations ...homeassistant.Automation) func(context.Context) ([]homeassistant.Automation, error) {
+	return func(context.Context) ([]homeassistant.Automation, error) {
+		return slices.Clone(automations), nil
+	}
 }

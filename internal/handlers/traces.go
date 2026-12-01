@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -60,7 +61,7 @@ func RegisterTraceTools(registry *mcp.Registry) {
 				},
 				"automation_id": {
 					Type:        "string",
-					Description: "Automation entity ID or object ID (the id shown in [brackets] by manage_automation list), e.g. 'automation.morning_routine' or 'morning_routine'. Aliases and config UUIDs are not resolved here. Required for 'debug' unless entity_id is given. For 'list' and 'get' an alternative to entity_id (both must name the same automation if both are given); list then shows only that automation's traces.",
+					Description: "Automation entity ID, object ID or config id (the id shown in [brackets] by manage_automation list), e.g. 'automation.morning_routine', 'morning_routine' or '1700000000001'. Aliases are not resolved: an unknown id is an error naming close matches. Required for 'debug' unless entity_id is given. An alternative to entity_id; if both are given they must name the same automation. list then shows only that automation's traces.",
 				},
 				"run_id": {
 					Type:        "string",
@@ -203,7 +204,7 @@ func unresolvedItemIDWarning(entityID string) string {
 func (h *TraceHandlers) handleListTraces(ctx context.Context, client homeassistant.Client, args map[string]any, format string) (*mcp.ToolsCallResult, error) {
 	wait, _ := args["wait"].(bool)
 
-	domain, traceEntityID, errMsg := resolveTraceTarget(args)
+	domain, traceEntityID, errMsg := resolveTraceTarget(ctx, client, args)
 	if errMsg != "" {
 		return errorResult(errMsg), nil
 	}
@@ -322,8 +323,9 @@ func latestTraceEntry(traces []any) map[string]any {
 }
 
 // resolveTraceTarget turns the automation_id / entity_id / domain arguments of list and get into
-// one trace target. automation_id (bare or "automation."-prefixed) is an alternative spelling of
-// an automation entity_id; when both are given they must name the same entity. The domain is
+// one trace target. automation_id (entity id, bare slug or config id) is resolved to the
+// automation's real entity_id (mergeTraceAutomationID); when entity_id is given too, both must name
+// the same automation. The domain is
 // derived from the entity_id prefix, and an explicit domain must agree with it - a mismatch would
 // otherwise resolve item_id against the wrong domain and return an unrelated entity's traces.
 // With no target at all it returns the explicit domain and an empty entityID, so the caller
@@ -333,7 +335,7 @@ func latestTraceEntry(traces []any) map[string]any {
 // entity IDs. A non-string ID is rejected (stringArgValue) because the server's type check lets a
 // JSON number through, which would otherwise read as absent and turn a filtered list into an
 // unfiltered one. The entityID must still be mapped to HA's item_id via resolveTraceItemID.
-func resolveTraceTarget(args map[string]any) (domain, entityID, errMsg string) {
+func resolveTraceTarget(ctx context.Context, client homeassistant.Client, args map[string]any) (domain, entityID, errMsg string) {
 	explicitDomain, _ := args["domain"].(string)
 	automationID, errMsg := stringArgValue("automation_id", args["automation_id"])
 	if errMsg != "" {
@@ -350,11 +352,13 @@ func resolveTraceTarget(args map[string]any) (domain, entityID, errMsg string) {
 		}
 	}
 	if automationID != "" {
-		if entityID, errMsg = mergeTraceAutomationID(automationID, entityID); errMsg != "" {
-			return "", "", errMsg
-		}
+		// Checked before resolving: the conflict holds whatever automation_id names, and it
+		// spares the listing.
 		if explicitDomain != "" && explicitDomain != traceDomainAutomation {
 			return "", "", fmt.Sprintf("automation_id %q conflicts with explicit domain %q", automationID, explicitDomain)
+		}
+		if entityID, errMsg = mergeTraceAutomationID(ctx, client, automationID, entityID); errMsg != "" {
+			return "", "", errMsg
 		}
 	}
 
@@ -368,33 +372,78 @@ func resolveTraceTarget(args map[string]any) (domain, entityID, errMsg string) {
 	return derived, entityID, ""
 }
 
-// mergeTraceAutomationID turns automation_id into an automation entity_id and checks it against
-// an already validated entity_id (empty when not given): the two must name the same entity.
-func mergeTraceAutomationID(automationID, entityID string) (merged, errMsg string) {
+// mergeTraceAutomationID turns automation_id into the real entity_id of the automation it names and
+// checks it against an already validated entity_id (empty when not given): the two must name the
+// same automation. A script entity_id conflicts without a listing; a pair that agrees as strings is
+// taken as is; any other pair is decided by resolveAutomationPair, which never falls back to either
+// name. automation_id alone goes through resolveTraceAutomationEntityID.
+func mergeTraceAutomationID(ctx context.Context, client homeassistant.Client, automationID, entityID string) (merged, errMsg string) {
 	if strings.Contains(automationID, ".") && !strings.HasPrefix(automationID, automationEntityPrefix) {
 		return "", fmt.Sprintf("automation_id %q is invalid: must be 'automation.<id>' or a bare automation id", automationID)
 	}
-	autoEntityID, _ := normalizeAutomationID(automationID)
-	if entityID != "" && entityID != autoEntityID {
+	if entityID != "" && !strings.HasPrefix(entityID, automationEntityPrefix) {
 		return "", fmt.Sprintf("automation_id %q conflicts with entity_id %q", automationID, entityID)
 	}
-	return autoEntityID, ""
+	if entityID == "" {
+		return resolveTraceAutomationEntityID(ctx, client, automationID)
+	}
+	if autoEntityID, _ := normalizeAutomationID(automationID); autoEntityID == entityID {
+		return entityID, ""
+	}
+	merged, err := resolveAutomationPair(ctx, client, automationID, entityID)
+	if err != nil {
+		return "", err.Error()
+	}
+	return merged, ""
+}
+
+// resolveTraceAutomationEntityID resolves a trace lookup's automation_id to the automation's real
+// entity_id (resolveAutomationEntityID: entity id, bare slug or config id). An id that matches
+// nothing is an error naming close matches, not a silently empty trace list. When the list cannot
+// be read it degrades to automation.<id> with a warning, so trace lookups keep working as they did
+// before resolution existed (resolveTraceItemID degrades the same way).
+func resolveTraceAutomationEntityID(ctx context.Context, client homeassistant.Client, automationID string) (entityID, errMsg string) {
+	entityID, err := resolveAutomationEntityID(ctx, client, automationID)
+	if err == nil {
+		return entityID, ""
+	}
+	if errors.Is(err, errAutomationNotFound) {
+		// Only automations with a state object are listed; one disabled in the entity registry
+		// still has traces, which entity_id reaches through the registry unique_id.
+		return "", err.Error() + " (an automation disabled in the entity registry is not listed: " +
+			"pass entity_id 'automation.<id>' to read its traces)"
+	}
+	fallback, _ := normalizeAutomationID(automationID)
+	slog.WarnContext(ctx, "trace automation_id resolution degraded to its object id: listing automations failed",
+		"automation_id", automationID, attrEntityID, fallback, "error", err)
+	return fallback, ""
+}
+
+// hasTraceTargetArg reports whether automation_id or entity_id is given as a non-empty string.
+func hasTraceTargetArg(args map[string]any) bool {
+	automationID, _ := args["automation_id"].(string)
+	entityID, _ := args[attrEntityID].(string)
+	return automationID != "" || entityID != ""
 }
 
 // handleGetTrace retrieves one trace by automation_id or entity_id. Without run_id it lists the
 // traces under the same item_id and fetches the newest one.
 func (h *TraceHandlers) handleGetTrace(ctx context.Context, client homeassistant.Client, args map[string]any, format string) (*mcp.ToolsCallResult, error) {
-	domain, entityID, errMsg := resolveTraceTarget(args)
+	// Read run_id strictly before any HA call (resolveTraceTarget may list automations): a loose
+	// read turns a JSON number into "" and silently selects the newest run instead of the
+	// requested one. A missing target is still reported first.
+	runID, runIDErr := stringArgValue("run_id", args["run_id"])
+	if runIDErr != "" && hasTraceTargetArg(args) {
+		return errorResult(runIDErr), nil
+	}
+
+	domain, entityID, errMsg := resolveTraceTarget(ctx, client, args)
 	if errMsg != "" {
 		return errorResult(errMsg), nil
 	}
 	if entityID == "" {
 		return errorResult("entity_id or automation_id is required for get action"), nil
 	}
-
-	// Read run_id strictly before any HA call: a loose read turns a JSON number into ""
-	// and silently selects the newest run instead of the requested one.
-	runID, runIDErr := stringArgValue("run_id", args["run_id"])
 	if runIDErr != "" {
 		return errorResult(runIDErr), nil
 	}
