@@ -584,6 +584,12 @@ func TestConsolidatedRegistryHandlers_HandleGetRegistry_Entities_FormatNatural(t
 	if !strings.Contains(content, "By Domain") {
 		t.Errorf("Expected natural output to contain domain breakdown, got: %s", content[:min(500, len(content))])
 	}
+	// Non-verbose output still lists the entity IDs (#425)
+	for _, id := range []string{"light.test1", "sensor.test2"} {
+		if !strings.Contains(content, id) {
+			t.Errorf("Expected non-verbose natural output to list %s, got: %s", id, content[:min(500, len(content))])
+		}
+	}
 }
 
 func TestConsolidatedRegistryHandlers_HandleGetRegistry_Devices_FormatJSON(t *testing.T) {

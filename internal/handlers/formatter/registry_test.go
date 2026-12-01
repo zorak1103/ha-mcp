@@ -81,6 +81,94 @@ func TestNaturalRegistryFormatter_FormatEntityRegistry_Verbose(t *testing.T) {
 	}
 }
 
+// TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseListsIDs pins #425:
+// the compact entity list carries every listable entity ID, without details.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseListsIDs(t *testing.T) {
+	f := NewNaturalRegistryFormatter()
+	entries := []homeassistant.EntityRegistryEntry{
+		{EntityID: "light.a", Platform: "hue", OriginalName: "Ceiling"},
+		{EntityID: "switch.b", DisabledBy: "user"},
+	}
+
+	result, err := f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if !strings.Contains(result, "Entities:\n- Ceiling (light.a)") {
+		t.Errorf("missing compact entity line, got:\n%s", result)
+	}
+	if strings.Contains(result, "[platform") {
+		t.Errorf("non-verbose output must not carry details, got:\n%s", result)
+	}
+	if strings.Contains(result, "switch.b") {
+		t.Errorf("disabled entity listed without IncludeDisabled, got:\n%s", result)
+	}
+
+	result, err = f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{IncludeDisabled: true})
+	if err != nil {
+		t.Fatalf("FormatEntityRegistry() error = %v", err)
+	}
+	if !strings.Contains(result, "switch.b") {
+		t.Errorf("IncludeDisabled should list switch.b, got:\n%s", result)
+	}
+}
+
+func lightEntries(n int) []homeassistant.EntityRegistryEntry {
+	entries := make([]homeassistant.EntityRegistryEntry, n)
+	for i := range entries {
+		entries[i] = homeassistant.EntityRegistryEntry{EntityID: fmt.Sprintf("light.l%03d", i)}
+	}
+	return entries
+}
+
+func countEntityLines(out string) int {
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "- ") && strings.HasSuffix(line, ")") {
+			n++
+		}
+	}
+	return n
+}
+
+// TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseCap pins that the
+// compact list stops at EntityListCap unless the caller gave an explicit limit.
+func TestNaturalRegistryFormatter_FormatEntityRegistry_NonVerboseCap(t *testing.T) {
+	const moreHint = "... and 1 more: pass limit and offset (or cursor) for the rest"
+	tests := []struct {
+		name      string
+		count     int
+		limit     int
+		wantLines int
+		wantMore  string
+	}{
+		{"201 without limit is capped", 201, 0, 200, moreHint},
+		{"200 without limit is not capped", 200, 0, 200, ""},
+		{"explicit limit lists all", 300, 500, 300, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := NewNaturalRegistryFormatter()
+			result, err := f.FormatEntityRegistry(context.Background(), lightEntries(tt.count), RegistryOptions{Limit: tt.limit})
+			if err != nil {
+				t.Fatalf("FormatEntityRegistry() error = %v", err)
+			}
+			if got := countEntityLines(result); got != tt.wantLines {
+				t.Errorf("entity lines = %d, want %d", got, tt.wantLines)
+			}
+			if tt.wantMore == "" && strings.Contains(result, "more") {
+				t.Errorf("unexpected more line, got tail:\n%s", result[max(0, len(result)-200):])
+			}
+			if tt.wantMore != "" && !strings.Contains(result, tt.wantMore) {
+				t.Errorf("missing %q", tt.wantMore)
+			}
+			if want := fmt.Sprintf("light: %d", tt.count); !strings.Contains(result, want) {
+				t.Errorf("By Domain must count all entries (%q), got:\n%s", want, result[:200])
+			}
+		})
+	}
+}
+
 func TestNaturalRegistryFormatter_FormatDeviceRegistry_Empty(t *testing.T) {
 	f := NewNaturalRegistryFormatter()
 	result, err := f.FormatDeviceRegistry(context.Background(), nil, RegistryOptions{})

@@ -50,33 +50,70 @@ func (f *NaturalRegistryFormatter) FormatEntityRegistry(
 		result.WriteString("\n")
 	}
 
-	// Verbose: list entries
+	result.WriteString("Entities:\n")
 	if opts.Verbose {
-		result.WriteString("Entities:\n")
-		limit := opts.Limit
-		if limit <= 0 {
-			limit = len(entries)
-		}
-		for i, e := range entries {
-			if i >= limit {
-				fmt.Fprintf(&result, "... and %d more\n", len(entries)-limit)
-				break
-			}
-			if !opts.IncludeDisabled && e.DisabledBy != "" {
-				continue
-			}
-			f.writeEntityEntry(&result, e, opts.Devices)
-		}
+		f.writeVerboseEntityList(&result, entries, opts)
+	} else {
+		writeCompactEntityList(&result, entries, opts)
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
 }
 
-func (f *NaturalRegistryFormatter) writeEntityEntry(
+// EntityListCap is the most entities a natural entity list shows when the
+// caller gave no explicit limit; the counts above the list cover all entries.
+const EntityListCap = 200
+
+// writeVerboseEntityList writes one detailed line per entity, stopping at
+// opts.Limit.
+func (f *NaturalRegistryFormatter) writeVerboseEntityList(
 	result *strings.Builder,
-	e homeassistant.EntityRegistryEntry,
-	devices map[string]homeassistant.DeviceRegistryEntry,
+	entries []homeassistant.EntityRegistryEntry,
+	opts RegistryOptions,
 ) {
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = len(entries)
+	}
+	for i, e := range entries {
+		if i >= limit {
+			fmt.Fprintf(result, "... and %d more\n", len(entries)-limit)
+			break
+		}
+		if !opts.IncludeDisabled && e.DisabledBy != "" {
+			continue
+		}
+		f.writeEntityEntry(result, e, opts.Devices)
+	}
+}
+
+// writeCompactEntityList writes one "- Name (entity_id)" line per listable
+// entity. Without an explicit opts.Limit it stops at EntityListCap.
+func writeCompactEntityList(
+	result *strings.Builder,
+	entries []homeassistant.EntityRegistryEntry,
+	opts RegistryOptions,
+) {
+	listed := 0
+	for _, e := range entries {
+		if !opts.IncludeDisabled && e.DisabledBy != "" {
+			continue
+		}
+		if opts.Limit <= 0 && listed >= EntityListCap {
+			listed++
+			continue
+		}
+		fmt.Fprintf(result, "- %s\n", entityLabel(e, opts.Devices))
+		listed++
+	}
+	if opts.Limit <= 0 && listed > EntityListCap {
+		fmt.Fprintf(result, "... and %d more: pass limit and offset (or cursor) for the rest\n", listed-EntityListCap)
+	}
+}
+
+// entityLabel returns "<sanitized display name> (<entity_id>)"; the name falls
+// back to the entity ID.
+func entityLabel(e homeassistant.EntityRegistryEntry, devices map[string]homeassistant.DeviceRegistryEntry) string {
 	var device *homeassistant.DeviceRegistryEntry
 	if d, ok := devices[e.DeviceID]; ok && e.DeviceID != "" {
 		device = &d
@@ -85,7 +122,15 @@ func (f *NaturalRegistryFormatter) writeEntityEntry(
 	if name == "" {
 		name = e.EntityID
 	}
-	fmt.Fprintf(result, "- %s (%s)", name, e.EntityID)
+	return fmt.Sprintf("%s (%s)", name, e.EntityID)
+}
+
+func (f *NaturalRegistryFormatter) writeEntityEntry(
+	result *strings.Builder,
+	e homeassistant.EntityRegistryEntry,
+	devices map[string]homeassistant.DeviceRegistryEntry,
+) {
+	result.WriteString("- " + entityLabel(e, devices))
 
 	var details []string
 	if e.Platform != "" {
