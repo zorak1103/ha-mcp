@@ -206,6 +206,107 @@ func (s *TraceIntegrationTestSuite) TestManageTraceList_ByAutomationID() {
 	s.False(debug.IsError, "manage_trace debug by entity_id should succeed: %s", resultText(debug))
 }
 
+// TestTraceByConfigIDWithDifferentSlug pins #437: manage_trace finds an automation by a config id
+// whose slug differs from its alias-derived entity id (list/get/debug), and both tools accept
+// automation_id + entity_id when they name the same automation, refusing a pair that does not.
+func (s *TraceIntegrationTestSuite) TestTraceByConfigIDWithDifferentSlug() {
+	configID := GenerateTestID("trace_slug")
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteAutomation(s.Context(), configID)
+	})
+
+	// An event trigger nobody fires: the only run comes from the trigger action below.
+	err := s.Client().CreateAutomation(s.Context(), homeassistant.AutomationConfig{
+		ID:    configID,
+		Alias: configID + " wake 06:30",
+		Mode:  "single",
+		Triggers: []any{
+			map[string]any{"platform": "event", "event_type": configID + "_never_fired"},
+		},
+		Actions: []any{
+			map[string]any{"delay": "00:00:00"},
+		},
+	})
+	s.Require().NoError(err, "Failed to create automation")
+
+	// The entity id cannot be predicted from the alias (gotcha), so find it by config id.
+	var realEntityID string
+	s.Require().Eventually(func() bool {
+		automations, listErr := s.Client().ListAutomations(s.Context())
+		if listErr != nil {
+			return false
+		}
+		for i := range automations {
+			if automations[i].ConfigID == configID {
+				realEntityID = automations[i].EntityID
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, 250*time.Millisecond, "automation did not appear in the list")
+	s.Require().NotEqual(BuildEntityID("automation", configID), realEntityID,
+		"fixture must give the automation an entity id that differs from automation.<config id>")
+
+	trigger := s.CallTool("manage_automation", map[string]any{
+		"action":        "trigger",
+		"automation_id": configID,
+	})
+	s.Require().False(trigger.IsError, "trigger by config id should succeed: %s", resultText(trigger))
+
+	// 1. list by config id waits for and returns the real automation's trace.
+	list := s.CallTool("manage_trace", map[string]any{
+		"action":        "list",
+		"automation_id": configID,
+		"wait":          true,
+		"format":        "json",
+	})
+	s.Require().False(list.IsError, "list by config id should succeed: %s", resultText(list))
+	var listed []any
+	s.Require().NoError(json.Unmarshal([]byte(resultText(list)), &listed), "list JSON should parse as an array")
+	s.NotEmpty(listed, "list by config id must return the triggered run")
+
+	// 2. get by config id returns the newest run.
+	get := s.CallTool("manage_trace", map[string]any{
+		"action":        "get",
+		"automation_id": configID,
+	})
+	s.Require().False(get.IsError, "get by config id should succeed: %s", resultText(get))
+	s.True(strings.HasPrefix(resultText(get), "Run ID:"), "get should start with the run id: %s", resultText(get))
+
+	// 3. debug by config id reports on the real entity.
+	debug := s.CallTool("manage_trace", map[string]any{
+		"action":        "debug",
+		"automation_id": configID,
+	})
+	s.Require().False(debug.IsError, "debug by config id should succeed: %s", resultText(debug))
+	s.Contains(resultText(debug), realEntityID)
+
+	// 4. a pair naming the same automation is accepted by both tools.
+	pairGet := s.CallTool("manage_trace", map[string]any{
+		"action":        "get",
+		"automation_id": configID,
+		"entity_id":     realEntityID,
+	})
+	s.False(pairGet.IsError, "manage_trace get with a matching pair should succeed: %s", resultText(pairGet))
+	pairAutomation := s.CallTool("manage_automation", map[string]any{
+		"action":        "get",
+		"automation_id": configID,
+		"entity_id":     realEntityID,
+	})
+	s.False(pairAutomation.IsError, "manage_automation get with a matching pair should succeed: %s", resultText(pairAutomation))
+
+	// 5. a pair naming two different things is refused. (Not automation.<config id>: that agrees
+	// as a string with the bare config id and is taken as given, without a listing.)
+	conflict := s.CallTool("manage_automation", map[string]any{
+		"action":        "toggle",
+		"automation_id": configID,
+		"entity_id":     BuildEntityID("automation", GenerateTestID("other")),
+		"enabled":       true,
+	})
+	s.True(conflict.IsError, "a pair naming different automations must fail: %s", resultText(conflict))
+	s.Contains(resultText(conflict), "conflicts with entity_id")
+}
+
 // createTriggeredAutomationWithTrace creates a state-triggered mcptest_ automation, fires it via an
 // input_button press and waits (manage_trace list wait=true) until it has at least one trace.
 // Returns the bare automation id, its entity_id, and the trace list.
