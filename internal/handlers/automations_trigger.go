@@ -45,7 +45,7 @@ type automationTriggerResult struct {
 // returning. HA stores a run's trace when the run starts, so the new run shows up within
 // milliseconds, whether it later finishes, is rejected (failed_single) or fails.
 func (h *AutomationHandlers) handleTrigger(ctx context.Context, client homeassistant.Client, args map[string]any) (*mcp.ToolsCallResult, error) {
-	target, errResult := parseTriggerTarget(args)
+	target, errResult := parseTriggerTarget(ctx, client, args)
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -87,8 +87,8 @@ func (h *AutomationHandlers) handleTrigger(ctx context.Context, client homeassis
 
 // parseTriggerTarget validates automation_id (or its entity_id alias) and rejects ids of other
 // domains. It returns the target as given; handleTrigger resolves it to the real entity_id.
-func parseTriggerTarget(args map[string]any) (string, *mcp.ToolsCallResult) {
-	automationID, errResult := resolveAutomationTarget(automationActionTrigger, automationIDListHint, args)
+func parseTriggerTarget(ctx context.Context, client homeassistant.Client, args map[string]any) (string, *mcp.ToolsCallResult) {
+	automationID, errResult := resolveAutomationTarget(ctx, client, automationActionTrigger, automationIDListHint, args)
 	if errResult != nil {
 		return "", errResult
 	}

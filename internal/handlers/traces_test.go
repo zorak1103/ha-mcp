@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -580,6 +582,7 @@ func TestManageTrace_List_ByAutomationID(t *testing.T) {
 
 			var capturedData map[string]any
 			client := &UniversalMockClient{
+				ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.ev_charging", ConfigID: "ev_charging"}),
 				GetEntityRegistryEntryFn: func(_ context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
 					if entityID != "automation.ev_charging" {
 						return nil, fmt.Errorf("entity %q not found", entityID)
@@ -671,24 +674,45 @@ func TestManageTrace_List_TargetErrors(t *testing.T) {
 	}
 }
 
-// TestManageTrace_List_AutomationIDConfigUUID pins the documented limitation: automation_id is an
-// entity/object id only. A bare config UUID with no registry entry degrades to an object id with
-// resolved=false, so trace/list is sent with that value and the unresolved-item_id warning shows.
-func TestManageTrace_List_AutomationIDConfigUUID(t *testing.T) {
-	t.Parallel()
-
-	var capturedData map[string]any
-	client := &UniversalMockClient{
-		SendHACSCommandFn: func(_ context.Context, cmd string, data map[string]any) (any, error) {
-			if cmd != "trace/list" {
-				return nil, fmt.Errorf("wrong command: %s", cmd)
+// configIDTraceClient serves an automation whose numeric config id (its registry unique_id, so its
+// trace item_id) differs from its alias-derived entity id, and records every trace command sent.
+func configIDTraceClient(sent *[]map[string]any, mu *sync.Mutex) *UniversalMockClient {
+	return &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.x_wake_06_30", ConfigID: "1700000000001"}),
+		GetEntityRegistryEntryFn: func(_ context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
+			if entityID != "automation.x_wake_06_30" {
+				return nil, fmt.Errorf("entity %q not found", entityID)
 			}
-			capturedData = data
-			return []any{}, nil
+			return &homeassistant.EntityRegistryEntry{EntityID: entityID, UniqueID: "1700000000001"}, nil
+		},
+		SendHACSCommandFn: func(_ context.Context, cmd string, data map[string]any) (any, error) {
+			mu.Lock()
+			*sent = append(*sent, map[string]any{"cmd": cmd, "item_id": data["item_id"]})
+			mu.Unlock()
+			switch cmd {
+			case "trace/list":
+				return []any{map[string]any{
+					"run_id":    "r1",
+					"timestamp": map[string]any{"start": "2026-12-01T06:30:00+00:00", "finish": "2026-12-01T06:30:01+00:00"},
+					"state":     "stopped",
+				}}, nil
+			case "trace/get":
+				return map[string]any{"run_id": "r1", "item_id": data["item_id"], "domain": "automation"}, nil
+			}
+			return nil, fmt.Errorf("unexpected command %s", cmd)
 		},
 	}
+}
 
-	result, err := NewTraceHandlers().HandleManageTrace(context.Background(), client, map[string]any{
+// TestHandleListTraces_ConfigIDWithDifferentSlug: a UI-created automation is named by its config id,
+// which slugifies to neither its entity id nor anything HA keys traces under by entity id; list
+// must resolve it to the entity and then to the registry unique_id.
+func TestHandleListTraces_ConfigIDWithDifferentSlug(t *testing.T) {
+	t.Parallel()
+
+	var sent []map[string]any
+	var mu sync.Mutex
+	result, err := NewTraceHandlers().HandleManageTrace(context.Background(), configIDTraceClient(&sent, &mu), map[string]any{
 		"action":        "list",
 		"automation_id": "1700000000001",
 	})
@@ -698,11 +722,73 @@ func TestManageTrace_List_AutomationIDConfigUUID(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("unexpected error result: %s", result.Content[0].Text)
 	}
-	if capturedData["domain"] != "automation" || capturedData["item_id"] != "1700000000001" {
-		t.Errorf("trace/list data = %v, want domain automation and item_id 1700000000001", capturedData)
+	if len(sent) != 1 || sent[0]["cmd"] != "trace/list" || sent[0]["item_id"] != "1700000000001" {
+		t.Errorf("commands = %v, want one trace/list with item_id 1700000000001", sent)
 	}
-	if !strings.Contains(result.Content[0].Text, "could not be resolved") {
-		t.Errorf("expected the unresolved-item_id warning, got: %s", result.Content[0].Text)
+	if strings.Contains(result.Content[0].Text, "could not be resolved") {
+		t.Errorf("unexpected unresolved-item_id warning: %s", result.Content[0].Text)
+	}
+}
+
+func TestHandleGetTrace_ConfigIDWithDifferentSlug(t *testing.T) {
+	t.Parallel()
+
+	var sent []map[string]any
+	var mu sync.Mutex
+	result, err := NewTraceHandlers().HandleManageTrace(context.Background(), configIDTraceClient(&sent, &mu), map[string]any{
+		"action":        "get",
+		"automation_id": "1700000000001",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", result.Content[0].Text)
+	}
+	var gets []map[string]any
+	for _, c := range sent {
+		if c["cmd"] == "trace/get" {
+			gets = append(gets, c)
+		}
+	}
+	if len(gets) != 1 || gets[0]["item_id"] != "1700000000001" {
+		t.Errorf("commands = %v, want one trace/get with item_id 1700000000001", sent)
+	}
+}
+
+// TestHandleListTraces_ListFailureFallsBack: when the automation list cannot be read, a single
+// automation_id still lists (and waits) as before, under automation.<input>.
+func TestHandleListTraces_ListFailureFallsBack(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var lookups []string
+	client := &UniversalMockClient{
+		ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+			return nil, errors.New("boom")
+		},
+		GetEntityRegistryEntryFn: func(_ context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
+			mu.Lock()
+			lookups = append(lookups, entityID)
+			mu.Unlock()
+			return &homeassistant.EntityRegistryEntry{EntityID: entityID, UniqueID: "ev_charging"}, nil
+		},
+		SendHACSCommandFn: func(context.Context, string, map[string]any) (any, error) {
+			return []any{map[string]any{"run_id": "r1", "timestamp": map[string]any{"start": "2026-12-01T06:30:00+00:00"}}}, nil
+		},
+	}
+	ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+	result, err := NewTraceHandlers().HandleManageTrace(ctx, client, map[string]any{
+		"action": "list", "automation_id": "ev_charging", "wait": true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", result.Content[0].Text)
+	}
+	if !slices.Equal(lookups, []string{"automation.ev_charging"}) {
+		t.Errorf("registry lookups = %v, want [automation.ev_charging]", lookups)
 	}
 }
 
@@ -1158,13 +1244,61 @@ func TestFormatTracesNatural_DictTimestamp(t *testing.T) {
 func TestResolveTraceTarget(t *testing.T) {
 	t.Parallel()
 
+	listed := automationListing(append(resolverFixture(),
+		homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"},
+		homeassistant.Automation{EntityID: "automation.test", ConfigID: "test"},
+	)...)
+
 	tests := []struct {
 		name         string
 		args         map[string]any
+		listErr      bool // ListAutomations fails with "boom"
 		wantDomain   string
 		wantEntityID string
 		wantErr      string // substring; "" means success
 	}{
+		{
+			name:         "config id with differing slug",
+			args:         map[string]any{"automation_id": "x_wake_0630"},
+			wantDomain:   "automation",
+			wantEntityID: "automation.x_wake_06_30",
+		},
+		{
+			name:         "config id paired with the real entity_id",
+			args:         map[string]any{"automation_id": "x_wake_0630", "entity_id": "automation.x_wake_06_30"},
+			wantDomain:   "automation",
+			wantEntityID: "automation.x_wake_06_30",
+		},
+		{
+			name:    "unknown automation_id names close matches",
+			args:    map[string]any{"automation_id": "wake"},
+			wantErr: "did you mean automation.x_wake_06_30",
+		},
+		{
+			name:    "unknown automation_id is not found",
+			args:    map[string]any{"automation_id": "wake"},
+			wantErr: "automation not found",
+		},
+		{
+			// An automation without a state object (disabled in the entity registry) is not
+			// listed, but its traces are still reachable by entity_id: the error must say so.
+			name:    "not found names the entity_id workaround",
+			args:    map[string]any{"automation_id": "wake"},
+			wantErr: "pass entity_id 'automation.<id>'",
+		},
+		{
+			name:         "list failure falls back to the object id",
+			args:         map[string]any{"automation_id": "x_wake_0630"},
+			listErr:      true,
+			wantDomain:   "automation",
+			wantEntityID: "automation.x_wake_0630",
+		},
+		{
+			name:    "list failure refuses an unverified pair",
+			args:    map[string]any{"automation_id": "x_wake_0630", "entity_id": "automation.x_wake_06_30"},
+			listErr: true,
+			wantErr: "boom",
+		},
 		{
 			name:         "bare automation_id",
 			args:         map[string]any{"automation_id": "morning_routine"},
@@ -1241,7 +1375,13 @@ func TestResolveTraceTarget(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			domain, entityID, errMsg := resolveTraceTarget(tt.args)
+			client := &UniversalMockClient{ListAutomationsFn: listed}
+			if tt.listErr {
+				client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return nil, errors.New("boom")
+				}
+			}
+			domain, entityID, errMsg := resolveTraceTarget(context.Background(), client, tt.args)
 			if tt.wantErr != "" {
 				if !strings.Contains(errMsg, tt.wantErr) {
 					t.Errorf("errMsg = %q, want it to contain %q", errMsg, tt.wantErr)
@@ -1374,6 +1514,7 @@ func TestManageTrace_Get_LatestRun(t *testing.T) {
 
 			var cmds []string
 			client := &UniversalMockClient{
+				ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 				GetEntityRegistryEntryFn: func(_ context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
 					if entityID != "automation.morning_routine" {
 						t.Errorf("registry lookup for %q, want automation.morning_routine", entityID)
@@ -1450,6 +1591,7 @@ func TestManageTrace_Get_LatestRunNoTraces(t *testing.T) {
 			t.Parallel()
 
 			client := &UniversalMockClient{
+				ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.ev_charging", ConfigID: "ev_charging"}),
 				SendHACSCommandFn: func(_ context.Context, cmd string, _ map[string]any) (any, error) {
 					if cmd != "trace/list" {
 						t.Errorf("unexpected command %q: trace/get must not run without a trace", cmd)
@@ -1494,6 +1636,7 @@ func TestManageTrace_EmptyTextDoesNotClaimAsyncRecording(t *testing.T) {
 
 	newClient := func() *UniversalMockClient {
 		return &UniversalMockClient{
+			ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.ev_charging", ConfigID: "ev_charging"}),
 			GetEntityRegistryEntryFn: func(_ context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
 				return &homeassistant.EntityRegistryEntry{EntityID: entityID, UniqueID: "ev_charging"}, nil
 			},
@@ -1541,6 +1684,7 @@ func TestManageTrace_Get_LatestRunListError(t *testing.T) {
 	t.Parallel()
 
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.ev_charging", ConfigID: "ev_charging"}),
 		SendHACSCommandFn: func(_ context.Context, cmd string, _ map[string]any) (any, error) {
 			if cmd != "trace/list" {
 				t.Errorf("unexpected command %q", cmd)

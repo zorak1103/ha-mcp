@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,6 +114,7 @@ func TestHandleDebugTrace_NaturalFormat(t *testing.T) {
 	now := time.Now()
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			return mockAutomationForDebug(), nil
 		},
@@ -231,6 +233,7 @@ func TestHandleDebugTrace_JSONFormat(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			return mockAutomationForDebug(), nil
 		},
@@ -269,6 +272,7 @@ func TestHandleDebugTrace_NoTraces(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			return mockAutomationForDebug(), nil
 		},
@@ -302,6 +306,7 @@ func TestHandleDebugTrace_NoEntityTriggers(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			auto := mockAutomationForDebug()
 			// Only a time trigger — no entity_id
@@ -340,6 +345,7 @@ func TestHandleDebugTrace_EmptyLogbook(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			return mockAutomationForDebug(), nil
 		},
@@ -373,6 +379,7 @@ func TestHandleDebugTrace_CustomHours(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			return mockAutomationForDebug(), nil
 		},
@@ -410,6 +417,7 @@ func TestHandleDebugTrace_ArrayEntityTriggers(t *testing.T) {
 	now := time.Now()
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.example", ConfigID: "example"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			// Exact config from the issue report (HA 2024.10+ trigger: key, array entity_id).
 			return &homeassistant.Automation{
@@ -601,6 +609,7 @@ func TestHandleDebugTrace_StateFromGetState(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		// GetAutomation returns config only — State is empty, as in the real HA API.
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			auto := mockAutomationForDebug()
@@ -647,6 +656,7 @@ func TestHandleDebugTrace_StateGetStateFails(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			auto := mockAutomationForDebug()
 			auto.State = ""
@@ -685,6 +695,7 @@ func TestHandleDebugTrace_LastTriggeredFromGetState(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			auto := mockAutomationForDebug()
 			auto.State = ""
@@ -920,6 +931,7 @@ func TestHandleDebugTrace_UnresolvedItemIDWarning(t *testing.T) {
 
 	handler := NewTraceHandlers()
 	client := &UniversalMockClient{
+		ListAutomationsFn: automationListing(homeassistant.Automation{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}),
 		// No GetEntityRegistryEntryFn - lookup misses, resolution degrades to the object_id.
 		GetAutomationFn: func(_ context.Context, _ string) (*homeassistant.Automation, error) {
 			return mockAutomationForDebug(), nil
@@ -1002,5 +1014,87 @@ func TestFormatDebugTraceSection_NotTriggered(t *testing.T) {
 	want := "Run ID: abc123 (not triggered - condition evaluated but did not fire)"
 	if !strings.Contains(got, want) {
 		t.Errorf("output missing %q\nfull output:\n%s", want, got)
+	}
+}
+
+// debugConfigIDClient lists resolverFixture and answers GetAutomation only for the real slug of
+// automation.x_wake_06_30, recording every slug it is asked for.
+func debugConfigIDClient(gets *[]string, mu *sync.Mutex) *UniversalMockClient {
+	return &UniversalMockClient{
+		ListAutomationsFn: automationListing(resolverFixture()...),
+		GetAutomationFn: func(_ context.Context, id string) (*homeassistant.Automation, error) {
+			mu.Lock()
+			*gets = append(*gets, id)
+			mu.Unlock()
+			if id != "x_wake_06_30" {
+				return nil, fmt.Errorf("automation not found")
+			}
+			a := mockAutomationForDebug()
+			a.EntityID = "automation.x_wake_06_30"
+			return a, nil
+		},
+		SendHACSCommandFn: func(context.Context, string, map[string]any) (any, error) { return []any{}, nil },
+		GetStateFn: func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+			return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
+		},
+		GetLogbookFn: func(context.Context, string, string, []string) ([]homeassistant.LogbookEntry, error) {
+			return nil, nil
+		},
+	}
+}
+
+func assertDebugReportFor(t *testing.T, args map[string]any) {
+	t.Helper()
+
+	var gets []string
+	var mu sync.Mutex
+	result, err := NewTraceHandlers().HandleManageTrace(context.Background(), debugConfigIDClient(&gets, &mu), args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", result.Content[0].Text)
+	}
+	if text := result.Content[0].Text; !strings.Contains(text, "automation.x_wake_06_30") {
+		t.Errorf("report must be for automation.x_wake_06_30, got:\n%s", text)
+	}
+	if len(gets) == 0 || gets[0] != "x_wake_06_30" {
+		t.Errorf("GetAutomation calls = %v, want first x_wake_06_30", gets)
+	}
+}
+
+// TestHandleDebugTrace_ConfigIDWithDifferentSlug: a config id whose slug differs from the entity id
+// is resolved to the real entity before the report is built.
+func TestHandleDebugTrace_ConfigIDWithDifferentSlug(t *testing.T) {
+	t.Parallel()
+	assertDebugReportFor(t, map[string]any{"action": "debug", "automation_id": "x_wake_0630"})
+}
+
+func TestHandleDebugTrace_Pair(t *testing.T) {
+	t.Parallel()
+	assertDebugReportFor(t, map[string]any{
+		"action": "debug", "automation_id": "x_wake_0630", "entity_id": "automation.x_wake_06_30",
+	})
+}
+
+func TestHandleDebugTrace_UnknownAutomationHints(t *testing.T) {
+	t.Parallel()
+
+	var gets []string
+	var mu sync.Mutex
+	result, err := NewTraceHandlers().HandleManageTrace(context.Background(), debugConfigIDClient(&gets, &mu), map[string]any{
+		"action": "debug", "automation_id": "wake",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.IsError {
+		t.Fatalf("expected an error, got: %s", result.Content[0].Text)
+	}
+	if text := result.Content[0].Text; !strings.Contains(text, "did you mean automation.x_wake_06_30") {
+		t.Errorf("error %q must name the close match", text)
+	}
+	if len(gets) != 0 {
+		t.Errorf("GetAutomation must not be called, got %v", gets)
 	}
 }

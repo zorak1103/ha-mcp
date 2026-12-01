@@ -4833,3 +4833,112 @@ func TestManageAutomation_WriteRESTIDFromResolvedAutomation(t *testing.T) {
 		}
 	})
 }
+
+// pairClient lists resolverFixture and records every GetAutomation, DeleteAutomation and
+// ToggleAutomation argument. GetAutomation answers for any listed slug with that automation's
+// stored config id; GetState reports every entity gone, so a delete's wait resolves at once.
+type pairCalls struct {
+	mu      sync.Mutex
+	gets    []string
+	deletes []string
+	toggles []string
+}
+
+func pairClient(calls *pairCalls) *UniversalMockClient {
+	return &UniversalMockClient{
+		ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) { return resolverFixture(), nil },
+		GetAutomationFn: func(_ context.Context, id string) (*homeassistant.Automation, error) {
+			calls.mu.Lock()
+			calls.gets = append(calls.gets, id)
+			calls.mu.Unlock()
+			for _, a := range resolverFixture() {
+				if a.EntityID == automationEntityPrefix+id {
+					return &homeassistant.Automation{
+						EntityID: a.EntityID,
+						Config:   &homeassistant.AutomationConfig{ID: a.ConfigID, Alias: a.EntityID},
+					}, nil
+				}
+			}
+			return nil, errors.New("automation not found")
+		},
+		DeleteAutomationFn: func(_ context.Context, id string) error {
+			calls.mu.Lock()
+			calls.deletes = append(calls.deletes, id)
+			calls.mu.Unlock()
+			return nil
+		},
+		ToggleAutomationFn: func(_ context.Context, entityID string, _ bool) error {
+			calls.mu.Lock()
+			calls.toggles = append(calls.toggles, entityID)
+			calls.mu.Unlock()
+			return nil
+		},
+		GetStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
+			return nil, errors.New("entity not found")
+		},
+	}
+}
+
+func pairCtx() context.Context {
+	return mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{Timeout: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond})
+}
+
+func TestAutomationPairAccepted_Get(t *testing.T) {
+	t.Parallel()
+
+	var calls pairCalls
+	h := &AutomationHandlers{}
+	result, err := h.handleManageAutomation(pairCtx(), pairClient(&calls), map[string]any{
+		"action": "get", "automation_id": "x_wake_0630", "entity_id": "automation.x_wake_06_30",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+	}
+	if len(calls.gets) == 0 || calls.gets[0] != "x_wake_06_30" {
+		t.Errorf("GetAutomation calls = %v, want first x_wake_06_30", calls.gets)
+	}
+}
+
+func TestAutomationPairAccepted_Delete(t *testing.T) {
+	t.Parallel()
+
+	var calls pairCalls
+	h := &AutomationHandlers{}
+	result, err := h.handleManageAutomation(pairCtx(), pairClient(&calls), map[string]any{
+		"action": "delete", "automation_id": "x_wake_0630", "entity_id": "automation.x_wake_06_30",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", result.Content[0].Text)
+	}
+	if !slices.Equal(calls.deletes, []string{"x_wake_0630"}) {
+		t.Errorf("DeleteAutomation calls = %v, want [x_wake_0630]", calls.deletes)
+	}
+}
+
+func TestAutomationPairConflict_Toggle(t *testing.T) {
+	t.Parallel()
+
+	var calls pairCalls
+	h := &AutomationHandlers{}
+	result, err := h.handleManageAutomation(pairCtx(), pairClient(&calls), map[string]any{
+		"action": "toggle", "automation_id": "x_wake_0630", "entity_id": "automation.other", "enabled": true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.IsError {
+		t.Fatalf("expected an error, got: %s", result.Content[0].Text)
+	}
+	if text := result.Content[0].Text; !strings.Contains(text, `conflicts with entity_id "automation.other"`) {
+		t.Errorf("error %q must name the conflicting entity_id", text)
+	}
+	if len(calls.toggles) != 0 {
+		t.Errorf("ToggleAutomation must not be called, got %v", calls.toggles)
+	}
+}

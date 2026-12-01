@@ -70,7 +70,7 @@ type triggerEntityInfo struct {
 
 // handleDebugTrace handles the debug action: builds a consolidated automation debug report.
 func (h *TraceHandlers) handleDebugTrace(ctx context.Context, client homeassistant.Client, args map[string]any, format string) (*mcp.ToolsCallResult, error) {
-	target, errRes := resolveAutomationTarget(traceActionDebug, "", args)
+	target, errRes := resolveAutomationTarget(ctx, client, traceActionDebug, "", args)
 	if errRes != nil {
 		return errRes, nil
 	}
@@ -80,7 +80,15 @@ func (h *TraceHandlers) handleDebugTrace(ctx context.Context, client homeassista
 		return errorResult(fmt.Sprintf("debug action only supports automations, got: %q", target)), nil
 	}
 
+	// entity_id given (alone or as a pair resolveAutomationTarget already decided) is used as is;
+	// automation_id alone may be a config id whose slug differs from the entity id.
 	entityID, _ := normalizeAutomationID(target)
+	if explicit, _ := args[attrEntityID].(string); explicit == "" {
+		var errMsg string
+		if entityID, errMsg = resolveTraceAutomationEntityID(ctx, client, target); errMsg != "" {
+			return errorResult(errMsg), nil
+		}
+	}
 
 	hours := getHoursFromArgs(args)
 	if hours <= 0 {

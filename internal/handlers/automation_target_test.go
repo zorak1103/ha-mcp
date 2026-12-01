@@ -16,12 +16,17 @@ func TestResolveAutomationTarget(t *testing.T) {
 	const notAutomation = "entity_id \"light.kitchen\" is not an automation: action=get takes the automation as automation_id or entity_id 'automation.<id>'"
 	const required = "automation_id is required for get action (or pass entity_id 'automation.<id>')"
 
+	fixtureListing := func(context.Context) ([]homeassistant.Automation, error) { return resolverFixture(), nil }
+	failingListing := func(context.Context) ([]homeassistant.Automation, error) { return nil, errors.New("boom") }
+
 	tests := []struct {
 		name       string
 		hint       string
 		args       map[string]any
+		listing    func(context.Context) ([]homeassistant.Automation, error) // nil: listing is a test failure
 		wantTarget string
-		wantErr    string
+		wantErr    string // exact error text
+		wantErrHas string // error text must contain this (list errors carry client detail)
 	}{
 		{name: "automation_id bare", hint: "HINT", args: map[string]any{"automation_id": "morning"}, wantTarget: "morning"},
 		{name: "automation_id prefixed", hint: "HINT", args: map[string]any{"automation_id": "automation.morning"}, wantTarget: "automation.morning"},
@@ -29,10 +34,21 @@ func TestResolveAutomationTarget(t *testing.T) {
 		{name: "entity_id only", hint: "HINT", args: map[string]any{"entity_id": "automation.morning"}, wantTarget: "automation.morning"},
 		{name: "bare id and matching entity_id", hint: "HINT", args: map[string]any{"automation_id": "morning", "entity_id": "automation.morning"}, wantTarget: "morning"},
 		{name: "prefixed id and matching entity_id", hint: "HINT", args: map[string]any{"automation_id": "automation.morning", "entity_id": "automation.morning"}, wantTarget: "automation.morning"},
+		{name: "slug equals another config id", hint: "HINT", args: map[string]any{"automation_id": "shared", "entity_id": "automation.shared"}, wantTarget: "shared"},
 		{
-			name: "conflicting ids", hint: "HINT",
+			name: "conflicting ids", hint: "HINT", listing: fixtureListing,
 			args:    map[string]any{"automation_id": "Morning routine", "entity_id": "automation.morning"},
-			wantErr: "automation_id \"Morning routine\" conflicts with entity_id \"automation.morning\": pass only one of them",
+			wantErr: "automation_id \"Morning routine\" (no automation) conflicts with entity_id \"automation.morning\" (no automation): pass only one of them",
+		},
+		{
+			name: "config id and real entity_id", hint: "HINT", listing: fixtureListing,
+			args:       map[string]any{"automation_id": "x_wake_0630", "entity_id": "automation.x_wake_06_30"},
+			wantTarget: "automation.x_wake_06_30",
+		},
+		{
+			name: "list failure", hint: "HINT", listing: failingListing,
+			args:       map[string]any{"automation_id": "x_wake_0630", "entity_id": "automation.x_wake_06_30"},
+			wantErrHas: "boom",
 		},
 		{name: "entity_id not an automation", hint: "HINT", args: map[string]any{"entity_id": "light.kitchen"}, wantErr: notAutomation},
 		{name: "prefix check before conflict check", hint: "HINT", args: map[string]any{"automation_id": "morning", "entity_id": "light.kitchen"}, wantErr: notAutomation},
@@ -47,16 +63,28 @@ func TestResolveAutomationTarget(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			target, errResult := resolveAutomationTarget("get", tt.hint, tt.args)
-			if tt.wantErr != "" {
+			listing := tt.listing
+			if listing == nil {
+				listing = func(context.Context) ([]homeassistant.Automation, error) {
+					t.Error("unexpected listing")
+					return nil, errors.New("unexpected listing")
+				}
+			}
+			client := &UniversalMockClient{ListAutomationsFn: listing}
+			target, errResult := resolveAutomationTarget(context.Background(), client, "get", tt.hint, tt.args)
+			if tt.wantErr != "" || tt.wantErrHas != "" {
 				if errResult == nil {
-					t.Fatalf("expected error %q, got target %q", tt.wantErr, target)
+					t.Fatalf("expected error %q%q, got target %q", tt.wantErr, tt.wantErrHas, target)
 				}
 				if !errResult.IsError {
 					t.Error("expected IsError to be true")
 				}
-				if got := errResult.Content[0].Text; got != tt.wantErr {
+				got := errResult.Content[0].Text
+				if tt.wantErr != "" && got != tt.wantErr {
 					t.Errorf("error text = %q, want %q", got, tt.wantErr)
+				}
+				if !strings.Contains(got, tt.wantErrHas) {
+					t.Errorf("error text = %q, want it to contain %q", got, tt.wantErrHas)
 				}
 				if target != "" {
 					t.Errorf("target = %q, want empty on error", target)
@@ -349,4 +377,98 @@ func TestResolveAutomationForWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMatchAutomationPair(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		automationID string
+		entityID     string
+		wantTarget   string
+		wantErr      string
+	}{
+		{name: "config id and real entity id", automationID: "x_wake_0630", entityID: "automation.x_wake_06_30", wantTarget: "automation.x_wake_06_30"},
+		{name: "prefixed config id and real entity id", automationID: "automation.x_wake_0630", entityID: "automation.x_wake_06_30", wantTarget: "automation.x_wake_06_30"},
+		{name: "entity id differing only in case", automationID: "x_wake_0630", entityID: "automation.X_Wake_06_30", wantTarget: "automation.x_wake_06_30"},
+		{
+			name: "two different automations", automationID: "c1", entityID: "automation.other",
+			wantErr: `(automation.shared) conflicts with entity_id "automation.other" (automation.other)`,
+		},
+		{
+			name: "friendly name never counts", automationID: "X wake 06:30", entityID: "automation.x_wake_06_30",
+			wantErr: `automation_id "X wake 06:30" (no automation)`,
+		},
+		{
+			name: "entity id names nothing", automationID: "x_wake_0630", entityID: "automation.gone",
+			wantErr: `entity_id "automation.gone" (no automation)`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := matchAutomationPair(resolverFixture(), tt.automationID, tt.entityID)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if got != tt.wantTarget {
+					t.Errorf("target = %q, want %q", got, tt.wantTarget)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected an error, got target %q", got)
+			}
+			if got != "" {
+				t.Errorf("target = %q, want empty on error", got)
+			}
+			if !errors.Is(err, errAutomationPairConflict) {
+				t.Errorf("err = %v, want errAutomationPairConflict", err)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, tt.wantErr) {
+				t.Errorf("message %q does not contain %q", msg, tt.wantErr)
+			}
+			if !strings.HasSuffix(msg, ": pass only one of them") {
+				t.Errorf("message %q must end with \": pass only one of them\"", msg)
+			}
+		})
+	}
+}
+
+func TestResolveAutomationPair(t *testing.T) {
+	t.Parallel()
+
+	t.Run("same automation", func(t *testing.T) {
+		t.Parallel()
+		client := &UniversalMockClient{ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+			return resolverFixture(), nil
+		}}
+		got, err := resolveAutomationPair(context.Background(), client, "x_wake_0630", "automation.x_wake_06_30")
+		if err != nil || got != "automation.x_wake_06_30" {
+			t.Errorf("got (%q, %v), want (automation.x_wake_06_30, nil)", got, err)
+		}
+	})
+
+	t.Run("list failure is not a conflict", func(t *testing.T) {
+		t.Parallel()
+		client := &UniversalMockClient{ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+			return nil, errors.New("boom")
+		}}
+		got, err := resolveAutomationPair(context.Background(), client, "x_wake_0630", "automation.x_wake_06_30")
+		if err == nil {
+			t.Fatalf("expected an error, got target %q", got)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "boom") || !strings.Contains(msg, "cannot check automation_id") {
+			t.Errorf("message %q must name the list error and the unchecked pair", msg)
+		}
+		if errors.Is(err, errAutomationPairConflict) {
+			t.Errorf("err = %v must not be errAutomationPairConflict", err)
+		}
+	})
 }
