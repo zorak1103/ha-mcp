@@ -445,7 +445,7 @@ func (f *NaturalAutomationFormatter) formatKnownTrigger(platform, entityID strin
 		event, _ := triggerMap["event"].(string)
 		return fmt.Sprintf("sun: %s", event)
 	case "device":
-		return f.formatDeviceTrigger(triggerMap)
+		return formatDeviceConfig("device trigger", triggerMap)
 	case "numeric_state":
 		return f.formatNumericStateTrigger(entityID, triggerMap)
 	case "zone":
@@ -589,20 +589,6 @@ func (f *NaturalAutomationFormatter) formatZoneTrigger(entityID string, triggerM
 	zone, _ := triggerMap["zone"].(string)
 	event, _ := triggerMap["event"].(string)
 	return fmt.Sprintf("zone: %s %s %s", entityID, event, zone)
-}
-
-func (f *NaturalAutomationFormatter) formatDeviceTrigger(triggerMap map[string]any) string {
-	deviceID, _ := triggerMap["device_id"].(string)
-	dtype, _ := triggerMap["type"].(string)
-	subtype, _ := triggerMap["subtype"].(string)
-
-	if dtype != "" && subtype != "" {
-		return fmt.Sprintf("device: %s (%s/%s)", deviceID, dtype, subtype)
-	}
-	if dtype != "" {
-		return fmt.Sprintf("device: %s (%s)", deviceID, dtype)
-	}
-	return fmt.Sprintf("device: %s", deviceID)
 }
 
 func (f *NaturalAutomationFormatter) formatTemplateTrigger(triggerMap map[string]any) string {

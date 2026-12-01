@@ -20,8 +20,9 @@ const msgScriptBlueprintNotExpanded = "Sequence: defined by the blueprint, not e
 // actionTargetKeys lists the target keys of a service action in their rendering order.
 var actionTargetKeys = []string{"entity_id", "device_id", "area_id", "floor_id", "label_id"}
 
-// deviceActionKeys lists the device action fields in their rendering order.
-var deviceActionKeys = []string{"domain", "type", "device_id", "entity_id"}
+// deviceConfigKeys lists the fields of a device trigger, condition or action in their
+// rendering order (one order for all three kinds).
+var deviceConfigKeys = []string{"domain", "type", "subtype", "device_id", "entity_id"}
 
 // formatActionTarget renders the full target of a service action for natural output:
 // a string target (a template) verbatim, else every entity_id, device_id, area_id,
@@ -68,9 +69,27 @@ func formatTargetKeys(m map[string]any) string {
 	return strings.Join(parts, "; ")
 }
 
-// formatDeviceAction renders a device action as
-// "device action (domain: D, type: T, device_id: ID, entity_id: E)", fixed order,
-// absent keys skipped. It reports false when m is no device action: device_id is not
+// formatDeviceConfig renders a device trigger, condition or action as
+// "<kind> (domain: D, type: T, subtype: S, device_id: ID, entity_id: E)": fixed order,
+// absent keys skipped, each value flattened to one line; kind alone when none of the
+// keys has a value.
+func formatDeviceConfig(kind string, m map[string]any) string {
+	parts := make([]string, 0, len(deviceConfigKeys))
+	for _, key := range deviceConfigKeys {
+		values := StringList(m[key])
+		if len(values) == 0 {
+			continue
+		}
+		parts = append(parts, key+": "+oneLine(strings.Join(values, ", ")))
+	}
+	if len(parts) == 0 {
+		return kind
+	}
+	return kind + " (" + strings.Join(parts, ", ") + ")"
+}
+
+// formatDeviceAction renders a device action through formatDeviceConfig
+// ("device action (...)"). It reports false when m is no device action: device_id is not
 // a non-empty string, the map is a service call (action or service is set), or it is
 // an inline condition step (condition is set, e.g. a device condition in an action list).
 func formatDeviceAction(m map[string]any) (string, bool) {
@@ -82,15 +101,7 @@ func formatDeviceAction(m map[string]any) (string, bool) {
 			return "", false
 		}
 	}
-	parts := make([]string, 0, len(deviceActionKeys))
-	for _, key := range deviceActionKeys {
-		values := StringList(m[key])
-		if len(values) == 0 {
-			continue
-		}
-		parts = append(parts, key+": "+oneLine(strings.Join(values, ", ")))
-	}
-	return "device action (" + strings.Join(parts, ", ") + ")", true
+	return formatDeviceConfig("device action", m), true
 }
 
 // readBlueprintRef returns the raw use_blueprint value of a config's source JSON, decoded

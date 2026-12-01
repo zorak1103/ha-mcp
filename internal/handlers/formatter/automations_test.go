@@ -269,7 +269,7 @@ func TestNaturalAutomationFormatter_ImprovedTriggerFormatting(t *testing.T) {
 				"type":      "turned_on",
 				"subtype":   "button_1",
 			},
-			wantText: []string{"device: device_123", "turned_on/button_1"},
+			wantText: []string{"device trigger (type: turned_on, subtype: button_1, device_id: device_123)"},
 		},
 		{
 			name: "template trigger with value",
