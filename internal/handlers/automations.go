@@ -331,7 +331,14 @@ func (h *AutomationHandlers) handleList(ctx context.Context, client homeassistan
 	}
 
 	paginated := ApplyPagination(filterResult.automations, paginationParams)
+	// Configs cover the full requested page, so a budgeted JSON page that
+	// shrinks renders from them without fetching again.
 	configs := ensureAutomationConfigs(ctx, client, filterResult.configs, paginated.Items, format, verbose)
+
+	// For JSON format with pagination, wrap in pagination response
+	if format == formatter.FormatJSON && paginationParams.Limit > 0 {
+		return formatJSONPaginatedAutomations(ctx, client, filterResult.automations, paginationParams, configs, verbose)
+	}
 
 	f := formatter.NewAutomationFormatter(format)
 	opts := formatter.AutomationListOptions{Verbose: verbose, Limit: paginationParams.Limit}
@@ -339,11 +346,6 @@ func (h *AutomationHandlers) handleList(ctx context.Context, client homeassistan
 	output, err := f.FormatList(ctx, paginated.Items, configs, opts)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting automations: %v", err)), nil
-	}
-
-	// For JSON format with pagination, wrap in pagination response
-	if format == formatter.FormatJSON && paginationParams.Limit > 0 {
-		return formatJSONPaginatedAutomations(ctx, client, paginated, configs, verbose)
 	}
 
 	// For natural format, include pagination info in text
@@ -371,17 +373,31 @@ func ensureAutomationConfigs(ctx context.Context, client homeassistant.Client,
 	return existingConfigs
 }
 
-// formatJSONPaginatedAutomations formats automations as JSON with pagination.
+// formatJSONPaginatedAutomations formats a page of automations as JSON with
+// pagination, shrunk to the context's JSON byte budget. In verbose mode,
+// configs must already hold the requested page's configs (non-nil), so the
+// render probes never call Home Assistant.
 func formatJSONPaginatedAutomations(ctx context.Context, client homeassistant.Client,
-	paginated PaginatedResponse[homeassistant.Automation],
+	automations []homeassistant.Automation, params PaginationParams,
 	configs map[string]*homeassistant.AutomationConfig, verbose bool) (*mcp.ToolsCallResult, error) {
-	var items json.RawMessage
-	if verbose {
-		items, _ = buildVerboseAutomationOutput(ctx, client, paginated.Items, configs)
-	} else {
-		items, _ = buildCompactAutomationOutput(paginated.Items)
+	render := func(page PaginatedResponse[homeassistant.Automation]) ([]byte, error) {
+		var items []byte
+		var err error
+		if verbose {
+			items, err = buildVerboseAutomationOutput(ctx, client, page.Items, configs)
+		} else {
+			items, err = buildCompactAutomationOutput(page.Items)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return buildPaginatedAutomationResponse(page, items), nil
 	}
-	return successResult(string(buildPaginatedAutomationResponse(paginated, items))), nil
+	_, out, err := ApplyBudgetedPagination(automations, params, mcp.JSONResponseBudgetFromContext(ctx), render)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error formatting automations: %v", err)), nil
+	}
+	return successResult(string(out)), nil
 }
 
 // formatNaturalPaginationNote formats pagination note for natural output.

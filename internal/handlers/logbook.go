@@ -246,10 +246,12 @@ func (h *LogbookHandlers) handleEntriesMode(
 		}, nil
 	}
 
-	// Apply pagination
-	paginated := ApplyPagination(entries, paginationParams)
-
-	output, err := buildLogbookResponsePaginated(paginated, startTime, endTime)
+	// Apply pagination, a page shrunk to the byte budget (always JSON)
+	render := func(page PaginatedResponse[homeassistant.LogbookEntry]) ([]byte, error) {
+		output, err := buildLogbookResponsePaginated(page, startTime, endTime)
+		return []byte(output), err
+	}
+	_, output, err := ApplyBudgetedPagination(entries, paginationParams, mcp.JSONResponseBudgetFromContext(ctx), render)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -261,7 +263,7 @@ func (h *LogbookHandlers) handleEntriesMode(
 
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{
-			mcp.NewTextContent(output),
+			mcp.NewTextContent(string(output)),
 		},
 	}, nil
 }
