@@ -3,6 +3,7 @@ package homeassistant
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -65,9 +66,10 @@ type Client interface {
 	UpdateScene(ctx context.Context, sceneID string, scene SceneConfig) error
 	DeleteScene(ctx context.Context, sceneID string) error
 
-	// ConfigFileEntryExists checks whether id exists in the config file HA's config API writes
-	// to for domain, used to guard against silently creating a duplicate orphan entity.
-	ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error)
+	// GetConfigFileEntry reads the stored entry for id from the config file HA's config API
+	// writes to for domain. found=false (entry absent) means a write would append a duplicate
+	// orphan entity; the raw body lets callers inspect the entry as stored (e.g. use_blueprint).
+	GetConfigFileEntry(ctx context.Context, domain, configID string) (entry json.RawMessage, found bool, err error)
 
 	// Service operations
 	CallService(ctx context.Context, domain, service string, data map[string]any) ([]Entity, error)

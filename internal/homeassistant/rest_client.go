@@ -598,17 +598,18 @@ func (c *RESTClient) GetScene(ctx context.Context, sceneID string) (*Scene, erro
 	}, nil
 }
 
-// ConfigFileEntryExists reports whether configID exists in the config file Home Assistant's
-// config API manages for domain ("automation" -> automations.yaml, "script" -> scripts.yaml,
-// "scene" -> scenes.yaml). A false result means a POST to /api/config/{domain}/config/{id}
-// would append a new entry instead of editing one in place, silently creating a duplicate
-// orphan entity (<entity>_2) instead of updating the original.
-func (c *RESTClient) ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error) {
+// GetConfigFileEntry returns the stored entry for configID from the config file Home
+// Assistant's config API manages for domain ("automation" -> automations.yaml, "script" ->
+// scripts.yaml, "scene" -> scenes.yaml), exactly as stored (not expanded). found=false means a
+// POST to /api/config/{domain}/config/{id} would append a new entry instead of editing one in
+// place, silently creating a duplicate orphan entity (<entity>_2) instead of updating the
+// original.
+func (c *RESTClient) GetConfigFileEntry(ctx context.Context, domain, configID string) (json.RawMessage, bool, error) {
 	url := fmt.Sprintf("%s/api/config/%s/config/%s", c.baseURL, domain, neturl.PathEscape(configID))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return false, fmt.Errorf("creating config file entry check request: %w", err)
+		return nil, false, fmt.Errorf("creating config file entry check request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+c.token)
@@ -616,21 +617,25 @@ func (c *RESTClient) ConfigFileEntryExists(ctx context.Context, domain, configID
 
 	resp, err := c.doRequest(ctx, req)
 	if err != nil {
-		return false, fmt.Errorf("executing config file entry check request: %w", err)
+		return nil, false, fmt.Errorf("executing config file entry check request: %w", err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 	}()
 
+	body, readErr := io.ReadAll(resp.Body)
+
 	switch resp.StatusCode {
 	case http.StatusOK:
-		return true, nil
+		if readErr != nil {
+			return nil, false, fmt.Errorf("reading config file entry response: %w", readErr)
+		}
+		return json.RawMessage(body), true, nil
 	case http.StatusNotFound:
-		return false, nil
+		return nil, false, nil
 	default:
-		body, _ := io.ReadAll(resp.Body)
-		return false, handleConfigError(resp.StatusCode, body, configErrorInfo{
+		return nil, false, handleConfigError(resp.StatusCode, body, configErrorInfo{
 			typeName:   domain,
 			entityID:   configID,
 			actionName: "check",

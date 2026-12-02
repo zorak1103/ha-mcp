@@ -63,7 +63,7 @@ type mockAutomationClient struct {
 	updateCalled bool
 
 	// getEntityRegistryFn backs GetEntityRegistry. It is no longer consulted by the write guard
-	// (which now probes ConfigFileEntryExists, see ConfigFileEntryExists below) - kept only for
+	// (which now probes GetConfigFileEntry, see GetConfigFileEntry below) - kept only for
 	// any test that still wants to control entity-registry responses directly.
 	getEntityRegistryFn func(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
 }
@@ -75,11 +75,11 @@ func (m *mockAutomationClient) GetEntityRegistry(ctx context.Context) ([]homeass
 	return nil, nil
 }
 
-// ConfigFileEntryExists defaults to "present" so existing tests that never set up the
+// GetConfigFileEntry defaults to "present" so existing tests that never set up the
 // config-file write guard continue to exercise the write path unchanged; tests that need to
 // exercise the guard itself use UniversalMockClient (see TestManageAutomation_YAMLDefinedGuard).
-func (m *mockAutomationClient) ConfigFileEntryExists(context.Context, string, string) (bool, error) {
-	return true, nil
+func (m *mockAutomationClient) GetConfigFileEntry(context.Context, string, string) (json.RawMessage, bool, error) {
+	return json.RawMessage("{}"), true, nil
 }
 
 func (m *mockAutomationClient) ListAutomations(_ context.Context) ([]homeassistant.Automation, error) {
@@ -2415,7 +2415,7 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 					"test_auto": testAutomation,
 				},
 				// Vestigial: GetEntityRegistry is no longer consulted by the write guard (which now
-				// probes ConfigFileEntryExists, defaulting to "present" when unset).
+				// probes GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("automation.test_auto"),
 			}
 			if tt.action != "get" {
@@ -2561,7 +2561,7 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 				automation:    testAutomation,
 				automationMap: automationMap,
 				// Vestigial: GetEntityRegistry is no longer consulted by the write guard (which now
-				// probes ConfigFileEntryExists, defaulting to "present" when unset).
+				// probes GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry(tt.entityID),
 			}
 
@@ -3701,8 +3701,8 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			updateCalled = true
 			return nil
 		}
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, nil
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		}
 
 		result, err := h.handleManageAutomation(fastAutomationCtx(), client, updateArgs)
@@ -3735,8 +3735,8 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			updateCalled = true
 			return nil
 		}
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, nil
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		}
 
 		result, err := h.handleManageAutomation(fastAutomationCtx(), client, patchArgs)
@@ -3765,8 +3765,8 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
 		}
 		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, errors.New("probe unavailable")
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, errors.New("probe unavailable")
 		}
 
 		result, err := h.handleManageAutomation(fastAutomationCtx(), client, updateArgs)
@@ -3793,9 +3793,9 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
 		}
 		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
-		client.ConfigFileEntryExistsFn = func(_ context.Context, _, configID string) (bool, error) {
+		client.GetConfigFileEntryFn = func(_ context.Context, _, configID string) (json.RawMessage, bool, error) {
 			probedConfigID = configID
-			return true, nil
+			return json.RawMessage("{}"), true, nil
 		}
 
 		result, err := h.handleManageAutomation(fastAutomationCtx(), client, updateArgs)
@@ -3835,9 +3835,9 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			updateCalledWith = configID
 			return nil
 		}
-		client.ConfigFileEntryExistsFn = func(_ context.Context, _, configID string) (bool, error) {
+		client.GetConfigFileEntryFn = func(_ context.Context, _, configID string) (json.RawMessage, bool, error) {
 			probedConfigID = configID
-			return true, nil
+			return json.RawMessage("{}"), true, nil
 		}
 
 		mismatchArgs := map[string]any{

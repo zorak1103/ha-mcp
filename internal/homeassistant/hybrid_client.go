@@ -4,6 +4,7 @@ package homeassistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -190,9 +191,10 @@ type RESTOperations interface {
 	UpdateScene(ctx context.Context, sceneID string, config SceneConfig) error
 	DeleteScene(ctx context.Context, sceneID string) error
 
-	// ConfigFileEntryExists checks whether id exists in the config file HA's config API writes
-	// to for domain, used to guard against silently creating a duplicate orphan entity.
-	ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error)
+	// GetConfigFileEntry reads the stored entry for id from the config file HA's config API
+	// writes to for domain. found=false (entry absent) means a write would append a duplicate
+	// orphan entity; the raw body lets callers inspect the entry as stored (e.g. use_blueprint).
+	GetConfigFileEntry(ctx context.Context, domain, configID string) (entry json.RawMessage, found bool, err error)
 
 	// Config Entry Flow operations (for helpers requiring HTTP-based flow)
 	InitConfigEntryFlow(ctx context.Context, handler string) (*ConfigEntryFlowResult, error)
@@ -1366,10 +1368,10 @@ func (c *HybridClient) DeleteScene(ctx context.Context, sceneID string) error {
 	return c.rest.DeleteScene(ctx, sceneID)
 }
 
-// ConfigFileEntryExists reports whether configID exists in the config file Home Assistant's
-// config API manages for domain, via the REST API.
-func (c *HybridClient) ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error) {
-	return c.rest.ConfigFileEntryExists(ctx, domain, configID)
+// GetConfigFileEntry returns the stored entry for configID from the config file Home
+// Assistant's config API manages for domain, via the REST API.
+func (c *HybridClient) GetConfigFileEntry(ctx context.Context, domain, configID string) (json.RawMessage, bool, error) {
+	return c.rest.GetConfigFileEntry(ctx, domain, configID)
 }
 
 // =============================================================================

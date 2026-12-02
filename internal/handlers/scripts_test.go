@@ -32,7 +32,7 @@ type mockScriptClient struct {
 	getStateFn                  func(ctx context.Context, entityID string) (*homeassistant.Entity, error)
 	getEntityRegistryFn         func(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
 	removeEntityRegistryEntryFn func(ctx context.Context, entityID string) error
-	configFileEntryExistsFn     func(ctx context.Context, domain, configID string) (bool, error)
+	getConfigFileEntryFn        func(ctx context.Context, domain, configID string) (json.RawMessage, bool, error)
 
 	// Track IDs and configs passed to methods for verification
 	lastGetScriptID    string
@@ -132,11 +132,11 @@ func (m *mockScriptClient) RemoveEntityRegistryEntry(ctx context.Context, entity
 	return nil
 }
 
-func (m *mockScriptClient) ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error) {
-	if m.configFileEntryExistsFn != nil {
-		return m.configFileEntryExistsFn(ctx, domain, configID)
+func (m *mockScriptClient) GetConfigFileEntry(ctx context.Context, domain, configID string) (json.RawMessage, bool, error) {
+	if m.getConfigFileEntryFn != nil {
+		return m.getConfigFileEntryFn(ctx, domain, configID)
 	}
-	return true, nil
+	return json.RawMessage("{}"), true, nil
 }
 
 // GetConfig is only consulted by the config-file write guard's refusal message (for the
@@ -665,7 +665,7 @@ func TestScriptHandlers_ManageScript_Update(t *testing.T) {
 					}, nil
 				},
 				// Vestigial: GetEntityRegistry is no longer consulted by the update/patch write
-				// guard (which now probes ConfigFileEntryExists, defaulting to "present" when unset).
+				// guard (which now probes GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("script.morning_routine"),
 				updateScriptFn: func(_ context.Context, _ string, _ homeassistant.ScriptConfig) error {
 					return tt.updateScriptErr
@@ -2792,7 +2792,7 @@ func TestScriptHandlers_IDNormalization(t *testing.T) {
 
 			client := &mockScriptClient{
 				// Vestigial: GetEntityRegistry is no longer consulted by the update/patch write
-				// guard (which now probes ConfigFileEntryExists, defaulting to "present" when unset).
+				// guard (which now probes GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("script.morning_routine"),
 				// Non-nil Config so the update action's "no configuration to update" guard doesn't
 				// refuse the write - this test only cares about ID normalization.
@@ -3177,8 +3177,8 @@ func TestScriptHandlers_Update_FallbackResolvesToYAMLDefinedScript_Refuses(t *te
 		},
 		// The resolved script's id is absent from scripts.yaml, as if it were only ever
 		// defined in YAML and never imported into storage.
-		configFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
-			return false, nil
+		getConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		},
 	}
 
@@ -3245,8 +3245,8 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 			updateCalled = true
 			return nil
 		}
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, nil
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		}
 
 		result, err := h.handleManageScript(context.Background(), client, updateArgs)
@@ -3276,8 +3276,8 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 			updateCalled = true
 			return nil
 		}
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, nil
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		}
 
 		result, err := h.handleManageScript(context.Background(), client, patchArgs)
@@ -3303,8 +3303,8 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 			return &homeassistant.Script{EntityID: "script.example_toggle", Config: &cfg}, nil
 		}
 		client.UpdateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error { return nil }
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, errors.New("probe unavailable")
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, errors.New("probe unavailable")
 		}
 
 		result, err := h.handleManageScript(context.Background(), client, updateArgs)
@@ -3327,8 +3327,8 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 			return &homeassistant.Script{EntityID: "script.example_toggle", Config: &cfg}, nil
 		}
 		client.UpdateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error { return nil }
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return true, nil
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return json.RawMessage("{}"), true, nil
 		}
 
 		result, err := h.handleManageScript(context.Background(), client, updateArgs)

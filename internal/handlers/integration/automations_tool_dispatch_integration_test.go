@@ -229,9 +229,10 @@ func (s *AutomationToolDispatchTestSuite) TestAutomationUpdate_ConfigFileEntryEx
 	s.Require().NoError(err, "Automation did not appear")
 
 	// Confirm the probe itself reports true for a real storage-managed automation.
-	exists, err := s.Client().ConfigFileEntryExists(s.Context(), "automation", automationID)
+	entry, found, err := s.Client().GetConfigFileEntry(s.Context(), "automation", automationID)
 	s.Require().NoError(err)
-	s.True(exists, "a storage-managed automation must probe as present in automations.yaml")
+	s.True(found, "a storage-managed automation must probe as present in automations.yaml")
+	s.Contains(string(entry), automationID, "the stored entry body must be returned")
 
 	// And the real tool path must still succeed end-to-end.
 	updateResult := s.CallTool("manage_automation", map[string]any{

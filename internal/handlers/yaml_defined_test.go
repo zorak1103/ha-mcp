@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -9,8 +10,8 @@ import (
 
 func TestConfigWriteGuardError_EntryExists_Proceeds(t *testing.T) {
 	client := &UniversalMockClient{
-		ConfigFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
-			return true, nil
+		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return json.RawMessage("{}"), true, nil
 		},
 	}
 
@@ -22,8 +23,8 @@ func TestConfigWriteGuardError_EntryExists_Proceeds(t *testing.T) {
 
 func TestConfigWriteGuardError_EntryMissing_Refuses(t *testing.T) {
 	client := &UniversalMockClient{
-		ConfigFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
-			return false, nil
+		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		},
 	}
 
@@ -42,8 +43,8 @@ func TestConfigWriteGuardError_EntryMissing_Refuses(t *testing.T) {
 
 func TestConfigWriteGuardError_ProbeFails_Proceeds(t *testing.T) {
 	client := &UniversalMockClient{
-		ConfigFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
-			return false, errors.New("connection reset")
+		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, errors.New("connection reset")
 		},
 	}
 
@@ -55,8 +56,8 @@ func TestConfigWriteGuardError_ProbeFails_Proceeds(t *testing.T) {
 
 func TestConfigWriteGuardError_UsesActionInMessage(t *testing.T) {
 	client := &UniversalMockClient{
-		ConfigFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
-			return false, nil
+		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		},
 	}
 
@@ -69,8 +70,8 @@ func TestConfigWriteGuardError_UsesActionInMessage(t *testing.T) {
 
 func TestConfigWriteGuardError_PatchMessage_MentionsDryRun(t *testing.T) {
 	client := &UniversalMockClient{
-		ConfigFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
-			return false, nil
+		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		},
 	}
 
@@ -82,8 +83,8 @@ func TestConfigWriteGuardError_PatchMessage_MentionsDryRun(t *testing.T) {
 
 func TestConfigWriteGuardError_DomainSpecificFileNames(t *testing.T) {
 	client := &UniversalMockClient{
-		ConfigFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
-			return false, nil
+		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		},
 	}
 
@@ -106,9 +107,9 @@ func TestConfigWriteGuardError_DomainSpecificFileNames(t *testing.T) {
 func TestConfigWriteGuardError_ProbeReceivesDomainAndConfigID(t *testing.T) {
 	var gotDomain, gotConfigID string
 	client := &UniversalMockClient{
-		ConfigFileEntryExistsFn: func(_ context.Context, domain, configID string) (bool, error) {
+		GetConfigFileEntryFn: func(_ context.Context, domain, configID string) (json.RawMessage, bool, error) {
 			gotDomain, gotConfigID = domain, configID
-			return true, nil
+			return json.RawMessage("{}"), true, nil
 		},
 	}
 

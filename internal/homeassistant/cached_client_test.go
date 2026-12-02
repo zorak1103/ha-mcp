@@ -3,6 +3,7 @@ package homeassistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -28,9 +29,9 @@ type mockClient struct {
 	deleteHelperCallCount   int
 	mu                      sync.Mutex
 
-	configFileEntryExistsFn func(ctx context.Context, domain, configID string) (bool, error)
-	createHelperEntityFn    func(ctx context.Context, helper HelperConfig) (string, error)
-	getStateFn              func(ctx context.Context, entityID string) (*Entity, error)
+	getConfigFileEntryFn func(ctx context.Context, domain, configID string) (json.RawMessage, bool, error)
+	createHelperEntityFn func(ctx context.Context, helper HelperConfig) (string, error)
+	getStateFn           func(ctx context.Context, entityID string) (*Entity, error)
 }
 
 func (m *mockClient) GetServices(ctx context.Context) ([]Service, error) {
@@ -276,11 +277,11 @@ func (m *mockClient) UpdateScene(ctx context.Context, sceneID string, scene Scen
 }
 func (m *mockClient) DeleteScene(ctx context.Context, sceneID string) error { return nil }
 
-func (m *mockClient) ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error) {
-	if m.configFileEntryExistsFn != nil {
-		return m.configFileEntryExistsFn(ctx, domain, configID)
+func (m *mockClient) GetConfigFileEntry(ctx context.Context, domain, configID string) (json.RawMessage, bool, error) {
+	if m.getConfigFileEntryFn != nil {
+		return m.getConfigFileEntryFn(ctx, domain, configID)
 	}
-	return true, nil
+	return json.RawMessage("{}"), true, nil
 }
 func (m *mockClient) CallService(ctx context.Context, domain, service string, data map[string]any) ([]Entity, error) {
 	return nil, nil
@@ -1242,13 +1243,13 @@ func TestCachedClient_InvalidationAfterDeleteConfigEntry(t *testing.T) {
 	}
 }
 
-func TestCachedClient_ConfigFileEntryExists_NotCached(t *testing.T) {
+func TestCachedClient_GetConfigFileEntry_NotCached(t *testing.T) {
 	t.Parallel()
 	callCount := 0
 	mock := &mockClient{
-		configFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
+		getConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
 			callCount++
-			return true, nil
+			return json.RawMessage("{}"), true, nil
 		},
 	}
 	cfg := config.CacheConfig{Enabled: true, ServicesTTLMin: 60, ConfigTTLMin: 30, EntityRegTTLMin: 10, DeviceRegTTLMin: 10, AreaRegTTLMin: 30}
@@ -1256,11 +1257,11 @@ func TestCachedClient_ConfigFileEntryExists_NotCached(t *testing.T) {
 	client := NewCachedClient(mock, cfg, logger)
 
 	ctx := context.Background()
-	if _, err := client.ConfigFileEntryExists(ctx, "automation", "morning_routine"); err != nil {
-		t.Fatalf("ConfigFileEntryExists failed: %v", err)
+	if _, _, err := client.GetConfigFileEntry(ctx, "automation", "morning_routine"); err != nil {
+		t.Fatalf("GetConfigFileEntry failed: %v", err)
 	}
-	if _, err := client.ConfigFileEntryExists(ctx, "automation", "morning_routine"); err != nil {
-		t.Fatalf("ConfigFileEntryExists failed: %v", err)
+	if _, _, err := client.GetConfigFileEntry(ctx, "automation", "morning_routine"); err != nil {
+		t.Fatalf("GetConfigFileEntry failed: %v", err)
 	}
 	if callCount != 2 {
 		t.Errorf("expected every call to hit the underlying client (no caching), got %d calls for 2 requests", callCount)

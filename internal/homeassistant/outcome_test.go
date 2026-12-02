@@ -196,7 +196,7 @@ func TestRESTClient_WriteOutcome(t *testing.T) {
 			name:    "GET server sleeps past the client timeout",
 			handler: slowHandler,
 			call: func(ctx context.Context, c *RESTClient) error {
-				_, err := c.ConfigFileEntryExists(ctx, "automation", "a1")
+				_, _, err := c.GetConfigFileEntry(ctx, "automation", "a1")
 				return err
 			},
 			wantErr: true, wantType: false,
