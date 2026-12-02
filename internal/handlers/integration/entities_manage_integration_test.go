@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -423,6 +424,145 @@ func (s *EntityManageIntegrationTestSuite) TestEntityUpdateLabels() {
 }
 
 // Helper function to create string pointers
+// rawEntityRegistryEntry reads an entity's registry entry through the raw
+// config/entity_registry/get command, keeping each field as raw JSON so a
+// stored null can be told from a stored empty string (the typed
+// EntityRegistryEntry decodes both alike).
+func (s *EntityManageIntegrationTestSuite) rawEntityRegistryEntry(entityID string) map[string]json.RawMessage {
+	s.T().Helper()
+
+	ws := homeassistant.NewWSClient(s.config.URL, s.config.Token)
+	s.Require().NoError(ws.Connect(s.Context()), "Failed to connect WebSocket client")
+	defer func() { _ = ws.Close() }()
+
+	result, err := ws.SendCommand(s.Context(), "config/entity_registry/get", map[string]any{"entity_id": entityID})
+	s.Require().NoError(err, "config/entity_registry/get failed")
+
+	var raw map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(result.Result, &raw), "Failed to decode raw registry entry")
+	return raw
+}
+
+// TestEntityClearFieldsStoresNull verifies that clearing name, icon and area_id
+// with "" stores JSON null in the entity registry (issue #446), not "".
+func (s *EntityManageIntegrationTestSuite) TestEntityClearFieldsStoresNull() {
+	testName := GenerateTestID("entity_clear")
+	entityID := BuildEntityID("input_boolean", testName)
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteHelper(s.Context(), entityID)
+	})
+
+	err := s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
+		Platform: "input_boolean",
+		Config:   map[string]any{"name": testName},
+	})
+	s.Require().NoError(err, "Failed to create helper")
+
+	_, err = s.WaitForEntity(entityID, 5*time.Second)
+	s.Require().NoError(err, "Helper did not appear")
+	time.Sleep(500 * time.Millisecond)
+
+	// Clearing area_id on a fresh helper (never had one) must succeed and read null.
+	res := s.CallTool("manage_entity", map[string]any{
+		"action": "update", "entity_id": entityID, "area_id": "",
+	})
+	s.Require().False(res.IsError, "clearing area_id on a fresh helper failed: %s", resultText(res))
+	s.Equal("null", string(s.rawEntityRegistryEntry(entityID)["area_id"]), "fresh-helper area_id should read null")
+
+	args := map[string]any{
+		"action": "update", "entity_id": entityID,
+		"name": "Custom", "icon": "mdi:lamp",
+	}
+	areas, err := s.Client().GetAreaRegistry(s.Context())
+	s.Require().NoError(err, "Failed to get area registry")
+	checkArea := len(areas) > 0
+	if checkArea {
+		args["area_id"] = areas[0].AreaID
+	} else {
+		s.T().Log("no areas in the registry; skipping the area_id part")
+	}
+	res = s.CallTool("manage_entity", args)
+	s.Require().False(res.IsError, "setting name/icon/area_id failed: %s", resultText(res))
+
+	raw := s.rawEntityRegistryEntry(entityID)
+	s.Equal(`"Custom"`, string(raw["name"]))
+	s.Equal(`"mdi:lamp"`, string(raw["icon"]))
+
+	clearArgs := map[string]any{
+		"action": "update", "entity_id": entityID,
+		"name": "", "icon": "",
+	}
+	if checkArea {
+		clearArgs["area_id"] = ""
+	}
+	res = s.CallTool("manage_entity", clearArgs)
+	s.Require().False(res.IsError, "clearing name/icon/area_id failed: %s", resultText(res))
+
+	raw = s.rawEntityRegistryEntry(entityID)
+	s.Equal("null", string(raw["name"]), "name should be stored as null")
+	s.Equal("null", string(raw["icon"]), "icon should be stored as null")
+	s.Equal("null", string(raw["area_id"]), "area_id should be stored as null")
+}
+
+// TestEntityClearNameShowsAutomationAlias records what Home Assistant shows as
+// friendly_name once a registry name is cleared on an automation entity.
+func (s *EntityManageIntegrationTestSuite) TestEntityClearNameShowsAutomationAlias() {
+	testID := GenerateTestID("clear_alias")
+	alias := testID + " Alias"
+	oldEntityID := BuildEntityID("automation", testID+"_alias")
+	newEntityID := BuildEntityID("automation", testID+"_renamed")
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteAutomation(s.Context(), testID)
+		_ = s.Client().RemoveEntityRegistryEntry(s.Context(), newEntityID)
+		_ = s.Client().RemoveEntityRegistryEntry(s.Context(), oldEntityID)
+	})
+
+	err := s.Client().CreateAutomation(s.Context(), homeassistant.AutomationConfig{
+		ID:    testID,
+		Alias: alias,
+		Mode:  "single",
+		Triggers: []any{
+			map[string]any{"platform": "event", "event_type": testID + "_never"},
+		},
+		Actions: []any{
+			map[string]any{"delay": map[string]any{"seconds": 1}},
+		},
+	})
+	s.Require().NoError(err, "Failed to create automation")
+
+	_, err = s.WaitForEntity(oldEntityID, 30*time.Second)
+	s.Require().NoError(err, "Automation entity did not appear")
+
+	res := s.CallTool("manage_entity", map[string]any{
+		"action": "update", "entity_id": oldEntityID,
+		"new_entity_id": newEntityID, "name": "Custom",
+	})
+	s.Require().False(res.IsError, "rename failed: %s", resultText(res))
+	_, err = s.WaitForEntity(newEntityID, 10*time.Second)
+	s.Require().NoError(err, "Renamed automation entity did not appear")
+
+	res = s.CallTool("manage_entity", map[string]any{
+		"action": "update", "entity_id": newEntityID, "name": "",
+	})
+	s.Require().False(res.IsError, "clearing name failed: %s", resultText(res))
+
+	var friendly any
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err := s.Client().GetState(s.Context(), newEntityID)
+		s.Require().NoError(err)
+		friendly = state.Attributes["friendly_name"]
+		if friendly != "Custom" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	s.T().Logf("OBSERVED friendly_name after clearing name: %#v", friendly)
+	s.Equal(alias, friendly, "friendly_name after clearing the registry name")
+}
+
 func stringPtr(s string) *string {
 	return &s
 }

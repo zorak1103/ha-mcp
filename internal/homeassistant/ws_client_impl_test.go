@@ -4102,6 +4102,82 @@ func TestWSClientImplWithSender_UpdateDeviceRegistryEntry_DisabledBySerializatio
 	}
 }
 
+// Issue #446: entity name, icon and area_id clear with JSON null; "" is the
+// internal clear sentinel and must not be sent verbatim.
+func TestWSClientImplWithSender_UpdateEntityRegistryEntry_ClearSerialization(t *testing.T) {
+	t.Parallel()
+
+	empty := ""
+	lamp := "Lamp"
+	icon := "mdi:lamp"
+	kitchen := "kitchen"
+	cases := []struct {
+		name       string
+		cfg        EntityRegistryUpdateConfig
+		wantKeys   map[string]any // key -> expected value (nil means JSON null)
+		absentKeys []string
+	}{
+		{
+			name:     "empty name sends JSON null (clear)",
+			cfg:      EntityRegistryUpdateConfig{Name: &empty},
+			wantKeys: map[string]any{"name": nil},
+		},
+		{
+			name:     "empty icon sends JSON null (clear)",
+			cfg:      EntityRegistryUpdateConfig{Icon: &empty},
+			wantKeys: map[string]any{"icon": nil},
+		},
+		{
+			name:     "empty area_id sends JSON null (clear)",
+			cfg:      EntityRegistryUpdateConfig{AreaID: &empty},
+			wantKeys: map[string]any{"area_id": nil},
+		},
+		{
+			name:     "non-empty values forwarded unchanged",
+			cfg:      EntityRegistryUpdateConfig{Name: &lamp, Icon: &icon, AreaID: &kitchen},
+			wantKeys: map[string]any{"name": "Lamp", "icon": "mdi:lamp", "area_id": "kitchen"},
+		},
+		{
+			name:       "unset fields omitted entirely",
+			absentKeys: []string{"name", "icon", "area_id"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var captured map[string]any
+			mock := &mockWSClientSender{
+				sendCommandFunc: func(_ context.Context, _ string, params map[string]any) (*WSResultMessage, error) {
+					captured = params
+					return makeWSResultMsg(map[string]any{
+						"entity_entry": map[string]any{"entity_id": "light.x"},
+					}), nil
+				},
+			}
+			client := newWSClientImplWithSender(mock)
+			if _, err := client.UpdateEntityRegistryEntry(context.Background(), "light.x", tc.cfg); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			for key, want := range tc.wantKeys {
+				got, ok := captured[key]
+				if !ok {
+					t.Errorf("expected %s key present", key)
+					continue
+				}
+				if got != want {
+					t.Errorf("%s = %#v, want %#v", key, got, want)
+				}
+			}
+			for _, key := range tc.absentKeys {
+				if _, ok := captured[key]; ok {
+					t.Errorf("expected %s key absent", key)
+				}
+			}
+		})
+	}
+}
+
 func TestWSClientImplWithSender_UpdateDeviceRegistryEntry_ClearSerialization(t *testing.T) {
 	t.Parallel()
 

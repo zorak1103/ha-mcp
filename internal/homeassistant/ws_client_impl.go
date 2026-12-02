@@ -700,8 +700,9 @@ func (c *wsClientImpl) RemoveEntityRegistryEntry(ctx context.Context, entityID s
 //     vol.Any(None, "user"), so "" fails with "not a valid value" and rejects
 //     the whole update (issue #264). The sentinel is mapped from the tool's
 //     "none" arg.
-//   - clearable string fields (device name_by_user, area_id): HA stores ""
-//     verbatim instead of unsetting the value (issue #429).
+//   - clearable string fields (device name_by_user, area_id; entity name, icon,
+//     area_id): HA stores "" verbatim instead of unsetting the value
+//     (issues #429, #446).
 func nullableUpdateValue(v *string) any {
 	if v == nil {
 		return nil // caller must check for nil-ness before including the key
@@ -720,13 +721,13 @@ func (c *wsClientImpl) UpdateEntityRegistryEntry(ctx context.Context, entityID s
 
 	// Only include fields that are provided (to support partial updates)
 	if config.Name != nil {
-		params["name"] = *config.Name
+		params["name"] = nullableUpdateValue(config.Name)
 	}
 	if config.Icon != nil {
-		params["icon"] = *config.Icon
+		params["icon"] = nullableUpdateValue(config.Icon)
 	}
 	if config.AreaID != nil {
-		params["area_id"] = *config.AreaID
+		params["area_id"] = nullableUpdateValue(config.AreaID)
 	}
 	if config.DisabledBy != nil {
 		params["disabled_by"] = nullableUpdateValue(config.DisabledBy)
