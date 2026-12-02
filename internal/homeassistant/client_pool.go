@@ -44,6 +44,9 @@ type ClientPool struct {
 	maxSize int
 	stopCh  chan struct{}
 	wg      sync.WaitGroup
+	// closeOnce guards Close's shutdown so a second Close does not close
+	// stopCh again.
+	closeOnce sync.Once
 	// pending tracks background closes and in-flight dials. Invariant:
 	// pending.Add only with mu held and closed == false, so Close's
 	// pending.Wait (after it sets closed) never races a new Add.
@@ -326,24 +329,28 @@ func (p *ClientPool) closeInBackground(tokenHash string, client Client) {
 // joined close errors of the pooled clients (background close errors are
 // only logged). The pool stays closed: later GetOrCreate calls return
 // errPoolClosed, and a dial still in flight returns errPoolClosed and closes
-// its client instead of pooling it.
+// its client instead of pooling it. Close is idempotent; calls after the
+// first return nil.
 func (p *ClientPool) Close() error {
-	p.lifeCancel()
-	close(p.stopCh)
-	p.wg.Wait()
+	var err error
+	p.closeOnce.Do(func() {
+		p.lifeCancel()
+		close(p.stopCh)
+		p.wg.Wait()
 
-	p.mu.Lock()
-	p.closed = true
-	owned := p.clients
-	p.clients = make(map[string]*pooledClient)
-	p.mu.Unlock()
+		p.mu.Lock()
+		p.closed = true
+		owned := p.clients
+		p.clients = make(map[string]*pooledClient)
+		p.mu.Unlock()
 
-	p.logger.Info("Closing client pool", "clientCount", len(owned))
-	err := p.closeAll(owned)
-	// closed is set, so no new pending.Add can race this Wait.
-	p.pending.Wait()
+		p.logger.Info("Closing client pool", "clientCount", len(owned))
+		err = p.closeAll(owned)
+		// closed is set, so no new pending.Add can race this Wait.
+		p.pending.Wait()
 
-	p.logger.Debug("Client pool closed")
+		p.logger.Debug("Client pool closed")
+	})
 	return err
 }
 
