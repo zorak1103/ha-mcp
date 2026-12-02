@@ -69,7 +69,7 @@ Whenever the user mentions HA entities, automations, scripts, scenes, helpers, d
 - `manage_update` — HA and add-on updates (list/release_notes/install/skip)
 - `manage_trace` — automation/script execution traces (list/get/debug)
 - `manage_blueprint` — blueprint list/import (public https:// URL required)
-- `manage_calendar` / `manage_todo` / `manage_hacs`
+- `manage_calendar` / `manage_todo` / `manage_marketplace` (HA 2026.11+) / `manage_hacs` (deprecated, older HA)
 
 **Analysis**
 - `analyze_target` — capabilities of a target (triggers/conditions/services/entities/all)

@@ -111,8 +111,9 @@ func buildManagedTools() map[string]ToolClassification {
 	// Registry management tools (area, label, floor, etc.)
 	addRegistryManagementTools(result)
 
-	// Dashboard and HACS tools
+	// Dashboard, trace, update and other special tools
 	addSpecialManagementTools(result)
+	addCommunityStoreTools(result)
 
 	return result
 }
@@ -177,22 +178,13 @@ func addRegistryManagementTools(result map[string]ToolClassification) {
 	}
 }
 
-// addSpecialManagementTools adds dashboard and HACS management tools.
+// addSpecialManagementTools adds dashboard and other special management tools.
 func addSpecialManagementTools(result map[string]ToolClassification) {
 	result["manage_dashboard"] = ToolClassification{
 		ParamName: "action",
 		Actions: map[string]ActionCategory{
 			"list": CategoryRead, "get": CategoryRead, "find": CategoryRead,
 			"create": CategoryWrite, "update": CategoryWrite, "delete": CategoryWrite, "save_config": CategoryWrite, "patch": CategoryWrite,
-		},
-	}
-	result["manage_hacs"] = ToolClassification{
-		ParamName: "action",
-		Actions: map[string]ActionCategory{
-			"info": CategoryRead, "list": CategoryRead, "get": CategoryRead,
-			"releases": CategoryRead, "release_notes": CategoryRead, "critical": CategoryRead,
-			"download": CategoryWrite, "uninstall": CategoryWrite, "add_repository": CategoryWrite,
-			"remove_repository": CategoryWrite, "refresh": CategoryWrite, "toggle_beta": CategoryWrite,
 		},
 	}
 	result["manage_trace"] = ToolClassification{
@@ -236,6 +228,29 @@ func addSpecialManagementTools(result map[string]ToolClassification) {
 		ParamName: "action",
 		Actions: map[string]ActionCategory{
 			"list": CategoryRead, "validate": CategoryRead, "clear": CategoryWrite,
+		},
+	}
+}
+
+// addCommunityStoreTools adds the HACS and Marketplace management tools.
+func addCommunityStoreTools(result map[string]ToolClassification) {
+	result["manage_hacs"] = ToolClassification{
+		ParamName: "action",
+		Actions: map[string]ActionCategory{
+			"info": CategoryRead, "list": CategoryRead, "get": CategoryRead,
+			"releases": CategoryRead, "release_notes": CategoryRead, "critical": CategoryRead,
+			"download": CategoryWrite, "uninstall": CategoryWrite, "add_repository": CategoryWrite,
+			"remove_repository": CategoryWrite, "refresh": CategoryWrite, "toggle_beta": CategoryWrite,
+		},
+	}
+	result["manage_marketplace"] = ToolClassification{
+		ParamName: "action",
+		Actions: map[string]ActionCategory{
+			"info": CategoryRead, "list": CategoryRead, "get": CategoryRead,
+			"releases": CategoryRead, "release_notes": CategoryRead, "critical": CategoryRead,
+			"install": CategoryWrite, "uninstall": CategoryWrite, "add_repository": CategoryWrite,
+			"remove_repository": CategoryWrite, "refresh": CategoryWrite, "toggle_beta": CategoryWrite,
+			"set_version": CategoryWrite, "ignore": CategoryWrite, "acknowledge_critical": CategoryWrite,
 		},
 	}
 }

@@ -163,7 +163,11 @@ ha-mcp/
 │   │   ├── system_log.go        # System log handler (manage_system_log: list/clear)
 │   │   ├── statistics.go        # Recorder statistics handler (manage_statistics: list/validate/clear)
 │   │   ├── config.go            # Configuration validation handler
-│   │   ├── hacs.go              # HACS (Community Store) management handler
+│   │   ├── hacs.go              # HACS (Community Store) management handler (deprecated, HA < 2026.11)
+│   │   ├── marketplace.go       # Marketplace (HA 2026.11+) handler: tool schema, dispatch, read actions
+│   │   ├── marketplace_write.go # Marketplace write actions (install, uninstall, repositories, beta, version)
+│   │   ├── marketplace_format.go # Marketplace natural-language output formatting
+│   │   ├── marketplace_errors.go # Marketplace WebSocket error mapping to actionable messages
 │   │   ├── traces.go            # Trace viewing handler (automation/script execution traces)
 │   │   ├── blueprints.go        # Blueprint management handler (list/import)
 │   │   ├── updates.go           # Update management handler (list/install/skip)

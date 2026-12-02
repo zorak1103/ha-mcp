@@ -30,6 +30,9 @@ var replaySafeWSCommands = map[string]struct{}{
 	"hacs/repository/info":              {},
 	"hacs/repository/releases":          {},
 	"hacs/repository/release_notes":     {},
+	"marketplace/info":                  {},
+	"marketplace/repository/info":       {},
+	"marketplace/repository/releases":   {},
 	"trace/get":                         {},
 	"update/release_notes":              {},
 }

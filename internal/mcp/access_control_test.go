@@ -44,6 +44,7 @@ func TestAccessControlMapCompleteness(t *testing.T) {
 		"manage_dashboard",
 		"manage_config_entry",
 		"manage_hacs",
+		"manage_marketplace",
 		"manage_trace",
 		"manage_blueprint",
 		"manage_update",
@@ -336,6 +337,38 @@ func TestHACSActions(t *testing.T) {
 		if classification.Actions[action] != CategoryWrite {
 			t.Errorf("HACS action %q should be CategoryWrite, got %q", action, classification.Actions[action])
 		}
+	}
+}
+
+// TestMarketplaceActions verifies the Marketplace tool has correct action classification.
+func TestMarketplaceActions(t *testing.T) {
+	t.Parallel()
+
+	accessMap := buildAccessControlMap()
+	classification := accessMap["manage_marketplace"]
+
+	if classification.ParamName != "action" {
+		t.Errorf("ParamName = %q, want %q", classification.ParamName, "action")
+	}
+
+	readActions := []string{"info", "list", "get", "releases", "release_notes", "critical"}
+	writeActions := []string{
+		"install", "uninstall", "add_repository", "remove_repository", "refresh",
+		"toggle_beta", "set_version", "ignore", "acknowledge_critical",
+	}
+
+	for _, action := range readActions {
+		if classification.Actions[action] != CategoryRead {
+			t.Errorf("Marketplace action %q should be CategoryRead, got %q", action, classification.Actions[action])
+		}
+	}
+	for _, action := range writeActions {
+		if classification.Actions[action] != CategoryWrite {
+			t.Errorf("Marketplace action %q should be CategoryWrite, got %q", action, classification.Actions[action])
+		}
+	}
+	if got, want := len(classification.Actions), len(readActions)+len(writeActions); got != want {
+		t.Errorf("classified %d actions, want %d", got, want)
 	}
 }
 

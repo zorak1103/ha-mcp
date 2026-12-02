@@ -248,9 +248,25 @@ Correlation groups need events from at least 2 distinct entities, so correlation
 | `get_system_info` | Get Home Assistant system configuration (version, timezone, units, etc.)                   |
 | `get_datetime`    | Get current date/time in Home Assistant's configured timezone (optional timezone override) |
 
+### Marketplace Tools
+
+> **Note**: The Marketplace is built into Home Assistant 2026.11+ (Settings → Marketplace) and replaces HACS there. On earlier versions use the HACS tools below.
+
+| Tool                 | Description                                                                                                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `manage_marketplace` | Manage the Home Assistant Marketplace (actions: info, list, get, releases, release_notes, critical, install, uninstall, add_repository, remove_repository, refresh, toggle_beta, set_version, ignore, acknowledge_critical; format: natural/json for read actions) |
+
+**Key Features:**
+- **Read actions**: `info`, `list`, `get`, `releases`, `release_notes`, `critical`. `list` sends `category` to Home Assistant; `search`, `installed_only` and `pending_update` are applied client-side
+- **Write actions**: `install`, `uninstall`, `add_repository`, `remove_repository`, `refresh`, `toggle_beta`, `set_version`, `ignore`, `acknowledge_critical`
+- **Gates the tool never bypasses**: `install` and `add_repository` need the Marketplace warning accepted in the UI (Settings → Marketplace); `add_repository` also needs a GitHub connection. The tool never accepts the warning or connects GitHub itself
+- **Replacing built-in integrations**: installing a repository that replaces a built-in integration fails with `replaces_built_in` until re-run with `confirm_replace_built_in=true`. Set it only after the user has agreed to the replacement
+- **No Smart Wait**: every Marketplace write command answers only after the work is done, so there is no state to poll
+- **Output format**: `format=json` is supported for the read actions
+
 ### HACS Tools
 
-> **Note**: HACS (Home Assistant Community Store) is an optional third-party add-on. These tools will only work if HACS is installed.
+> **Note**: Deprecated, for Home Assistant before 2026.11 only: HACS (Home Assistant Community Store) is an optional third-party add-on and these tools only work if HACS is installed. On Home Assistant 2026.11+ HACS is replaced by the Marketplace; use `manage_marketplace`.
 
 | Tool          | Description                                                                                                                                                                                                 |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -357,7 +373,7 @@ Most tools support two output formats via the `format` parameter:
 - **`json`**: Structured JSON output for programmatic access. Read and list actions return one compact JSON document (no indentation, no prose before or after it) as the first text block, so it parses as-is; a warning about a degraded success (e.g. a dashboard created without its default layout, a `call_service` state change not confirmed in time) follows as a separate `WARNING: ...` text block. Most write actions answer in text whatever the format. Every tool's `format` description names the size limit below.
   - Example: `{"entity_id":"light.living_room","state":"on","attributes":{"brightness":204,...}}`
 
-**Tools with format support**: `analyze_entity`, `analyze_target`, `call_service` (with `format=json` an ordinary call reports confirmed state changes as a `state_changes` field, `[{"entity_id", "old_state", "new_state"}]`; response-type payloads are complete in JSON; natural output is bounded with an overflow note), `find_references`, `get_entity_dependencies`, `get_logbook`, `get_registry`, `get_state`, `manage_area`, `manage_automation`, `manage_blueprint`, `manage_calendar`, `manage_camera`, `manage_config_entry`, `manage_dashboard`, `manage_device`, `manage_entity`, `manage_floor`, `manage_hacs`, `manage_helper`, `manage_label`, `manage_person`, `manage_scene`, `manage_script`, `manage_statistics`, `manage_system_log`, `manage_tag`, `manage_todo`, `manage_trace`, `manage_update`, `manage_zone`, `query_devices`, `query_entities`
+**Tools with format support**: `analyze_entity`, `analyze_target`, `call_service` (with `format=json` an ordinary call reports confirmed state changes as a `state_changes` field, `[{"entity_id", "old_state", "new_state"}]`; response-type payloads are complete in JSON; natural output is bounded with an overflow note), `find_references`, `get_entity_dependencies`, `get_logbook`, `get_registry`, `get_state`, `manage_area`, `manage_automation`, `manage_blueprint`, `manage_calendar`, `manage_camera`, `manage_config_entry`, `manage_dashboard`, `manage_device`, `manage_entity`, `manage_floor`, `manage_hacs`, `manage_helper`, `manage_label`, `manage_marketplace`, `manage_person`, `manage_scene`, `manage_script`, `manage_statistics`, `manage_system_log`, `manage_tag`, `manage_todo`, `manage_trace`, `manage_update`, `manage_zone`, `query_devices`, `query_entities`
 
 ### JSON size fallback
 

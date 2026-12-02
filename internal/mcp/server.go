@@ -32,7 +32,7 @@ const (
 // serverInstructions contains the comprehensive server instructions sent to AI clients.
 const serverInstructions = `Home Assistant MCP Server - provides tools for managing and querying a Home Assistant instance.
 
-Manageable objects: entities, devices, automations, scripts, scenes, helpers (14 types including input_boolean, input_number, input_text, input_select, input_datetime, input_button, counter, timer, schedule, template sensors, threshold, derivative, integral, group), areas, floors, zones, labels, persons, tags, dashboards, media, config entries, HACS repositories.
+Manageable objects: entities, devices, automations, scripts, scenes, helpers (14 types including input_boolean, input_number, input_text, input_select, input_datetime, input_button, counter, timer, schedule, template sensors, threshold, derivative, integral, group), areas, floors, zones, labels, persons, tags, dashboards, media, config entries, Marketplace (formerly HACS) repositories.
 
 Query and analysis: entity state/history/statistics/presence/health, device health, logbook with correlation analysis, entity dependencies, automation coverage, target analysis (triggers/conditions/services), service discovery, system info, date/time, template rendering, config validation.
 
