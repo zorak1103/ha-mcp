@@ -4,6 +4,7 @@ package homeassistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ type mockClient struct {
 
 	configFileEntryExistsFn func(ctx context.Context, domain, configID string) (bool, error)
 	createHelperEntityFn    func(ctx context.Context, helper HelperConfig) (string, error)
+	getStateFn              func(ctx context.Context, entityID string) (*Entity, error)
 }
 
 func (m *mockClient) GetServices(ctx context.Context) ([]Service, error) {
@@ -216,6 +218,9 @@ func (m *mockClient) DeleteHelper(ctx context.Context, helperID string) error {
 // Stub implementations for remaining Client interface methods
 func (m *mockClient) GetStates(ctx context.Context) ([]Entity, error) { return nil, nil }
 func (m *mockClient) GetState(ctx context.Context, entityID string) (*Entity, error) {
+	if m.getStateFn != nil {
+		return m.getStateFn(ctx, entityID)
+	}
 	return nil, nil
 }
 func (m *mockClient) SetState(ctx context.Context, entityID string, state StateUpdate) (*Entity, error) {
@@ -473,6 +478,25 @@ func TestCachedClient_WaitForConnection_DelegatesToInner(t *testing.T) {
 	inner.err = nil
 	if err := cached.WaitForConnection(ctx); err != nil {
 		t.Errorf("WaitForConnection() with nil inner error = %v, want nil", err)
+	}
+}
+
+func TestCachedClient_GetState_PreservesErrEntityNotFound(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.CacheConfig{Enabled: true}
+	logger := logging.New(logging.LevelError)
+	inner := &mockClient{getStateFn: func(_ context.Context, entityID string) (*Entity, error) {
+		return nil, fmt.Errorf("%w: %s", ErrEntityNotFound, entityID)
+	}}
+
+	cached, ok := NewCachedClient(inner, cfg, logger).(*CachedClient)
+	if !ok {
+		t.Fatal("NewCachedClient did not return *CachedClient")
+	}
+	_, err := cached.GetState(context.Background(), "light.gone")
+	if !errors.Is(err, ErrEntityNotFound) {
+		t.Errorf("GetState() error = %v, want errors.Is ErrEntityNotFound", err)
 	}
 }
 

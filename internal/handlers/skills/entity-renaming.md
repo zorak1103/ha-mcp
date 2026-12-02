@@ -71,7 +71,7 @@ Home Assistant resolves what to display as the entity's friendly name in this or
 
 **Key traps:**
 
-- `manage_entity(name="")` **clears the registry override**, making HA fall back to the auto-slug — *not* the automation alias. If the alias was `"Morning Lights"` but the entity_id slug is `morning_lights_v2`, the display name will show `"Morning Lights V2"` after the clear.
+- `manage_entity(name="")` **clears the registry override** (stored as null), so HA shows the automation alias again. `icon=""` and `area_id=""` clear the same way.
 - `manage_automation(alias=...)` does **not** change the display name if a registry custom name exists. The registry name silently wins.
 - When renaming with `new_entity_id`, always set `name=` **in the same call** to avoid the auto-slug flashing as the display name in the window between the rename and a separate name update.
 

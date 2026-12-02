@@ -283,7 +283,7 @@ func TestConfigEntryHandlers_HandleDeleteConfigEntry(t *testing.T) {
 					}, nil
 				}
 				m.GetStateFn = func(_ context.Context, _ string) (*homeassistant.Entity, error) {
-					return nil, errors.New("not found")
+					return nil, homeassistant.ErrEntityNotFound
 				}
 				m.DeleteConfigEntryFn = func(_ context.Context, entryID string) (bool, error) {
 					if entryID != "abc123" {
@@ -354,7 +354,7 @@ func TestConfigEntryHandlers_HandleDeleteConfigEntry(t *testing.T) {
 					return nil, errors.New("registry unavailable")
 				}
 				m.GetStateFn = func(_ context.Context, _ string) (*homeassistant.Entity, error) {
-					return nil, errors.New("not found")
+					return nil, homeassistant.ErrEntityNotFound
 				}
 				m.DeleteConfigEntryFn = func(_ context.Context, _ string) (bool, error) {
 					return false, nil

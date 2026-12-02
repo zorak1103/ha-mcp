@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -168,10 +169,10 @@ func (m *mockScriptClient) GetState(ctx context.Context, entityID string) (*home
 	// Non-script entities (e.g., light.x in call_service data) are not tracked by this mock.
 	// Returning not-found prevents snapshotEntities from capturing them for waitForStateChanges.
 	if !strings.HasPrefix(entityID, "script.") {
-		return nil, errors.New("entity not found")
+		return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
 	}
 	if m.entityDeleted {
-		return nil, errors.New("entity not found")
+		return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
 	}
 	return &homeassistant.Entity{
 		EntityID:   entityID,
@@ -2013,7 +2014,7 @@ func TestScriptHandlers_CallService_Target(t *testing.T) {
 			},
 			getStateFn: func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
 				*stateIDs = append(*stateIDs, entityID)
-				return nil, errors.New("entity not found")
+				return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
 			},
 		}
 	}
@@ -2117,7 +2118,7 @@ func TestScriptHandlers_CallService_DataType(t *testing.T) {
 				return nil, nil
 			},
 			getStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
-				return nil, errors.New("entity not found")
+				return nil, homeassistant.ErrEntityNotFound
 			},
 		}
 	}

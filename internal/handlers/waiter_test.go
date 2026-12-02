@@ -212,7 +212,7 @@ func TestWaitForEntityDisappear_Integration(t *testing.T) {
 			if n < 4 {
 				return &homeassistant.Entity{EntityID: "light.x"}, nil
 			}
-			return nil, errors.New("not found")
+			return nil, homeassistant.ErrEntityNotFound
 		},
 	}
 

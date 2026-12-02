@@ -23,8 +23,12 @@ const poolConnectBound = 2 * defaultRequestTimeout
 
 // ClientPool manages a pool of Home Assistant clients, one per token.
 // It provides thread-safe access to clients and automatic cleanup of idle connections.
-// Pool dials run outside mu, one per token (singleflight); each waiter gives up
-// at its own deadline, and a dial whose first caller left is still pooled.
+// No network I/O runs under mu: under mu the pool only adds and removes map
+// entries. Pool dials run outside mu, one per token (singleflight); each waiter
+// gives up at its own deadline, and a dial whose first caller left is still
+// pooled. A removed client (unusable, evicted, idle, or the loser of a dial
+// race) is closed in a background goroutine tracked by pending. Dials are
+// tracked by pending too, and Close cuts them via lifeCtx.
 type ClientPool struct {
 	baseURL      string
 	restConfig   *RESTClientConfig
@@ -35,10 +39,19 @@ type ClientPool struct {
 	closed       bool // guarded by mu; set by Close, never reset
 	connectGroup singleflight.Group
 	maxIdle      time.Duration
-	maxSize      int // 0 = unlimited
-	stopCh       chan struct{}
-	wg           sync.WaitGroup
-	logger       *logging.Logger
+	// maxSize caps pooled entries (0 = unlimited); a client being closed in
+	// the background still holds its socket for up to one close handshake.
+	maxSize int
+	stopCh  chan struct{}
+	wg      sync.WaitGroup
+	// pending tracks background closes and in-flight dials. Invariant:
+	// pending.Add only with mu held and closed == false, so Close's
+	// pending.Wait (after it sets closed) never races a new Add.
+	pending sync.WaitGroup
+	// lifeCtx ends when Close starts; it cancels every in-flight dial.
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+	logger     *logging.Logger
 }
 
 // pooledClient wraps a Client with last-used timestamp for idle cleanup.
@@ -98,6 +111,7 @@ func NewClientPoolWithFullConfig(baseURL string, maxIdle time.Duration, maxSize 
 		logger = logging.New(logging.LevelInfo)
 	}
 
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	p := &ClientPool{
 		baseURL:     baseURL,
 		restConfig:  restConfig,
@@ -106,6 +120,8 @@ func NewClientPoolWithFullConfig(baseURL string, maxIdle time.Duration, maxSize 
 		maxIdle:     maxIdle,
 		maxSize:     maxSize,
 		stopCh:      make(chan struct{}),
+		lifeCtx:     lifeCtx,
+		lifeCancel:  lifeCancel,
 		logger:      logger,
 	}
 	for _, opt := range opts {
@@ -147,8 +163,8 @@ func (p *ClientPool) GetOrCreate(ctx context.Context, token string) (Client, err
 }
 
 // pooled returns the usable pooled client for token (ok = true) and bumps its
-// lastUsed. An unusable entry is closed and removed (ok = false). It returns
-// errPoolClosed once Close has been called.
+// lastUsed. An unusable entry is removed and closed in the background
+// (ok = false). It returns errPoolClosed once Close has been called.
 func (p *ClientPool) pooled(token string) (client Client, ok bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -162,8 +178,8 @@ func (p *ClientPool) pooled(token string) (client Client, ok bool, err error) {
 	}
 	if !isClientUsable(pc.client) {
 		p.logger.Debug("Removing unusable client from pool", "tokenHash", hashToken(token))
-		_ = CloseClient(pc.client)
 		delete(p.clients, token)
+		p.closeInBackground(hashToken(token), pc.client)
 		return nil, false, nil
 	}
 	pc.lastUsed = time.Now()
@@ -172,41 +188,47 @@ func (p *ClientPool) pooled(token string) (client Client, ok bool, err error) {
 }
 
 // connect dials a new client for token without holding mu, then inserts it.
-// The dial is detached from ctx's cancellation (bounded by poolConnectBound),
-// so a client whose first caller left is still pooled. A client that arrives
-// after Close is closed instead of pooled.
+// The dial is registered in pending (beginDial) and does not start once Close
+// has been called. A client that arrives after Close is closed here, still
+// inside the tracked dial, instead of pooled. Clients it displaces (an
+// unusable entry, the LRU victim, or its own client when a usable entry won)
+// are closed in the background.
 func (p *ClientPool) connect(ctx context.Context, token string) (Client, error) {
-	tokenHash := hashToken(token)
-	dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poolConnectBound)
-	defer cancel()
+	if !p.beginDial() {
+		return nil, errPoolClosed
+	}
+	defer p.pending.Done()
 
-	p.logger.Info("Creating new client for pool", "tokenHash", tokenHash)
-	client, err := NewClientWithOptions(dialCtx, p.baseURL, token, p.clientOptions())
+	client, err := p.dial(ctx, token)
 	if err != nil {
-		p.logger.Error("Failed to create client", "tokenHash", tokenHash, "error", err)
 		return nil, err
 	}
+	tokenHash := hashToken(token)
 
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		_ = CloseClient(client)
+		if err := CloseClient(client); err != nil {
+			p.logger.Warn("Error closing client", "tokenHash", tokenHash, "error", err)
+		}
 		return nil, errPoolClosed
 	}
 	if pc, exists := p.clients[token]; exists && isClientUsable(pc.client) {
 		pc.lastUsed = time.Now()
 		existing := pc.client
+		p.closeInBackground(tokenHash, client)
 		p.mu.Unlock()
-		_ = CloseClient(client)
 		return existing, nil
 	} else if exists {
-		// Close and drop the unusable entry first: it must not leak, and it
-		// must not count toward maxSize, since this insert replaces it.
-		_ = CloseClient(pc.client)
+		// Drop the unusable entry first: it must not leak, and it must not
+		// count toward maxSize, since this insert replaces it.
 		delete(p.clients, token)
+		p.closeInBackground(tokenHash, pc.client)
 	}
 	if p.maxSize > 0 && len(p.clients) >= p.maxSize {
-		p.evictLRU()
+		if victim, victimHash := p.evictLRU(); victim != nil {
+			p.closeInBackground(victimHash, victim)
+		}
 	}
 	p.clients[token] = &pooledClient{client: client, lastUsed: time.Now()}
 	size := len(p.clients)
@@ -214,6 +236,42 @@ func (p *ClientPool) connect(ctx context.Context, token string) (Client, error) 
 
 	p.logger.Debug("Client added to pool", "tokenHash", tokenHash, "poolSize", size)
 	return client, nil
+}
+
+// beginDial registers a dial in pending. It reports false once Close has
+// been called; the dial must then not start.
+func (p *ClientPool) beginDial() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	p.pending.Add(1)
+	return true
+}
+
+// dial creates a connected client for token. The dial is detached from ctx's
+// cancellation (bounded by poolConnectBound), so a client whose first caller
+// left is still pooled, but Close cuts it via lifeCtx: a dial that fails once
+// Close has started returns errPoolClosed.
+func (p *ClientPool) dial(ctx context.Context, token string) (Client, error) {
+	dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poolConnectBound)
+	defer cancel()
+	stop := context.AfterFunc(p.lifeCtx, cancel)
+	defer stop()
+
+	tokenHash := hashToken(token)
+	p.logger.Info("Creating new client for pool", "tokenHash", tokenHash)
+	client, err := NewClientWithOptions(dialCtx, p.baseURL, token, p.clientOptions())
+	if err == nil {
+		return client, nil
+	}
+	if p.lifeCtx.Err() != nil {
+		p.logger.Debug("Pool dial canceled by Close", "tokenHash", tokenHash, "error", err)
+		return nil, errPoolClosed
+	}
+	p.logger.Error("Failed to create client", "tokenHash", tokenHash, "error", err)
+	return nil, err
 }
 
 // clientOptions returns the options used to create every client in this pool.
@@ -226,9 +284,11 @@ func (p *ClientPool) clientOptions() ClientOptions {
 	}
 }
 
-// evictLRU removes the least-recently-used client from the pool.
+// evictLRU removes the least-recently-used client from the pool and returns
+// it with its token hash (nil when the pool is empty). It closes nothing: the
+// caller closes the victim outside the lock (closeInBackground).
 // Must be called with p.mu write lock held.
-func (p *ClientPool) evictLRU() {
+func (p *ClientPool) evictLRU() (Client, string) {
 	var oldestToken string
 	var oldestTime time.Time
 	for token, pc := range p.clients {
@@ -238,36 +298,77 @@ func (p *ClientPool) evictLRU() {
 	}
 	if oldestToken != "" {
 		p.logger.Info("Evicting LRU client from pool", "tokenHash", hashToken(oldestToken), "idleFor", time.Since(oldestTime))
-		_ = CloseClient(p.clients[oldestToken].client)
+		victim := p.clients[oldestToken].client
 		delete(p.clients, oldestToken)
+		return victim, hashToken(oldestToken)
 	}
+	return nil, ""
 }
 
-// Close closes all pooled clients and stops the cleanup goroutine. The pool
-// stays closed: later GetOrCreate calls return errPoolClosed, and a dial still
-// in flight closes its client instead of pooling it.
+// closeInBackground closes the client in its own goroutine, tracked by
+// p.pending so Close can wait for it. A close error is logged at Warn with the
+// client's token hash.
+// Must be called with p.mu write lock held and !p.closed (the pending.Add
+// invariant).
+func (p *ClientPool) closeInBackground(tokenHash string, client Client) {
+	p.pending.Add(1)
+	go func() {
+		defer p.pending.Done()
+		if err := CloseClient(client); err != nil {
+			p.logger.Warn("Error closing client", "tokenHash", tokenHash, "error", err)
+		}
+	}()
+}
+
+// Close cancels in-flight dials, stops the cleanup goroutine, closes all
+// pooled clients in parallel, and waits for the dials and background closes
+// to finish, so no pool-owned socket is open when it returns. It returns the
+// joined close errors of the pooled clients (background close errors are
+// only logged). The pool stays closed: later GetOrCreate calls return
+// errPoolClosed, and a dial still in flight returns errPoolClosed and closes
+// its client instead of pooling it.
 func (p *ClientPool) Close() error {
+	p.lifeCancel()
 	close(p.stopCh)
 	p.wg.Wait()
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	p.closed = true
-	p.logger.Info("Closing client pool", "clientCount", len(p.clients))
+	owned := p.clients
+	p.clients = make(map[string]*pooledClient)
+	p.mu.Unlock()
 
-	var lastErr error
-	for token, pc := range p.clients {
-		p.logger.Debug("Closing pooled client", "tokenHash", hashToken(token))
-		if err := CloseClient(pc.client); err != nil {
-			p.logger.Warn("Error closing client", "tokenHash", hashToken(token), "error", err)
-			lastErr = err
-		}
-		delete(p.clients, token)
-	}
+	p.logger.Info("Closing client pool", "clientCount", len(owned))
+	err := p.closeAll(owned)
+	// closed is set, so no new pending.Add can race this Wait.
+	p.pending.Wait()
 
 	p.logger.Debug("Client pool closed")
-	return lastErr
+	return err
+}
+
+// closeAll closes the given clients in parallel and returns their close
+// errors joined.
+func (p *ClientPool) closeAll(owned map[string]*pooledClient) error {
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	for token, pc := range owned {
+		wg.Go(func() {
+			tokenHash := hashToken(token)
+			p.logger.Debug("Closing pooled client", "tokenHash", tokenHash)
+			if err := CloseClient(pc.client); err != nil {
+				p.logger.Warn("Error closing client", "tokenHash", tokenHash, "error", err)
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // cleanupLoop periodically removes idle clients from the pool.
@@ -287,18 +388,22 @@ func (p *ClientPool) cleanupLoop() {
 	}
 }
 
-// cleanupIdleClients removes clients that haven't been used within maxIdle duration.
+// cleanupIdleClients removes clients that haven't been used within maxIdle
+// duration and closes them in the background.
 func (p *ClientPool) cleanupIdleClients() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if p.closed {
+		return
+	}
 	now := time.Now()
 	removedCount := 0
 	for token, pc := range p.clients {
 		if now.Sub(pc.lastUsed) > p.maxIdle {
 			p.logger.Debug("Removing idle client", "tokenHash", hashToken(token), "idleFor", now.Sub(pc.lastUsed))
-			_ = CloseClient(pc.client)
 			delete(p.clients, token)
+			p.closeInBackground(hashToken(token), pc.client)
 			removedCount++
 		}
 	}

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -92,7 +93,7 @@ func (m *mockSceneClient) GetState(ctx context.Context, entityID string) (*homea
 		return m.getStateFn(ctx, entityID)
 	}
 	if m.entityDeleted {
-		return nil, errors.New("entity not found")
+		return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
 	}
 	return &homeassistant.Entity{
 		EntityID:   entityID,
