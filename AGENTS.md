@@ -146,7 +146,7 @@ Automation/script/scene handlers must use the `normalize*ID(input)` helpers, whi
 
 ### Tool Behaviors
 
-Consolidated action-based tools, label/alias array mode, JSON Patch (RFC 6902) + semantic patch, access control and tool filtering, and post-mutation Smart Wait: `docs/agents/tool-behaviors.md`. Two rules apply everywhere: all `manage_*` CRUD tools support Smart Wait (a timeout appends a warning, never an error), and a patch is atomic (if any operation fails, the config is not modified).
+Consolidated action-based tools, label/alias array mode, JSON Patch (RFC 6902) + semantic patch, access control and tool filtering, and post-mutation Smart Wait: `docs/agents/tool-behaviors.md`. Two rules apply everywhere: all `manage_*` CRUD tools support Smart Wait (a timeout appends a warning, never an error; except `manage_marketplace` and `manage_hacs`, whose write commands answer only after the work is done, so there is nothing to poll), and a patch is atomic (if any operation fails, the config is not modified).
 
 ### Configuration Priority
 
