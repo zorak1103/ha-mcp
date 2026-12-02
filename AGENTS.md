@@ -110,6 +110,7 @@ AI Client (Claude, Cline)
 - `config_loader.go` → `ConfigLoader`: shared per-client, in-flight-only config loads for automations/scripts/dashboards/template-helper options, with a load deadline that ends before the starting caller's (`loadBudget`); used by `analyze_entity` and `find_references`
 - `config_search.go` → shared cross-config search primitives: `collectMatchPaths` (generalized, predicate-based version of `collectEntityPaths`), `scanDashboardConfig` (recursive dashboard view/card/chip walker), `scanHelperTemplates` (template-helper `state`/`availability` Jinja scanner). Used by `analyze_entity`'s dashboard/helper-template coverage, `find_references.go`, and `manage_dashboard action=find`. `find_references.go` → `find_references` tool (cross-config search across automations/scripts/scenes/dashboards/helper templates, `match_mode`: substring default/exact, `types` filter)
 - `arg_applicability.go` → `parseModeArg` + `rejectInapplicableArgs` (mode/type-specific argument rejection, used by `get_logbook`, `query_entities`, `get_registry`); `entity_id_args.go` → strict entity-ID list parsing (`parseEntityIDOrIDs`, `parseStrictEntityIDList`, `parseNonEmptyStringArray`) shared by `get_logbook` and `analyze_target`
+- `marketplace.go`, `marketplace_write.go`, `marketplace_format.go`, `marketplace_errors.go` → `manage_marketplace` (HA 2026.11+ Marketplace; successor of the deprecated `manage_hacs`)
 - `entities_consolidated.go` → `query_entities`; `devices_consolidated.go` → `query_devices`
 - `targets_consolidated.go` → `analyze_target`; `registry_consolidated.go` → `get_registry`
 - `entities_manage.go` → `manage_entity`; `devices_manage.go` → `manage_device`; `devices_delete.go` → its delete path (pre-flight removal check, orphan report, `dry_run` plan)
@@ -139,7 +140,7 @@ Helper-specific patterns (create-then-update for immutable entity IDs, the schem
 
 ### Home Assistant Client Interface
 
-The `homeassistant.Client` interface abstracts all HA operations. `HybridClient` routes to WebSocket (helpers, state queries, service calls, registries, config entries, HACS) or REST (automation/script/scene create/update/delete, template rendering, logbook, config validation); `CachedClient` is an optional caching layer; transient failures are retried (`retry.go`).
+The `homeassistant.Client` interface abstracts all HA operations. `HybridClient` routes to WebSocket (helpers, state queries, service calls, registries, config entries, HACS, Marketplace) or REST (automation/script/scene create/update/delete, template rendering, logbook, config validation); `CachedClient` is an optional caching layer; transient failures are retried (`retry.go`).
 
 Automation/script/scene handlers must use the `normalize*ID(input)` helpers, which return `(entityID, configID)`: the entity ID (with prefix) is for WebSocket operations, the bare config ID for REST. Routing, retry rules, the cache, ID normalization and the script client method ID asymmetry: `docs/agents/client-interface.md`.
 

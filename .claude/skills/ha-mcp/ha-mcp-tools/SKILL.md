@@ -46,7 +46,8 @@ description: "Use when choosing which ha-mcp tool or action to call. Examples: \
 | Validate configuration.yaml                          | `validate_config`                                                      |
 | Manage a dashboard (create / edit / view)            | `manage_dashboard`                                                     |
 | Locate content in a large dashboard (avoid size-limit errors) | `manage_dashboard` action=find search=&lt;string/entity_id&gt;   |
-| Install / uninstall a HACS add-on                    | `manage_hacs` action=download/uninstall                                |
+| Install / uninstall a community repository           | `manage_marketplace` action=install/uninstall (HA 2026.11+)            |
+| Install / uninstall a HACS add-on                    | `manage_hacs` action=download/uninstall (HA < 2026.11)                 |
 | View automation / script execution trace             | `manage_trace` action=list/get, list automation_id=&lt;id&gt;          |
 | Read an automation's newest trace in one call        | `manage_trace` action=get automation_id=&lt;id&gt; (run_id optional)   |
 | Import a blueprint                                   | `manage_blueprint` action=import                                       |
@@ -60,36 +61,37 @@ description: "Use when choosing which ha-mcp tool or action to call. Examples: \
 
 ## Consolidated Tool Action Reference
 
-| Tool                  | Read Actions                                     | Write Actions                                   |
-| --------------------- | ------------------------------------------------ | ----------------------------------------------- |
-| `manage_automation`   | list, get, coverage                              | create, update, delete, toggle, trigger, patch  |
-| `manage_script`       | list, get                                        | create, update, delete, execute, patch          |
-| `manage_scene`        | list, get                                        | create, update, delete, activate, patch         |
-| `manage_helper`       | list, get_details                                | create, update, delete                          |
-| `manage_dashboard`    | list, get, find                                  | create, update, delete, patch                   |
-| `manage_area`         | list, get                                        | create, update, delete                          |
-| `manage_entity`       | get                                              | update, delete                                  |
-| `manage_device`       | get                                              | update, delete                                  |
-| `manage_label`        | list, get                                        | create, update, delete                          |
-| `manage_floor`        | list, get                                        | create, update, delete                          |
-| `manage_zone`         | list, get                                        | create, update, delete                          |
-| `manage_person`       | list, get                                        | create, update, delete                          |
-| `manage_tag`          | list, get                                        | create, update, delete                          |
-| `manage_config_entry` | list, get                                        | delete (removes entry + its devices/entities)   |
-| `manage_hacs`         | info, list, get, releases, release_notes, critical | download, uninstall, add_repository, remove_repository, refresh, toggle_beta |
-| `manage_trace`        | list, get, debug                                 | (none — read-only)                              |
-| `manage_blueprint`    | list                                             | import                                          |
-| `manage_update`       | list, release_notes                              | install, skip                                   |
-| `manage_todo`         | list, get_items                                  | add_item, update_item, remove_item              |
-| `manage_calendar`     | list, get_events                                 | create_event, delete_event                      |
-| `manage_system_log`   | list                                             | clear                                           |
-| `manage_statistics`   | list, validate                                   | clear                                           |
-| `get_skill`           | list, read                                       | (none — read-only)                              |
-| `query_entities`      | current, history, statistics, domains, presence, health | (none)                                   |
-| `query_devices`       | health                                           | (none)                                          |
-| `analyze_target`      | all, triggers, conditions, services, entities    | (none)                                          |
-| `get_logbook`         | entries, correlation                             | (none)                                          |
-| `helper_action`       | (contextual)                                     | toggle, set, increment, decrement, reset, calibrate, start, pause, cancel, finish, change, press, select, set_options, reload, add_entities, remove_entities |
+| Tool                       | Read Actions                                            | Write Actions                                                                                                                                                |
+| -------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `manage_automation`        | list, get, coverage                                     | create, update, delete, toggle, trigger, patch                                                                                                               |
+| `manage_script`            | list, get                                               | create, update, delete, execute, patch                                                                                                                       |
+| `manage_scene`             | list, get                                               | create, update, delete, activate, patch                                                                                                                      |
+| `manage_helper`            | list, get_details                                       | create, update, delete                                                                                                                                       |
+| `manage_dashboard`         | list, get, find                                         | create, update, delete, patch                                                                                                                                |
+| `manage_area`              | list, get                                               | create, update, delete                                                                                                                                       |
+| `manage_entity`            | get                                                     | update, delete                                                                                                                                               |
+| `manage_device`            | get                                                     | update, delete                                                                                                                                               |
+| `manage_label`             | list, get                                               | create, update, delete                                                                                                                                       |
+| `manage_floor`             | list, get                                               | create, update, delete                                                                                                                                       |
+| `manage_zone`              | list, get                                               | create, update, delete                                                                                                                                       |
+| `manage_person`            | list, get                                               | create, update, delete                                                                                                                                       |
+| `manage_tag`               | list, get                                               | create, update, delete                                                                                                                                       |
+| `manage_config_entry`      | list, get                                               | delete (removes entry + its devices/entities)                                                                                                                |
+| `manage_marketplace`       | info, list, get, releases, release_notes, critical      | install, uninstall, add_repository, remove_repository, refresh, toggle_beta, set_version, ignore, acknowledge_critical                                       |
+| `manage_hacs` (deprecated) | info, list, get, releases, release_notes, critical      | download, uninstall, add_repository, remove_repository, refresh, toggle_beta                                                                                 |
+| `manage_trace`             | list, get, debug                                        | (none — read-only)                                                                                                                                           |
+| `manage_blueprint`         | list                                                    | import                                                                                                                                                       |
+| `manage_update`            | list, release_notes                                     | install, skip                                                                                                                                                |
+| `manage_todo`              | list, get_items                                         | add_item, update_item, remove_item                                                                                                                           |
+| `manage_calendar`          | list, get_events                                        | create_event, delete_event                                                                                                                                   |
+| `manage_system_log`        | list                                                    | clear                                                                                                                                                        |
+| `manage_statistics`        | list, validate                                          | clear                                                                                                                                                        |
+| `get_skill`                | list, read                                              | (none — read-only)                                                                                                                                           |
+| `query_entities`           | current, history, statistics, domains, presence, health | (none)                                                                                                                                                       |
+| `query_devices`            | health                                                  | (none)                                                                                                                                                       |
+| `analyze_target`           | all, triggers, conditions, services, entities           | (none)                                                                                                                                                       |
+| `get_logbook`              | entries, correlation                                    | (none)                                                                                                                                                       |
+| `helper_action`            | (contextual)                                            | toggle, set, increment, decrement, reset, calibrate, start, pause, cancel, finish, change, press, select, set_options, reload, add_entities, remove_entities |
 
 `manage_helper`'s `update` action documents exactly which fields each of the
 41 helper types accepts, generated from the `helperTypes` metadata table

@@ -12,7 +12,7 @@ The `homeassistant.Client` interface abstracts all HA operations. Implementation
   - Invalidates the registry caches after helper create/update/delete, automation/script/scene create/update/delete and every `CallService*` (unconditionally, even on error: the outcome of a failed write is unknown); the services and config caches are cleared only on WebSocket reconnect (`withReconnectInvalidation` in `factory.go`, wired into `WSClientConfig.OnReconnect` before `Connect`). Per-instance cache - pooled and default clients do not invalidate each other. User-facing coverage table: `docs/configuration.md` "Cache behavior"
 
 **API Routing:**
-- WebSocket: Helpers (`manage_helper`, `helper_action`), state queries, service calls, registry access, config entries, HACS (`manage_hacs`)
+- WebSocket: Helpers (`manage_helper`, `helper_action`), state queries, service calls, registry access, config entries, HACS (`manage_hacs`, deprecated), Marketplace (`manage_marketplace`)
 - REST: Automation/Script/Scene create/update/delete, template rendering, logbook, config validation
 
 **ID Normalization (Automations/Scripts/Scenes):**
