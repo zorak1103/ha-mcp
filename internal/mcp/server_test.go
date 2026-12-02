@@ -1249,6 +1249,44 @@ func TestServer_HandleToolsCall_SizeFallback(t *testing.T) {
 	})
 }
 
+func TestServer_ExecuteTool_SetsJSONBudget(t *testing.T) {
+	t.Parallel()
+
+	newBudgetServer := func() (*Server, *int) {
+		got := -1
+		registry := NewRegistry()
+		registry.RegisterTool(
+			Tool{Name: "budget_tool", InputSchema: paginatedFormatSchema()},
+			func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+				got = JSONResponseBudgetFromContext(ctx)
+				return &ToolsCallResult{Content: []ContentBlock{NewTextContent("ok")}}, nil
+			},
+		)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["budget_tool"] = ToolClassification{PureCategory: CategoryRead}
+		return s, &got
+	}
+
+	t.Run("default limit", func(t *testing.T) {
+		t.Parallel()
+		s, got := newBudgetServer()
+		callToolForTest(t, s, "budget_tool", map[string]any{})
+		if *got != DefaultMaxJSONResponseBytes {
+			t.Errorf("budget = %d, want %d", *got, DefaultMaxJSONResponseBytes)
+		}
+	})
+
+	t.Run("limit off", func(t *testing.T) {
+		t.Parallel()
+		s, got := newBudgetServer()
+		s.SetMaxJSONResponseBytes(0)
+		callToolForTest(t, s, "budget_tool", map[string]any{})
+		if *got != 0 {
+			t.Errorf("budget = %d, want 0", *got)
+		}
+	})
+}
+
 func TestServer_SetMaxJSONResponseBytes(t *testing.T) {
 	t.Parallel()
 

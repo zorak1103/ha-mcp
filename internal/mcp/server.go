@@ -538,6 +538,7 @@ func (s *Server) handleToolsCall(ctx context.Context, req *Request, r *http.Requ
 // both share one deadline.
 func (s *Server) executeTool(ctx context.Context, req *Request, client homeassistant.Client, handler ToolHandler, params ToolsCallParams) *Response {
 	ctx = context.WithValue(ctx, waitContextKey{}, s.waitConfig)
+	ctx = WithJSONResponseBudget(ctx, s.maxJSONResponseBytes)
 	ctx = WithArgumentOrder(ctx, s.captureArgumentOrder(req.Params))
 	result, err := handler(ctx, client, params.Arguments)
 	if err != nil {

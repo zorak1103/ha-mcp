@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -91,6 +92,23 @@ func naturalRerunFailureCause(result *ToolsCallResult, err error) string {
 		return "error result"
 	}
 	return ""
+}
+
+// jsonBudgetContextKey is the context key of the format=json byte budget.
+type jsonBudgetContextKey struct{}
+
+// WithJSONResponseBudget returns ctx carrying the format=json byte budget n
+// (the server's JSON size limit); n <= 0 means no budget. executeTool sets it
+// for every call; a paginating handler shrinks its JSON page to fit it.
+func WithJSONResponseBudget(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, jsonBudgetContextKey{}, max(n, 0))
+}
+
+// JSONResponseBudgetFromContext returns the format=json byte budget set by
+// WithJSONResponseBudget, or 0 (no budget) when none is set.
+func JSONResponseBudgetFromContext(ctx context.Context) int {
+	n, _ := ctx.Value(jsonBudgetContextKey{}).(int)
+	return max(n, 0)
 }
 
 // isJSONDocument reports whether result's first content block is text holding

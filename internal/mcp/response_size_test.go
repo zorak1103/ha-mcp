@@ -1,9 +1,24 @@
 package mcp
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
+
+func TestJSONResponseBudgetContext(t *testing.T) {
+	t.Parallel()
+
+	if got := JSONResponseBudgetFromContext(context.Background()); got != 0 {
+		t.Errorf("unset budget = %d, want 0", got)
+	}
+	if got := JSONResponseBudgetFromContext(WithJSONResponseBudget(context.Background(), 2048)); got != 2048 {
+		t.Errorf("budget = %d, want 2048", got)
+	}
+	if got := JSONResponseBudgetFromContext(WithJSONResponseBudget(context.Background(), -5)); got != 0 {
+		t.Errorf("negative budget = %d, want 0", got)
+	}
+}
 
 func TestIsJSONDocument(t *testing.T) {
 	t.Parallel()
