@@ -52,6 +52,7 @@ var auditFileOwners = map[string][]string{
 	"floors.go":                           {"manage_floor"},
 	"hacs.go":                             {"manage_hacs"},
 	"marketplace.go":                      {"manage_marketplace"},
+	"marketplace_write.go":                {"manage_marketplace"},
 	"helpers_config_builders_extended.go": {"manage_helper", "helper_action"},
 	"helpers_consolidated.go":             {"manage_helper", "helper_action"},
 	"helpers_template_types.go":           {"manage_helper", "helper_action"},

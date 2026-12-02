@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -23,10 +24,15 @@ type marketplaceCall struct {
 type marketplaceMock struct {
 	responses map[string]any
 	calls     []marketplaceCall
+	// failWith, when set, makes every command fail with this error text.
+	failWith string
 }
 
 func (m *marketplaceMock) send(_ context.Context, cmd string, data map[string]any) (any, error) {
 	m.calls = append(m.calls, marketplaceCall{cmd: cmd, data: data})
+	if m.failWith != "" {
+		return nil, errors.New(m.failWith)
+	}
 	resp, ok := m.responses[cmd]
 	if !ok {
 		return nil, fmt.Errorf("unexpected command: %s", cmd)
@@ -39,6 +45,13 @@ func runMarketplace(t *testing.T, responses map[string]any, args map[string]any)
 	t.Helper()
 
 	m := &marketplaceMock{responses: responses}
+	return runMarketplaceWith(t, m, args), m
+}
+
+// runMarketplaceWith calls the handler against the given mock and returns the result.
+func runMarketplaceWith(t *testing.T, m *marketplaceMock, args map[string]any) *mcp.ToolsCallResult {
+	t.Helper()
+
 	client := &UniversalMockClient{SendHACSCommandFn: m.send}
 
 	result, err := NewMarketplaceHandlers().HandleManageMarketplace(context.Background(), client, args)
@@ -48,7 +61,7 @@ func runMarketplace(t *testing.T, responses map[string]any, args map[string]any)
 	if result == nil {
 		t.Fatal("handler returned nil result")
 	}
-	return result, m
+	return result
 }
 
 var marketplaceSampleRepos = []any{

@@ -156,6 +156,9 @@ func (h *MarketplaceHandlers) dispatch(
 	if result, ok := h.dispatchRead(ctx, client, action, args, format); ok {
 		return result
 	}
+	if result, ok := h.dispatchWrite(ctx, client, action, args); ok {
+		return result
+	}
 	return errorResult(fmt.Sprintf("invalid action: %s (valid: %s)", action, strings.Join(marketplaceActions, ", ")))
 }
 
