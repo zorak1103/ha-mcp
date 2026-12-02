@@ -201,12 +201,37 @@ func (h *ConsolidatedRegistryHandlers) handleEntities(
 		return errorResult(fmt.Sprintf("error parsing pagination parameters: %v", err)), nil
 	}
 
-	paginated := ApplyPagination(filtered, paginationParams)
-	var devices map[string]homeassistant.DeviceRegistryEntry
-	if formatStr, _ := args["format"].(string); formatter.ParseFormat(formatStr) == formatter.FormatNatural {
-		devices = deviceRegistryByID(ctx, client)
+	if formatStr, _ := args["format"].(string); formatter.ParseFormat(formatStr) == formatter.FormatJSON {
+		return formatEntitiesJSON(ctx, filtered, paginationParams, args)
 	}
-	return h.formatEntitiesResponse(ctx, paginated, args, devices)
+	paginated := ApplyPagination(filtered, paginationParams)
+	return h.formatEntitiesResponse(ctx, paginated, args, deviceRegistryByID(ctx, client))
+}
+
+// formatEntitiesJSON renders a JSON page of the entity registry, shrunk to
+// the context's JSON byte budget.
+func formatEntitiesJSON(
+	ctx context.Context,
+	filtered []homeassistant.EntityRegistryEntry,
+	params PaginationParams,
+	args map[string]any,
+) (*mcp.ToolsCallResult, error) {
+	verbose, _ := args["verbose"].(bool)
+	includeDisabled, _ := args["include_disabled"].(bool)
+	f := formatter.NewRegistryFormatter(formatter.FormatJSON)
+	render := func(page PaginatedResponse[homeassistant.EntityRegistryEntry]) ([]byte, error) {
+		opts := formatter.RegistryOptions{Verbose: verbose, IncludeDisabled: includeDisabled, Limit: page.Pagination.Limit}
+		output, err := f.FormatEntityRegistry(ctx, page.Items, opts)
+		if err != nil {
+			return nil, err
+		}
+		return []byte(buildPaginatedEntityRegistryResponse(page, output)), nil
+	}
+	_, out, err := ApplyBudgetedPagination(filtered, params, mcp.JSONResponseBudgetFromContext(ctx), render)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error formatting response: %v", err)), nil
+	}
+	return successResult(string(out)), nil
 }
 
 // deviceRegistryByID fetches the device registry keyed by device id, for entity
@@ -338,7 +363,6 @@ func (h *ConsolidatedRegistryHandlers) handleDevices(
 		return errorResult(fmt.Sprintf("error parsing pagination parameters: %v", err)), nil
 	}
 
-	paginated := ApplyPagination(filtered, paginationParams)
 	verbose, _ := args["verbose"].(bool)
 	includeDisabled, _ := args["include_disabled"].(bool)
 	includeEntities, _ := args["include_entities"].(bool)
@@ -356,25 +380,46 @@ func (h *ConsolidatedRegistryHandlers) handleDevices(
 		}
 	}
 
-	// Use formatter
-	f := formatter.NewRegistryFormatter(format)
 	opts := formatter.RegistryOptions{
 		Verbose:         verbose,
 		IncludeDisabled: includeDisabled,
 		Limit:           paginationParams.Limit,
 		EntityMap:       entityMap,
 	}
+	return formatDevicesResponse(ctx, filtered, paginationParams, format, opts)
+}
+
+// formatDevicesResponse renders a page of the device registry. A JSON page is
+// shrunk to the context's JSON byte budget; natural output is not budgeted.
+func formatDevicesResponse(
+	ctx context.Context,
+	filtered []homeassistant.DeviceRegistryEntry,
+	params PaginationParams,
+	format formatter.Format,
+	opts formatter.RegistryOptions,
+) (*mcp.ToolsCallResult, error) {
+	f := formatter.NewRegistryFormatter(format)
+	if format == formatter.FormatJSON {
+		render := func(page PaginatedResponse[homeassistant.DeviceRegistryEntry]) ([]byte, error) {
+			output, err := f.FormatDeviceRegistry(ctx, page.Items, opts)
+			if err != nil {
+				return nil, err
+			}
+			return buildPaginatedDeviceRegistryResponse(page, []byte(output)), nil
+		}
+		_, out, err := ApplyBudgetedPagination(filtered, params, mcp.JSONResponseBudgetFromContext(ctx), render)
+		if err != nil {
+			return errorResult(fmt.Sprintf("Error formatting response: %v", err)), nil
+		}
+		return successResult(string(out)), nil
+	}
+
+	paginated := ApplyPagination(filtered, params)
 	output, err := f.FormatDeviceRegistry(ctx, paginated.Items, opts)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting response: %v", err)), nil
 	}
-
-	response := buildDeviceRegistryResponse(paginated, output, format, verbose)
-	return &mcp.ToolsCallResult{
-		Content: []mcp.ContentBlock{
-			mcp.NewTextContent(response),
-		},
-	}, nil
+	return successResult(buildDeviceRegistryResponse(paginated, output, format, opts.Verbose)), nil
 }
 
 // buildDeviceRegistryResponse builds the final response string with pagination.

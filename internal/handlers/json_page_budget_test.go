@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,28 @@ import (
 
 // budgetCall runs a handler with args under ctx and returns its text.
 type budgetCall func(ctx context.Context, args map[string]any) (*mcp.ToolsCallResult, error)
+
+// budgetPage is what the budget test reads from a JSON page.
+type budgetPage struct {
+	ids     []string
+	hasMore bool
+	next    *string
+}
+
+// budgetPageParser reads a budgetPage from a tool's JSON text.
+type budgetPageParser func(t *testing.T, text string) budgetPage
+
+// paginationParser parses pages shaped {itemsKey: [...], "pagination": {...}}.
+func paginationParser(itemsKey, idKey string) budgetPageParser {
+	return func(t *testing.T, text string) budgetPage {
+		t.Helper()
+		ids, meta := budgetPageKeys(t, text, itemsKey, idKey)
+		if meta.Count != len(ids) {
+			t.Errorf("pagination.count = %d, items %d", meta.Count, len(ids))
+		}
+		return budgetPage{ids: ids, hasMore: meta.HasMore, next: meta.NextCursor}
+	}
+}
 
 // budgetPageKeys parses a JSON page: the id field of every element of
 // itemsKey, and the pagination block.
@@ -50,13 +73,13 @@ func budgetCallText(t *testing.T, call budgetCall, ctx context.Context, args map
 // assertJSONBudgetPage is the shared budget test: args request a JSON page of
 // all n items; with half the full size as budget, the page shrinks to fit,
 // keeps has_more and a cursor whose next page starts at the first item left out.
-func assertJSONBudgetPage(t *testing.T, call budgetCall, args map[string]any, n int, itemsKey, idKey string) {
+func assertJSONBudgetPage(t *testing.T, call budgetCall, args map[string]any, n int, parse budgetPageParser) {
 	t.Helper()
 
 	full := budgetCallText(t, call, context.Background(), args)
-	fullIDs, fullMeta := budgetPageKeys(t, full, itemsKey, idKey)
-	if len(fullIDs) != n || fullMeta.HasMore {
-		t.Fatalf("full page holds %d items (has_more %v), want all %d", len(fullIDs), fullMeta.HasMore, n)
+	fullPage := parse(t, full)
+	if len(fullPage.ids) != n || fullPage.hasMore {
+		t.Fatalf("full page holds %d items (has_more %v), want all %d", len(fullPage.ids), fullPage.hasMore, n)
 	}
 
 	budget := len(full) / 2
@@ -68,20 +91,21 @@ func assertJSONBudgetPage(t *testing.T, call budgetCall, args map[string]any, n 
 	if len(text) > budget {
 		t.Errorf("budgeted page is %d bytes, budget %d", len(text), budget)
 	}
-	ids, meta := budgetPageKeys(t, text, itemsKey, idKey)
-	if meta.Count < 1 || meta.Count >= n || len(ids) != meta.Count {
-		t.Fatalf("count = %d (items %d), want 1 <= count < %d", meta.Count, len(ids), n)
+	page := parse(t, text)
+	count := len(page.ids)
+	if count < 1 || count >= n {
+		t.Fatalf("count = %d, want 1 <= count < %d", count, n)
 	}
-	if !meta.HasMore || meta.NextCursor == nil {
-		t.Fatalf("pagination = %+v, want has_more and next_cursor", meta)
+	if !page.hasMore || page.next == nil {
+		t.Fatalf("page has_more=%v next=%v, want has_more and next_cursor", page.hasMore, page.next)
 	}
 
 	next := maps.Clone(args)
 	delete(next, "limit")
-	next["cursor"] = *meta.NextCursor
-	nextIDs, _ := budgetPageKeys(t, budgetCallText(t, call, ctx, next), itemsKey, idKey)
-	if len(nextIDs) == 0 || nextIDs[0] != fullIDs[meta.Count] {
-		t.Errorf("next page starts at %v, want %q (item %d)", nextIDs, fullIDs[meta.Count], meta.Count)
+	next["cursor"] = *page.next
+	nextPage := parse(t, budgetCallText(t, call, ctx, next))
+	if len(nextPage.ids) == 0 || nextPage.ids[0] != fullPage.ids[count] {
+		t.Errorf("next page starts at %v, want %q (item %d)", nextPage.ids, fullPage.ids[count], count)
 	}
 }
 
@@ -131,7 +155,7 @@ func TestAutomationList_JSONBudget(t *testing.T) {
 				return (&AutomationHandlers{}).handleManageAutomation(ctx, client, args)
 			}
 			args := map[string]any{"action": "list", "format": "json", "limit": float64(20), "verbose": verbose}
-			assertJSONBudgetPage(t, call, args, 20, "items", "entity_id")
+			assertJSONBudgetPage(t, call, args, 20, paginationParser("items", "entity_id"))
 		})
 	}
 }
@@ -185,7 +209,7 @@ func TestQueryEntitiesCurrent_JSONBudget(t *testing.T) {
 				return budgetStates(20), nil
 			}}
 			args := map[string]any{"mode": "current", "format": "json", "limit": float64(20), "verbose": verbose}
-			assertJSONBudgetPage(t, queryEntitiesCall(client), args, 20, "items", "entity_id")
+			assertJSONBudgetPage(t, queryEntitiesCall(client), args, 20, paginationParser("items", "entity_id"))
 		})
 	}
 }
@@ -217,7 +241,7 @@ func TestQueryEntitiesStatistics_JSONBudget(t *testing.T) {
 		return rows, nil
 	}}
 	args := map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}, "format": "json", "limit": float64(20)}
-	assertJSONBudgetPage(t, queryEntitiesCall(client), args, 20, "items", "start")
+	assertJSONBudgetPage(t, queryEntitiesCall(client), args, 20, paginationParser("items", "start"))
 }
 
 func TestGetLogbook_JSONBudget(t *testing.T) {
@@ -236,5 +260,156 @@ func TestGetLogbook_JSONBudget(t *testing.T) {
 		return NewLogbookHandlers().handleGetLogbook(ctx, client, args)
 	}
 	args := map[string]any{"start_time": "2024-01-15T00:00:00Z", "end_time": "2024-01-16T00:00:00Z", "limit": float64(20)}
-	assertJSONBudgetPage(t, call, args, 20, "entries", "when")
+	assertJSONBudgetPage(t, call, args, 20, paginationParser("entries", "when"))
+}
+
+func registryCall(client homeassistant.Client) budgetCall {
+	return func(ctx context.Context, args map[string]any) (*mcp.ToolsCallResult, error) {
+		return NewConsolidatedRegistryHandlers().handleGetRegistry(ctx, client, args)
+	}
+}
+
+func budgetRegistry(n int) ([]homeassistant.EntityRegistryEntry, []homeassistant.DeviceRegistryEntry) {
+	entities := make([]homeassistant.EntityRegistryEntry, n)
+	devices := make([]homeassistant.DeviceRegistryEntry, n)
+	for i := range n {
+		devices[i] = homeassistant.DeviceRegistryEntry{ID: fmt.Sprintf("d%03d", i), Name: budgetPad}
+		entities[i] = homeassistant.EntityRegistryEntry{
+			EntityID: fmt.Sprintf("sensor.s%03d", i), Platform: "demo", Name: budgetPad, DeviceID: devices[i].ID,
+		}
+	}
+	return entities, devices
+}
+
+func TestGetRegistryEntities_JSONBudget(t *testing.T) {
+	t.Parallel()
+
+	entities, devices := budgetRegistry(20)
+	client := &mockConsolidatedRegistryClient{entityRegistry: entities, deviceRegistry: devices}
+	args := map[string]any{"type": "entities", "format": "json", "limit": float64(20)}
+	assertJSONBudgetPage(t, registryCall(client), args, 20, paginationParser("items", "entity_id"))
+}
+
+func TestGetRegistryDevices_JSONBudget(t *testing.T) {
+	t.Parallel()
+
+	for _, includeEntities := range []bool{false, true} {
+		t.Run(fmt.Sprintf("include_entities=%v", includeEntities), func(t *testing.T) {
+			t.Parallel()
+			entities, devices := budgetRegistry(20)
+			client := &mockConsolidatedRegistryClient{entityRegistry: entities, deviceRegistry: devices}
+			args := map[string]any{"type": "devices", "format": "json", "limit": float64(20), "include_entities": includeEntities}
+			assertJSONBudgetPage(t, registryCall(client), args, 20, paginationParser("items", "id"))
+		})
+	}
+}
+
+func statisticsCall(client homeassistant.Client) budgetCall {
+	return func(ctx context.Context, args map[string]any) (*mcp.ToolsCallResult, error) {
+		return (&StatisticsHandlers{}).handleManageStatistics(ctx, client, args)
+	}
+}
+
+func budgetStatisticMetas(n int) []homeassistant.StatisticMeta {
+	metas := make([]homeassistant.StatisticMeta, n)
+	for i := range metas {
+		metas[i] = homeassistant.StatisticMeta{StatisticID: fmt.Sprintf("sensor.s%03d", i), Name: &budgetPad, Source: "recorder"}
+	}
+	return metas
+}
+
+// statisticListParser parses manage_statistics list JSON.
+func statisticListParser(t *testing.T, text string) budgetPage {
+	t.Helper()
+	var resp struct {
+		StatisticIDs []homeassistant.StatisticMeta `json:"statistic_ids"`
+		Returned     int                           `json:"returned"`
+		Truncated    bool                          `json:"truncated"`
+		NextCursor   *string                       `json:"next_cursor"`
+	}
+	if err := json.Unmarshal([]byte(text), &resp); err != nil {
+		t.Fatalf("list JSON: %v (%.200s)", err, text)
+	}
+	ids := make([]string, 0, len(resp.StatisticIDs))
+	for _, m := range resp.StatisticIDs {
+		ids = append(ids, m.StatisticID)
+	}
+	if resp.Returned != len(ids) {
+		t.Errorf("returned = %d, items %d", resp.Returned, len(ids))
+	}
+	return budgetPage{ids: ids, hasMore: resp.Truncated, next: resp.NextCursor}
+}
+
+// statisticValidateParser parses manage_statistics validate JSON; ids are
+// the issue map's keys in sorted order (the paging order).
+func statisticValidateParser(t *testing.T, text string) budgetPage {
+	t.Helper()
+	var resp struct {
+		Issues      map[string]json.RawMessage `json:"issues"`
+		TotalIDs    int                        `json:"total_ids"`
+		ReturnedIDs int                        `json:"returned_ids"`
+		Truncated   bool                       `json:"truncated"`
+		NextCursor  *string                    `json:"next_cursor"`
+	}
+	if err := json.Unmarshal([]byte(text), &resp); err != nil {
+		t.Fatalf("validate JSON: %v (%.200s)", err, text)
+	}
+	ids := slices.Sorted(maps.Keys(resp.Issues))
+	if resp.ReturnedIDs != len(ids) {
+		t.Errorf("returned_ids = %d, issue ids %d", resp.ReturnedIDs, len(ids))
+	}
+	if resp.Truncated && resp.ReturnedIDs >= resp.TotalIDs {
+		t.Errorf("truncated with returned_ids %d >= total_ids %d", resp.ReturnedIDs, resp.TotalIDs)
+	}
+	return budgetPage{ids: ids, hasMore: resp.Truncated, next: resp.NextCursor}
+}
+
+func TestManageStatisticsList_JSONBudget(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{ListStatisticIDsFn: func(context.Context, string) ([]homeassistant.StatisticMeta, error) {
+		return budgetStatisticMetas(20), nil
+	}}
+	args := map[string]any{"action": statActionList, "format": "json", "limit": float64(20)}
+	assertJSONBudgetPage(t, statisticsCall(client), args, 20, statisticListParser)
+}
+
+func TestManageStatisticsList_JSONBudget_DefaultLimit(t *testing.T) {
+	t.Parallel()
+
+	metas := budgetStatisticMetas(150)
+	client := &UniversalMockClient{ListStatisticIDsFn: func(context.Context, string) ([]homeassistant.StatisticMeta, error) {
+		return metas, nil
+	}}
+	call := statisticsCall(client)
+	tenPage := budgetCallText(t, call, context.Background(),
+		map[string]any{"action": statActionList, "format": "json", "limit": float64(10)})
+	budget := len(tenPage) + 50
+
+	text := budgetCallText(t, call, mcp.WithJSONResponseBudget(context.Background(), budget),
+		map[string]any{"action": statActionList, "format": "json"})
+	if len(text) > budget {
+		t.Errorf("default page is %d bytes, budget %d", len(text), budget)
+	}
+	page := statisticListParser(t, text)
+	if len(page.ids) != 10 || !page.hasMore || page.next == nil {
+		t.Errorf("default page: %d ids, truncated %v, cursor %v; want 10 ids with truncated and a cursor",
+			len(page.ids), page.hasMore, page.next)
+	}
+}
+
+func TestManageStatisticsValidate_JSONBudget(t *testing.T) {
+	t.Parallel()
+
+	issues := make(map[string][]homeassistant.StatisticValidationIssue, 20)
+	for i := range 20 {
+		issues[fmt.Sprintf("sensor.s%03d", i)] = []homeassistant.StatisticValidationIssue{
+			{Type: "no_state", Data: map[string]any{"statistic_id": budgetPad}},
+		}
+	}
+	client := &UniversalMockClient{ValidateStatisticsFn: func(context.Context) (map[string][]homeassistant.StatisticValidationIssue, error) {
+		return issues, nil
+	}}
+	args := map[string]any{"action": statActionValidate, "format": "json", "limit": float64(20)}
+	assertJSONBudgetPage(t, statisticsCall(client), args, 20, statisticValidateParser)
 }
