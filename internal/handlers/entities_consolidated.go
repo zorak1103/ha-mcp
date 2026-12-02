@@ -803,9 +803,9 @@ func (h *ConsolidatedEntityQueryHandlers) handleCurrent(
 
 	// JSON format (backward compatible), a page shrunk to the byte budget
 	render := func(page PaginatedResponse[homeassistant.Entity]) ([]byte, error) {
-		output, err := formatStatesOutput(page.Items, filterParams.verbose)
-		if err != nil {
-			return nil, err
+		output, formatErr := formatStatesOutput(page.Items, filterParams.verbose)
+		if formatErr != nil {
+			return nil, formatErr
 		}
 		return buildPaginatedStatesResponse(page, output), nil
 	}
@@ -1162,9 +1162,9 @@ func (h *ConsolidatedEntityQueryHandlers) handleStatistics(
 		if items == nil {
 			items = []homeassistant.StatisticsResult{} // an array, never null
 		}
-		result, err := json.Marshal(items)
-		if err != nil {
-			return nil, err
+		result, marshalErr := json.Marshal(items)
+		if marshalErr != nil {
+			return nil, marshalErr
 		}
 		return buildPaginatedStatisticsResponse(page, result), nil
 	}

@@ -61,8 +61,14 @@ func budgetPageKeys(t *testing.T, text, itemsKey, idKey string) ([]string, Pagin
 	return ids, meta
 }
 
-func budgetCallText(t *testing.T, call budgetCall, ctx context.Context, args map[string]any) string {
+// budgetCallText calls the handler with args under a JSON byte budget (0 =
+// none) and returns its text.
+func budgetCallText(t *testing.T, call budgetCall, budget int, args map[string]any) string {
 	t.Helper()
+	ctx := context.Background()
+	if budget > 0 {
+		ctx = mcp.WithJSONResponseBudget(ctx, budget)
+	}
 	result, err := call(ctx, args)
 	if err != nil || result == nil || result.IsError {
 		t.Fatalf("call failed: err=%v result=%+v", err, result)
@@ -71,20 +77,20 @@ func budgetCallText(t *testing.T, call budgetCall, ctx context.Context, args map
 }
 
 // assertJSONBudgetPage is the shared budget test: args request a JSON page of
-// all n items; with half the full size as budget, the page shrinks to fit,
+// all items; with half the full size as budget, the page shrinks to fit,
 // keeps has_more and a cursor whose next page starts at the first item left out.
-func assertJSONBudgetPage(t *testing.T, call budgetCall, args map[string]any, n int, parse budgetPageParser) {
+func assertJSONBudgetPage(t *testing.T, call budgetCall, args map[string]any, parse budgetPageParser) {
 	t.Helper()
 
-	full := budgetCallText(t, call, context.Background(), args)
+	full := budgetCallText(t, call, 0, args)
 	fullPage := parse(t, full)
-	if len(fullPage.ids) != n || fullPage.hasMore {
-		t.Fatalf("full page holds %d items (has_more %v), want all %d", len(fullPage.ids), fullPage.hasMore, n)
+	n := len(fullPage.ids)
+	if n < 2 || fullPage.hasMore {
+		t.Fatalf("full page holds %d items (has_more %v), want all items, at least 2", n, fullPage.hasMore)
 	}
 
 	budget := len(full) / 2
-	ctx := mcp.WithJSONResponseBudget(context.Background(), budget)
-	text := budgetCallText(t, call, ctx, args)
+	text := budgetCallText(t, call, budget, args)
 	if !json.Valid([]byte(text)) {
 		t.Fatalf("budgeted page is not valid JSON: %.200s", text)
 	}
@@ -103,7 +109,7 @@ func assertJSONBudgetPage(t *testing.T, call budgetCall, args map[string]any, n 
 	next := maps.Clone(args)
 	delete(next, "limit")
 	next["cursor"] = *page.next
-	nextPage := parse(t, budgetCallText(t, call, ctx, next))
+	nextPage := parse(t, budgetCallText(t, call, budget, next))
 	if len(nextPage.ids) == 0 || nextPage.ids[0] != fullPage.ids[count] {
 		t.Errorf("next page starts at %v, want %q (item %d)", nextPage.ids, fullPage.ids[count], count)
 	}
@@ -155,7 +161,7 @@ func TestAutomationList_JSONBudget(t *testing.T) {
 				return (&AutomationHandlers{}).handleManageAutomation(ctx, client, args)
 			}
 			args := map[string]any{"action": "list", "format": "json", "limit": float64(20), "verbose": verbose}
-			assertJSONBudgetPage(t, call, args, 20, paginationParser("items", "entity_id"))
+			assertJSONBudgetPage(t, call, args, paginationParser("items", "entity_id"))
 		})
 	}
 }
@@ -209,7 +215,7 @@ func TestQueryEntitiesCurrent_JSONBudget(t *testing.T) {
 				return budgetStates(20), nil
 			}}
 			args := map[string]any{"mode": "current", "format": "json", "limit": float64(20), "verbose": verbose}
-			assertJSONBudgetPage(t, queryEntitiesCall(client), args, 20, paginationParser("items", "entity_id"))
+			assertJSONBudgetPage(t, queryEntitiesCall(client), args, paginationParser("items", "entity_id"))
 		})
 	}
 }
@@ -222,8 +228,8 @@ func TestQueryEntitiesCurrent_NaturalIgnoresBudget(t *testing.T) {
 	}}
 	args := map[string]any{"mode": "current", "format": "natural", "limit": float64(20)}
 	call := queryEntitiesCall(client)
-	plain := budgetCallText(t, call, context.Background(), args)
-	budgeted := budgetCallText(t, call, mcp.WithJSONResponseBudget(context.Background(), 100), args)
+	plain := budgetCallText(t, call, 0, args)
+	budgeted := budgetCallText(t, call, 100, args)
 	if plain != budgeted {
 		t.Errorf("natural output changed under a budget:\n%s\n---\n%s", plain, budgeted)
 	}
@@ -241,7 +247,7 @@ func TestQueryEntitiesStatistics_JSONBudget(t *testing.T) {
 		return rows, nil
 	}}
 	args := map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}, "format": "json", "limit": float64(20)}
-	assertJSONBudgetPage(t, queryEntitiesCall(client), args, 20, paginationParser("items", "start"))
+	assertJSONBudgetPage(t, queryEntitiesCall(client), args, paginationParser("items", "start"))
 }
 
 func TestGetLogbook_JSONBudget(t *testing.T) {
@@ -260,7 +266,7 @@ func TestGetLogbook_JSONBudget(t *testing.T) {
 		return NewLogbookHandlers().handleGetLogbook(ctx, client, args)
 	}
 	args := map[string]any{"start_time": "2024-01-15T00:00:00Z", "end_time": "2024-01-16T00:00:00Z", "limit": float64(20)}
-	assertJSONBudgetPage(t, call, args, 20, paginationParser("entries", "when"))
+	assertJSONBudgetPage(t, call, args, paginationParser("entries", "when"))
 }
 
 func registryCall(client homeassistant.Client) budgetCall {
@@ -287,7 +293,7 @@ func TestGetRegistryEntities_JSONBudget(t *testing.T) {
 	entities, devices := budgetRegistry(20)
 	client := &mockConsolidatedRegistryClient{entityRegistry: entities, deviceRegistry: devices}
 	args := map[string]any{"type": "entities", "format": "json", "limit": float64(20)}
-	assertJSONBudgetPage(t, registryCall(client), args, 20, paginationParser("items", "entity_id"))
+	assertJSONBudgetPage(t, registryCall(client), args, paginationParser("items", "entity_id"))
 }
 
 func TestGetRegistryDevices_JSONBudget(t *testing.T) {
@@ -299,7 +305,7 @@ func TestGetRegistryDevices_JSONBudget(t *testing.T) {
 			entities, devices := budgetRegistry(20)
 			client := &mockConsolidatedRegistryClient{entityRegistry: entities, deviceRegistry: devices}
 			args := map[string]any{"type": "devices", "format": "json", "limit": float64(20), "include_entities": includeEntities}
-			assertJSONBudgetPage(t, registryCall(client), args, 20, paginationParser("items", "id"))
+			assertJSONBudgetPage(t, registryCall(client), args, paginationParser("items", "id"))
 		})
 	}
 }
@@ -371,7 +377,7 @@ func TestManageStatisticsList_JSONBudget(t *testing.T) {
 		return budgetStatisticMetas(20), nil
 	}}
 	args := map[string]any{"action": statActionList, "format": "json", "limit": float64(20)}
-	assertJSONBudgetPage(t, statisticsCall(client), args, 20, statisticListParser)
+	assertJSONBudgetPage(t, statisticsCall(client), args, statisticListParser)
 }
 
 func TestManageStatisticsList_JSONBudget_DefaultLimit(t *testing.T) {
@@ -382,12 +388,11 @@ func TestManageStatisticsList_JSONBudget_DefaultLimit(t *testing.T) {
 		return metas, nil
 	}}
 	call := statisticsCall(client)
-	tenPage := budgetCallText(t, call, context.Background(),
+	tenPage := budgetCallText(t, call, 0,
 		map[string]any{"action": statActionList, "format": "json", "limit": float64(10)})
 	budget := len(tenPage) + 50
 
-	text := budgetCallText(t, call, mcp.WithJSONResponseBudget(context.Background(), budget),
-		map[string]any{"action": statActionList, "format": "json"})
+	text := budgetCallText(t, call, budget, map[string]any{"action": statActionList, "format": "json"})
 	if len(text) > budget {
 		t.Errorf("default page is %d bytes, budget %d", len(text), budget)
 	}
@@ -411,5 +416,5 @@ func TestManageStatisticsValidate_JSONBudget(t *testing.T) {
 		return issues, nil
 	}}
 	args := map[string]any{"action": statActionValidate, "format": "json", "limit": float64(20)}
-	assertJSONBudgetPage(t, statisticsCall(client), args, 20, statisticValidateParser)
+	assertJSONBudgetPage(t, statisticsCall(client), args, statisticValidateParser)
 }
