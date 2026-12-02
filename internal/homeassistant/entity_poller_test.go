@@ -3,6 +3,7 @@ package homeassistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,10 +81,15 @@ func TestWaitForEntityAppear_ContextCancelled(t *testing.T) {
 	}
 }
 
+// errNotFound mimics GetState's answer for an entity without a state object.
+func errNotFound() error {
+	return fmt.Errorf("%w: light.living_room", ErrEntityNotFound)
+}
+
 func TestWaitForEntityDisappear_ImmediateGone(t *testing.T) {
-	// Entity not found on every poll — requires notFoundThreshold consecutive errors.
+	// Entity not found on every poll — requires notFoundThreshold consecutive not-found answers.
 	fn := func(context.Context, string) (*Entity, error) {
-		return nil, errors.New("not found")
+		return nil, errNotFound()
 	}
 
 	ok := WaitForEntityDisappear(context.Background(), fn, "light.living_room", fastConfig())
@@ -120,12 +126,59 @@ func TestWaitForEntityDisappear_DelayedGone(t *testing.T) {
 		if n < 5 {
 			return &Entity{EntityID: "light.living_room"}, nil
 		}
-		return nil, errors.New("not found")
+		return nil, errNotFound()
 	}
 
 	ok := WaitForEntityDisappear(context.Background(), fn, "light.living_room", fastConfig())
 	if !ok {
 		t.Fatal("expected entity to disappear after delay")
+	}
+}
+
+func TestWaitForEntityDisappear_TransportErrorsNeverConfirm(t *testing.T) {
+	fn := func(context.Context, string) (*Entity, error) {
+		return nil, errors.New("connection lost")
+	}
+
+	if WaitForEntityDisappear(context.Background(), fn, "light.living_room", fastConfig()) {
+		t.Fatal("transport errors must never confirm disappearance")
+	}
+}
+
+func TestWaitForEntityDisappear_TransportErrorDoesNotBreakStreak(t *testing.T) {
+	var callCount int32
+
+	fn := func(context.Context, string) (*Entity, error) {
+		switch atomic.AddInt32(&callCount, 1) {
+		case 1, 3:
+			return nil, errNotFound()
+		case 2:
+			return nil, errors.New("connection lost")
+		default:
+			return &Entity{EntityID: "light.living_room"}, nil
+		}
+	}
+
+	if !WaitForEntityDisappear(context.Background(), fn, "light.living_room", fastConfig()) {
+		t.Fatal("a transport error between two not-found answers must not reset the streak")
+	}
+}
+
+func TestWaitForEntityDisappear_FoundResetsStreak(t *testing.T) {
+	var callCount int32
+
+	fn := func(context.Context, string) (*Entity, error) {
+		switch atomic.AddInt32(&callCount, 1) {
+		case 1, 3:
+			return nil, errNotFound()
+		default:
+			return &Entity{EntityID: "light.living_room"}, nil
+		}
+	}
+
+	cfg := EntityPollerConfig{Timeout: 100 * time.Millisecond, PollInterval: 10 * time.Millisecond}
+	if WaitForEntityDisappear(context.Background(), fn, "light.living_room", cfg) {
+		t.Fatal("a found answer between not-found answers must reset the streak")
 	}
 }
 

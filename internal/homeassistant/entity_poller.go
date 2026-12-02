@@ -3,6 +3,7 @@ package homeassistant
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -158,16 +159,18 @@ func WaitForConfigEntryEntity(
 	}
 }
 
-// notFoundThreshold is the number of consecutive not-found errors required to
-// confirm an entity has disappeared. This prevents a single network blip from
-// being misinterpreted as successful deletion (transient errors also return error
-// from GetState and cannot be distinguished from "entity not found").
+// notFoundThreshold is the number of consecutive not-found answers
+// (ErrEntityNotFound) required to confirm an entity has disappeared. It guards
+// against a single not-found read racing HA's state machine. Transport errors
+// are ignored, so a connection drop can never confirm a delete.
 const notFoundThreshold = 2
 
 // WaitForEntityDisappear polls until the entity with entityID no longer exists.
 // Returns true when the entity is gone, or false on timeout.
-// Requires notFoundThreshold consecutive not-found errors to confirm disappearance,
-// preventing transient network errors from producing false positives.
+// Only a GetState error wrapping ErrEntityNotFound counts as "gone"; it takes
+// notFoundThreshold consecutive such answers to confirm disappearance. Any other
+// error (transport, timeout) neither counts nor resets the streak, and a
+// successful read resets it.
 // Never returns an error — timeouts are reported via the bool return value.
 func WaitForEntityDisappear(ctx context.Context, getState GetStateFn, entityID string, cfg EntityPollerConfig) bool {
 	pollCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
@@ -183,12 +186,13 @@ func WaitForEntityDisappear(ctx context.Context, getState GetStateFn, entityID s
 			return false
 		case <-ticker.C:
 			_, err := getState(pollCtx, entityID)
-			if err != nil {
+			switch {
+			case errors.Is(err, ErrEntityNotFound):
 				consecutiveNotFound++
 				if consecutiveNotFound >= notFoundThreshold {
 					return true
 				}
-			} else {
+			case err == nil:
 				// Entity still exists — reset the counter
 				consecutiveNotFound = 0
 			}

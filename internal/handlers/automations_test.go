@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -151,7 +152,7 @@ func (m *mockAutomationClient) ToggleAutomation(_ context.Context, automationID 
 // to resolve immediately without real timeouts.
 func (m *mockAutomationClient) GetState(_ context.Context, entityID string) (*homeassistant.Entity, error) {
 	if !m.entityExists {
-		return nil, errors.New("entity not found")
+		return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
 	}
 	return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
 }
@@ -1136,7 +1137,7 @@ func TestManageAutomation_Delete_SendsNoReload(t *testing.T) {
 	}
 	client.DeleteAutomationFn = func(context.Context, string) error { return nil }
 	client.GetStateFn = func(context.Context, string) (*homeassistant.Entity, error) {
-		return nil, errors.New("entity not found")
+		return nil, homeassistant.ErrEntityNotFound
 	}
 	client.CallServiceFn = func(_ context.Context, domain, service string, _ map[string]any) ([]homeassistant.Entity, error) {
 		calls = append(calls, domain+"."+service)
@@ -1178,7 +1179,7 @@ func TestManageAutomation_Delete_WaitsOnResolvedEntityID(t *testing.T) {
 	client.DeleteAutomationFn = func(context.Context, string) error { return nil }
 	client.GetStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
 		stateIDs = append(stateIDs, entityID)
-		return nil, errors.New("entity not found")
+		return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
 	}
 
 	h := &AutomationHandlers{}
@@ -4585,7 +4586,7 @@ func TestManageAutomation_Create_FindsEntityByConfigID(t *testing.T) {
 		if entityID == "automation.wake_up_06_30" {
 			return &homeassistant.Entity{EntityID: entityID, State: "on"}, nil
 		}
-		return nil, errors.New("entity not found")
+		return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
 	}
 	client.CallServiceFn = func(_ context.Context, domain, service string, _ map[string]any) ([]homeassistant.Entity, error) {
 		t.Errorf("create must not call any service, got %s.%s", domain, service)
@@ -4746,7 +4747,7 @@ func exactWriteClientFor(listing []homeassistant.Automation, listErr error, blan
 			return nil
 		},
 		GetStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
-			return nil, errors.New("entity not found")
+			return nil, homeassistant.ErrEntityNotFound
 		},
 	}
 	return client, func() []string {
@@ -4874,7 +4875,7 @@ func pairClient(calls *pairCalls) *UniversalMockClient {
 			return nil
 		},
 		GetStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
-			return nil, errors.New("entity not found")
+			return nil, homeassistant.ErrEntityNotFound
 		},
 	}
 }

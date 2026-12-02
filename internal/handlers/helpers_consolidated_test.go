@@ -1305,7 +1305,7 @@ func TestManageHelper_Delete_AllowsHelperEntityInWidenedDomain(t *testing.T) {
 			return nil
 		},
 		GetStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
-			return nil, fmt.Errorf("not found")
+			return nil, homeassistant.ErrEntityNotFound
 		},
 	}
 
@@ -1426,7 +1426,7 @@ func TestManageHelper_UpdateDelete_AllowsHelperEntityInSharedDomain(t *testing.T
 						return nil
 					},
 					GetStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
-						return nil, fmt.Errorf("not found")
+						return nil, homeassistant.ErrEntityNotFound
 					},
 				}
 
@@ -1540,7 +1540,7 @@ func TestManageHelper_UpdateDelete_AllowsConfigEntryGroupHelper(t *testing.T) {
 					UpdateHelperFn: func(context.Context, string, homeassistant.HelperConfig) error { return nil },
 					DeleteHelperFn: func(context.Context, string) error { return nil },
 					GetStateFn: func(context.Context, string) (*homeassistant.Entity, error) {
-						return nil, fmt.Errorf("not found")
+						return nil, homeassistant.ErrEntityNotFound
 					},
 				}
 

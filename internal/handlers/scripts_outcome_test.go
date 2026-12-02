@@ -195,7 +195,7 @@ func TestScriptDelete_SendsNoReload(t *testing.T) {
 
 		client, counters := newScriptWriteMock(errors.New("script not found: morning"))
 		client.GetStateFn = func(context.Context, string) (*homeassistant.Entity, error) {
-			return nil, errors.New("entity not found")
+			return nil, homeassistant.ErrEntityNotFound
 		}
 		result, err := NewScriptHandlers().handleManageScript(fastScriptWaitCtx(), client, scriptOutcomeArgs("delete"))
 		if err != nil {
