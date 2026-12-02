@@ -665,7 +665,7 @@ func TestScriptHandlers_ManageScript_Update(t *testing.T) {
 					}, nil
 				},
 				// Vestigial: GetEntityRegistry is no longer consulted by the update/patch write
-				// guard (which now probes GetConfigFileEntry, defaulting to "present" when unset).
+				// guard (which now reads GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("script.morning_routine"),
 				updateScriptFn: func(_ context.Context, _ string, _ homeassistant.ScriptConfig) error {
 					return tt.updateScriptErr
@@ -2792,7 +2792,7 @@ func TestScriptHandlers_IDNormalization(t *testing.T) {
 
 			client := &mockScriptClient{
 				// Vestigial: GetEntityRegistry is no longer consulted by the update/patch write
-				// guard (which now probes GetConfigFileEntry, defaulting to "present" when unset).
+				// guard (which now reads GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("script.morning_routine"),
 				// Non-nil Config so the update action's "no configuration to update" guard doesn't
 				// refuse the write - this test only cares about ID normalization.
@@ -3209,7 +3209,7 @@ func TestScriptHandlers_Update_FallbackResolvesToYAMLDefinedScript_Refuses(t *te
 
 // TestManageScript_YAMLDefinedGuard verifies that update/patch refuse to write a script whose
 // id is not present in scripts.yaml instead of silently creating a duplicate orphan entity,
-// and that a probe failure degrades gracefully by letting the write proceed.
+// and that a failed stored-entry read refuses the write (fail closed).
 func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 	t.Parallel()
 
@@ -3860,5 +3860,109 @@ func TestManageScript_Get_StoredReadErrorIgnored(t *testing.T) {
 	})
 	if got != want {
 		t.Errorf("output differs from the no-read output\n got: %s\nwant: %s", got, want)
+	}
+}
+
+// TestManageScript_Get_ByAlias_ReadsStoredEntryOfResolvedScript pins that get by alias reads the
+// stored entry under the resolved script's own object id, not under the alias the caller typed.
+func TestManageScript_Get_ByAlias_ReadsStoredEntryOfResolvedScript(t *testing.T) {
+	t.Parallel()
+
+	const alias = "Notify Me Please"
+	var gotDomain, gotID string
+	client := &UniversalMockClient{
+		GetScriptFn: func(_ context.Context, scriptID string) (*homeassistant.Script, error) {
+			if scriptID != "notify_me" {
+				return nil, errors.New("not found")
+			}
+			return &homeassistant.Script{
+				EntityID:     "script.notify_me",
+				State:        "off",
+				FriendlyName: alias,
+				Config: &homeassistant.ScriptConfig{
+					Alias:    alias,
+					Sequence: []any{map[string]any{"action": "notify.send_message"}},
+				},
+			}, nil
+		},
+		ListScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
+			return []homeassistant.Entity{{EntityID: "script.notify_me", State: "off"}}, nil
+		},
+		GetConfigFileEntryFn: func(_ context.Context, domain, configID string) (json.RawMessage, bool, error) {
+			gotDomain, gotID = domain, configID
+			return json.RawMessage(`{"alias":"Notify Me Please","use_blueprint":{"path":"homeassistant/notify.yaml"}}`), true, nil
+		},
+	}
+
+	result, err := (&ScriptHandlers{}).handleManageScript(context.Background(), client,
+		map[string]any{"action": "get", "script_id": "notify me please"})
+	if err != nil {
+		t.Fatalf("handleManageScript() error = %v", err)
+	}
+	text := result.Content[0].Text
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", text)
+	}
+	if gotDomain != "script" || gotID != "notify_me" {
+		t.Errorf("GetConfigFileEntry called with (%q, %q), want (script, notify_me)", gotDomain, gotID)
+	}
+	if !strings.Contains(text, "Blueprint: homeassistant/notify.yaml\n") {
+		t.Errorf("output lacks the stored blueprint\n%s", text)
+	}
+}
+
+// TestManageScript_Patch_PlainRemoveSequence_SendsNoSequenceKey pins the encoding of a plain
+// (non-blueprint) script whose patch removes /sequence: the written body has no "sequence" key
+// (Home Assistant answers it with a validation error) instead of "sequence":null.
+func TestManageScript_Patch_PlainRemoveSequence_SendsNoSequenceKey(t *testing.T) {
+	t.Parallel()
+
+	var written []byte
+	updateCalled := false
+	client := &UniversalMockClient{
+		GetScriptFn: func(context.Context, string) (*homeassistant.Script, error) {
+			return &homeassistant.Script{
+				EntityID: "script.example_toggle",
+				Config: &homeassistant.ScriptConfig{
+					Alias:    "Example Toggle",
+					Mode:     "single",
+					Sequence: []any{map[string]any{"action": "script.old_name"}},
+				},
+			}, nil
+		},
+		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return json.RawMessage(`{"alias":"Example Toggle","mode":"single","sequence":[{"action":"script.old_name"}]}`), true, nil
+		},
+		UpdateScriptFn: func(_ context.Context, _ string, cfg homeassistant.ScriptConfig) error {
+			updateCalled = true
+			enc, err := json.Marshal(cfg)
+			if err != nil {
+				t.Errorf("encoding the written config: %v", err)
+			}
+			written = enc
+			return nil
+		},
+	}
+
+	_, err := (&ScriptHandlers{}).handleManageScript(fastAutomationCtx(), client, map[string]any{
+		"action":     "patch",
+		"script_id":  "example_toggle",
+		"operations": []any{map[string]any{"op": "remove", "path": "/sequence"}},
+	})
+	if err != nil {
+		t.Fatalf("handleManageScript() error = %v", err)
+	}
+	if !updateCalled {
+		t.Fatal("UpdateScript was not called")
+	}
+	var body map[string]any
+	if err := json.Unmarshal(written, &body); err != nil {
+		t.Fatalf("decoding the written config %s: %v", written, err)
+	}
+	if _, has := body["sequence"]; has {
+		t.Errorf("written config must not carry a sequence key, got: %s", written)
+	}
+	if body["alias"] != "Example Toggle" {
+		t.Errorf("the other keys must be kept, got: %s", written)
 	}
 }

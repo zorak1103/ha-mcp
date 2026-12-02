@@ -1154,7 +1154,7 @@ func testAutomation(id, state, friendlyName string) homeassistant.Automation {
 
 // storageManagedRegistry returns a GetEntityRegistryFn reporting entityID as storage/UI-managed
 // (non-empty unique_id). The update/patch write guard no longer consults GetEntityRegistry at all
-// - it now probes GetConfigFileEntry (defaulting to "present" unless a test explicitly
+// - it now reads GetConfigFileEntry (defaulting to "present" unless a test explicitly
 // overrides it via GetConfigFileEntryFn), so this helper has no bearing on that guard. It
 // remains useful for tests that need a populated entity registry for other, genuinely
 // registry-related reasons (e.g. the manage_script delete registry fallback).

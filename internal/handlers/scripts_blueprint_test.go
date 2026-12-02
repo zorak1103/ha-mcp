@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
@@ -344,5 +345,39 @@ func TestScriptBlueprintContentArgs(t *testing.T) {
 	got := presentArgs(scriptBlueprintRefusedArgs, map[string]any{"alias": "x", "fields": map[string]any{}, "sequence": []any{}})
 	if strings.Join(got, ",") != "sequence,fields" {
 		t.Errorf("refused script args = %v, want [sequence fields]", got)
+	}
+}
+
+// TestScriptBlueprintUpdate_RunningConfigChanges_NoPendingWarning pins the post-save note of a
+// blueprint write: the poll compares against the running (expanded) config, so once HA's reload
+// replaces it the result carries no warning, even though the written stored entry never equals it.
+func TestScriptBlueprintUpdate_RunningConfigChanges_NoPendingWarning(t *testing.T) {
+	t.Parallel()
+	var saved atomic.Bool
+	running := func() (*homeassistant.Script, error) {
+		script, err := expandedNotifyScript()
+		if err == nil && saved.Load() {
+			script.Config.Alias = "Notify you"
+		}
+		return script, err
+	}
+	client, rec := newStoredScriptClient(t, running, bpScriptStoredEntry, true, nil)
+	write := client.UpdateScriptFn
+	client.UpdateScriptFn = func(ctx context.Context, id string, cfg homeassistant.ScriptConfig) error {
+		defer saved.Store(true)
+		return write(ctx, id, cfg)
+	}
+
+	text, isErr := runScriptCall(t, client, bpScriptUpdate(map[string]any{"alias": "Notify you"}))
+	if isErr {
+		t.Fatalf("unexpected error result: %s", text)
+	}
+	assertOneRead(t, rec)
+	if len(rec.written()) != 1 {
+		t.Fatalf("writes = %v, want 1", rec.written())
+	}
+	assertContainsAll(t, text, []string{"Script 'notify_me' updated successfully", "(blueprint reference kept: " + bpScriptPath + ")"})
+	if strings.Contains(text, "warning") {
+		t.Errorf("a live running config must not produce a warning, got: %s", text)
 	}
 }

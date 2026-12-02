@@ -207,8 +207,9 @@ func (f *NaturalAutomationFormatter) FormatDetail(
 
 // writeConfigBody writes the config sections of a detail view, each preceded by a blank
 // line: Blueprint (a use_blueprint reference Home Assistant could not expand, else the stored
-// one of an expanded blueprint automation), Variables (top-level, only when set), then Triggers, Conditions and Actions - or, for a
-// blueprint with all three lists empty, msgBlueprintNotExpanded in their place.
+// one of an expanded blueprint automation), Variables (top-level, only when set), then
+// Triggers, Conditions and Actions - or, for a blueprint with all three lists empty,
+// msgBlueprintNotExpanded in their place.
 func (f *NaturalAutomationFormatter) writeConfigBody(result *strings.Builder, cfg *homeassistant.AutomationConfig, stored json.RawMessage) {
 	ref, refOrder, hasBlueprint := resolveBlueprintRef(cfg.SourceJSON(), cfg.KeyOrder, stored)
 	if hasBlueprint {

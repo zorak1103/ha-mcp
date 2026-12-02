@@ -63,7 +63,7 @@ type mockAutomationClient struct {
 	updateCalled bool
 
 	// getEntityRegistryFn backs GetEntityRegistry. It is no longer consulted by the write guard
-	// (which now probes GetConfigFileEntry, see GetConfigFileEntry below) - kept only for
+	// (which now reads the stored entry via GetConfigFileEntry, see GetConfigFileEntry below) - kept only for
 	// any test that still wants to control entity-registry responses directly.
 	getEntityRegistryFn func(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
 }
@@ -2415,7 +2415,7 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 					"test_auto": testAutomation,
 				},
 				// Vestigial: GetEntityRegistry is no longer consulted by the write guard (which now
-				// probes GetConfigFileEntry, defaulting to "present" when unset).
+				// reads GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("automation.test_auto"),
 			}
 			if tt.action != "get" {
@@ -2561,7 +2561,7 @@ func TestAutomationHandlers_IDNormalization(t *testing.T) {
 				automation:    testAutomation,
 				automationMap: automationMap,
 				// Vestigial: GetEntityRegistry is no longer consulted by the write guard (which now
-				// probes GetConfigFileEntry, defaulting to "present" when unset).
+				// reads GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry(tt.entityID),
 			}
 

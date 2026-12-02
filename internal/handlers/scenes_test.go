@@ -754,7 +754,7 @@ func TestSceneHandlers_Update_RefusesWhenConfigFileEntryMissing(t *testing.T) {
 	}
 }
 
-func TestSceneHandlers_Update_ProceedsWhenGetConfigFileEntry(t *testing.T) {
+func TestSceneHandlers_Update_ProceedsWhenConfigFileEntryPresent(t *testing.T) {
 	t.Parallel()
 	client := &UniversalMockClient{}
 	client.GetSceneFn = func(context.Context, string) (*homeassistant.Scene, error) {

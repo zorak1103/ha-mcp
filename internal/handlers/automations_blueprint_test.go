@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
@@ -117,7 +118,7 @@ func assertSingleWrite(t *testing.T, rec *bpRecorder, want string) {
 	}
 }
 
-// assertNoWrite fails when anything was written.
+// assertNoBlueprintWrite fails when anything was written.
 func assertNoBlueprintWrite(t *testing.T, rec *bpRecorder) {
 	t.Helper()
 	if writes := rec.written(); len(writes) != 0 {
@@ -286,6 +287,7 @@ func TestAutomationBlueprintPatch_DryRunPreviewsStoredEntry(t *testing.T) {
 	if isErr {
 		t.Fatalf("unexpected error result: %s", text)
 	}
+	assertOneRead(t, rec)
 	assertNoBlueprintWrite(t, rec)
 	assertContainsAll(t, text, []string{"NOT saved", "before: 120", "after:  90"})
 	if strings.Contains(text, "refused") {
@@ -390,5 +392,39 @@ func TestAutomationBlueprintContentArgs_ActionOnlyAsList(t *testing.T) {
 	got := automationBlueprintContentArgs(map[string]any{"action": []any{map[string]any{"delay": 1.0}}, "condition": []any{}})
 	if strings.Join(got, ",") != "condition,action" {
 		t.Errorf("automationBlueprintContentArgs() = %v, want [condition action]", got)
+	}
+}
+
+// TestAutomationBlueprintUpdate_RunningConfigChanges_NoPendingWarning pins the post-save note of a
+// blueprint write: the poll compares against the running (expanded) config, so once HA's reload
+// replaces it the result carries no warning, even though the written stored entry never equals it.
+func TestAutomationBlueprintUpdate_RunningConfigChanges_NoPendingWarning(t *testing.T) {
+	t.Parallel()
+	var saved atomic.Bool
+	running := func() (*homeassistant.Automation, error) {
+		auto, err := expandedMotionAutomation()
+		if err == nil && saved.Load() {
+			auto.Config.Alias = "Hall light"
+		}
+		return auto, err
+	}
+	client, rec := newStoredEntryClient(t, running, "bp1", bpStoredEntry, true, nil)
+	write := client.UpdateAutomationFn
+	client.UpdateAutomationFn = func(ctx context.Context, id string, cfg homeassistant.AutomationConfig) error {
+		defer saved.Store(true)
+		return write(ctx, id, cfg)
+	}
+
+	text, isErr := runAutomationCall(t, client, bpUpdate(map[string]any{"alias": "Hall light"}))
+	if isErr {
+		t.Fatalf("unexpected error result: %s", text)
+	}
+	assertOneRead(t, rec)
+	if len(rec.written()) != 1 {
+		t.Fatalf("writes = %v, want 1", rec.written())
+	}
+	assertContainsAll(t, text, []string{"Automation 'bp1' updated successfully", "(blueprint reference kept: homeassistant/motion_light.yaml)"})
+	if strings.Contains(text, "warning") {
+		t.Errorf("a live running config must not produce a warning, got: %s", text)
 	}
 }

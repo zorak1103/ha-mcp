@@ -1245,11 +1245,12 @@ func TestCachedClient_InvalidationAfterDeleteConfigEntry(t *testing.T) {
 
 func TestCachedClient_GetConfigFileEntry_NotCached(t *testing.T) {
 	t.Parallel()
+	const wantEntry = `{"id":"morning_routine","use_blueprint":{"path":"a/b.yaml"}}`
 	callCount := 0
 	mock := &mockClient{
 		getConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
 			callCount++
-			return json.RawMessage("{}"), true, nil
+			return json.RawMessage(wantEntry), true, nil
 		},
 	}
 	cfg := config.CacheConfig{Enabled: true, ServicesTTLMin: 60, ConfigTTLMin: 30, EntityRegTTLMin: 10, DeviceRegTTLMin: 10, AreaRegTTLMin: 30}
@@ -1257,11 +1258,19 @@ func TestCachedClient_GetConfigFileEntry_NotCached(t *testing.T) {
 	client := NewCachedClient(mock, cfg, logger)
 
 	ctx := context.Background()
-	if _, _, err := client.GetConfigFileEntry(ctx, "automation", "morning_routine"); err != nil {
-		t.Fatalf("GetConfigFileEntry failed: %v", err)
-	}
-	if _, _, err := client.GetConfigFileEntry(ctx, "automation", "morning_routine"); err != nil {
-		t.Fatalf("GetConfigFileEntry failed: %v", err)
+	for i := range 2 {
+		entry, found, err := client.GetConfigFileEntry(ctx, "automation", "morning_routine")
+		if err != nil {
+			t.Fatalf("GetConfigFileEntry failed: %v", err)
+		}
+		// The wrapper must pass the stored entry and the found flag through unchanged: a
+		// found=true with a nil body would send blueprint entries down the plain write path.
+		if !found {
+			t.Errorf("call %d: found = false, want true", i)
+		}
+		if string(entry) != wantEntry {
+			t.Errorf("call %d: entry = %s, want %s", i, entry, wantEntry)
+		}
 	}
 	if callCount != 2 {
 		t.Errorf("expected every call to hit the underlying client (no caching), got %d calls for 2 requests", callCount)

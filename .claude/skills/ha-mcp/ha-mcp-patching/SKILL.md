@@ -164,10 +164,10 @@ so it stays small even for a large dashboard.
 
 An automation or script that uses a blueprint is stored as `use_blueprint` plus a few own keys; `get` shows its blueprint path and inputs, but the expanded configuration it also returns is not what a write changes.
 
-- A patch on such an entry applies to the **stored entry**, not to the expanded config: use `/alias` or `/use_blueprint/input/<name>`, never `/trigger/0` or `/action/0`.
+- A patch on such an entry applies to the **stored entry**, not to the expanded config: use `/alias` or `/use_blueprint/input/<name>`, never `/triggers/0` or `/actions/0` (scripts: `/sequence/0`).
 - Change a blueprint input with `{"op": "replace", "path": "/use_blueprint/input/<name>", "value": ...}`.
-- Allowed top-level keys: `alias`, `description`, `mode`, `max` (scripts also `icon`), plus anything inside `use_blueprint`. Other keys, and removing `use_blueprint` or `id`, are refused and nothing is written; to change the structure, edit the blueprint itself.
-- `update` on such an entry refuses `trigger`, `condition`, `action`, `variables` (scripts: `sequence`, `fields`, `variables`).
+- Allowed top-level keys: `alias`, `description`, `mode`, `max` (scripts also `icon`), plus anything inside `use_blueprint`. Adding or changing any other top-level key is refused and nothing is written; removing an existing one is allowed. `id` may not be removed or changed, and `use_blueprint` may not be removed or set to null. To change the structure, edit the blueprint itself.
+- `update` on such an entry refuses `trigger`, `condition`, `action`, `automation_action`, `variables` (scripts: `sequence`, `fields`, `variables`).
 
 ## Trigger Shapes
 

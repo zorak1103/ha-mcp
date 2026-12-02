@@ -48,9 +48,9 @@ func TestStoredEntryGuardError_ReadFails_Refuses(t *testing.T) {
 	})
 }
 
-// TestConfigWriteGuardError_ProbeFails_Proceeds pins that scenes keep the old guard: a failed
-// probe lets the write proceed.
-func TestConfigWriteGuardError_ProbeFails_Proceeds(t *testing.T) {
+// TestConfigWriteGuardError_ReadFails_Proceeds pins that scenes keep the old guard: a failed
+// config-file read lets the write proceed.
+func TestConfigWriteGuardError_ReadFails_Proceeds(t *testing.T) {
 	client := &UniversalMockClient{
 		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
 			return nil, false, errors.New("connection reset")
@@ -59,7 +59,7 @@ func TestConfigWriteGuardError_ProbeFails_Proceeds(t *testing.T) {
 
 	result := configWriteGuardError(context.Background(), client, "scene", "patch", "evening", "scene.evening", "evening")
 	if result != nil {
-		t.Fatalf("expected nil (graceful degradation) when the probe itself fails, got: %s", result.Content[0].Text)
+		t.Fatalf("expected nil (graceful degradation) when the config-file read itself fails, got: %s", result.Content[0].Text)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestConfigWriteGuardError_EntryMissing_Refuses(t *testing.T) {
 
 	result := configWriteGuardError(context.Background(), client, "scene", "update", "evening", "scene.evening", "evening")
 	if result == nil {
-		t.Fatal("expected a refusal when the probe confirms the entry is missing")
+		t.Fatal("expected a refusal when the read confirms the entry is missing")
 	}
 	assertContainsAll(t, result.Content[0].Text, []string{"evening", "scene.evening", "scenes.yaml", "scene.reload"})
 }
