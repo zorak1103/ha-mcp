@@ -39,6 +39,7 @@ type fakeHA struct {
 	dropAfterAuthOn int32
 	acceptLimit     int32
 	authDelays      map[string]time.Duration
+	authHangs       map[string]struct{}
 
 	mu             sync.Mutex
 	active         map[*websocket.Conn]struct{}
@@ -99,6 +100,20 @@ func withAuthDelay(token string, d time.Duration) fakeHAOption {
 			f.authDelays = make(map[string]time.Duration)
 		}
 		f.authDelays[token] = d
+	}
+}
+
+// withAuthHang makes the server never answer an auth message that carries
+// token: after counting the attempt it only reads until the connection fails,
+// so the connection ends (and leaves activeConns) as soon as the client hangs
+// up. r.Context() of a hijacked connection does not end on hang-up, which is
+// why it reads instead of waiting on ctx.
+func withAuthHang(token string) fakeHAOption {
+	return func(f *fakeHA) {
+		if f.authHangs == nil {
+			f.authHangs = make(map[string]struct{})
+		}
+		f.authHangs[token] = struct{}{}
 	}
 }
 
@@ -226,6 +241,13 @@ func (f *fakeHA) handshake(ctx context.Context, conn *websocket.Conn) (int32, bo
 		return 0, false
 	}
 	attempt := f.authAttempts.Add(1)
+	if _, hang := f.authHangs[msg.AccessToken]; hang {
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return 0, false
+			}
+		}
+	}
 	if !f.waitAuthDelay(ctx, msg.AccessToken) {
 		return 0, false
 	}

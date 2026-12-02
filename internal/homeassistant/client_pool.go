@@ -27,7 +27,8 @@ const poolConnectBound = 2 * defaultRequestTimeout
 // entries. Pool dials run outside mu, one per token (singleflight); each waiter
 // gives up at its own deadline, and a dial whose first caller left is still
 // pooled. A removed client (unusable, evicted, idle, or the loser of a dial
-// race) is closed in a background goroutine tracked by pending.
+// race) is closed in a background goroutine tracked by pending. Dials are
+// tracked by pending too, and Close cuts them via lifeCtx.
 type ClientPool struct {
 	baseURL      string
 	restConfig   *RESTClientConfig
@@ -43,11 +44,14 @@ type ClientPool struct {
 	maxSize int
 	stopCh  chan struct{}
 	wg      sync.WaitGroup
-	// pending tracks background closes. Invariant: pending.Add only with mu
-	// held and closed == false, so Close's pending.Wait (after it sets closed)
-	// never races a new Add.
+	// pending tracks background closes and in-flight dials. Invariant:
+	// pending.Add only with mu held and closed == false, so Close's
+	// pending.Wait (after it sets closed) never races a new Add.
 	pending sync.WaitGroup
-	logger  *logging.Logger
+	// lifeCtx ends when Close starts; it cancels every in-flight dial.
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+	logger     *logging.Logger
 }
 
 // pooledClient wraps a Client with last-used timestamp for idle cleanup.
@@ -107,6 +111,7 @@ func NewClientPoolWithFullConfig(baseURL string, maxIdle time.Duration, maxSize 
 		logger = logging.New(logging.LevelInfo)
 	}
 
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	p := &ClientPool{
 		baseURL:     baseURL,
 		restConfig:  restConfig,
@@ -115,6 +120,8 @@ func NewClientPoolWithFullConfig(baseURL string, maxIdle time.Duration, maxSize 
 		maxIdle:     maxIdle,
 		maxSize:     maxSize,
 		stopCh:      make(chan struct{}),
+		lifeCtx:     lifeCtx,
+		lifeCancel:  lifeCancel,
 		logger:      logger,
 	}
 	for _, opt := range opts {
@@ -181,22 +188,22 @@ func (p *ClientPool) pooled(token string) (client Client, ok bool, err error) {
 }
 
 // connect dials a new client for token without holding mu, then inserts it.
-// The dial is detached from ctx's cancellation (bounded by poolConnectBound),
-// so a client whose first caller left is still pooled. A client that arrives
-// after Close is closed instead of pooled. Clients it displaces (an unusable
-// entry, the LRU victim, or its own client when a usable entry won) are closed
-// in the background.
+// The dial is registered in pending (beginDial) and does not start once Close
+// has been called. A client that arrives after Close is closed here, still
+// inside the tracked dial, instead of pooled. Clients it displaces (an
+// unusable entry, the LRU victim, or its own client when a usable entry won)
+// are closed in the background.
 func (p *ClientPool) connect(ctx context.Context, token string) (Client, error) {
-	tokenHash := hashToken(token)
-	dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poolConnectBound)
-	defer cancel()
+	if !p.beginDial() {
+		return nil, errPoolClosed
+	}
+	defer p.pending.Done()
 
-	p.logger.Info("Creating new client for pool", "tokenHash", tokenHash)
-	client, err := NewClientWithOptions(dialCtx, p.baseURL, token, p.clientOptions())
+	client, err := p.dial(ctx, token)
 	if err != nil {
-		p.logger.Error("Failed to create client", "tokenHash", tokenHash, "error", err)
 		return nil, err
 	}
+	tokenHash := hashToken(token)
 
 	p.mu.Lock()
 	if p.closed {
@@ -227,6 +234,42 @@ func (p *ClientPool) connect(ctx context.Context, token string) (Client, error) 
 
 	p.logger.Debug("Client added to pool", "tokenHash", tokenHash, "poolSize", size)
 	return client, nil
+}
+
+// beginDial registers a dial in pending. It reports false once Close has
+// been called; the dial must then not start.
+func (p *ClientPool) beginDial() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	p.pending.Add(1)
+	return true
+}
+
+// dial creates a connected client for token. The dial is detached from ctx's
+// cancellation (bounded by poolConnectBound), so a client whose first caller
+// left is still pooled, but Close cuts it via lifeCtx: a dial that fails once
+// Close has started returns errPoolClosed.
+func (p *ClientPool) dial(ctx context.Context, token string) (Client, error) {
+	dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poolConnectBound)
+	defer cancel()
+	stop := context.AfterFunc(p.lifeCtx, cancel)
+	defer stop()
+
+	tokenHash := hashToken(token)
+	p.logger.Info("Creating new client for pool", "tokenHash", tokenHash)
+	client, err := NewClientWithOptions(dialCtx, p.baseURL, token, p.clientOptions())
+	if err == nil {
+		return client, nil
+	}
+	if p.lifeCtx.Err() != nil {
+		p.logger.Debug("Pool dial canceled by Close", "tokenHash", tokenHash, "error", err)
+		return nil, errPoolClosed
+	}
+	p.logger.Error("Failed to create client", "tokenHash", tokenHash, "error", err)
+	return nil, err
 }
 
 // clientOptions returns the options used to create every client in this pool.
@@ -276,11 +319,15 @@ func (p *ClientPool) closeInBackground(clients ...Client) {
 	}
 }
 
-// Close closes all pooled clients, stops the cleanup goroutine, and waits for
-// the background closes to finish. The pool stays closed: later GetOrCreate
-// calls return errPoolClosed, and a dial still in flight closes its client
-// instead of pooling it.
+// Close cancels in-flight dials, stops the cleanup goroutine, closes all
+// pooled clients in parallel, and waits for the dials and background closes
+// to finish, so no pool-owned socket is open when it returns. It returns the
+// joined close errors of the pooled clients (background close errors are
+// only logged). The pool stays closed: later GetOrCreate calls return
+// errPoolClosed, and a dial still in flight returns errPoolClosed and closes
+// its client instead of pooling it.
 func (p *ClientPool) Close() error {
+	p.lifeCancel()
 	close(p.stopCh)
 	p.wg.Wait()
 
@@ -291,20 +338,36 @@ func (p *ClientPool) Close() error {
 	p.mu.Unlock()
 
 	p.logger.Info("Closing client pool", "clientCount", len(owned))
-
-	var lastErr error
-	for token, pc := range owned {
-		p.logger.Debug("Closing pooled client", "tokenHash", hashToken(token))
-		if err := CloseClient(pc.client); err != nil {
-			p.logger.Warn("Error closing client", "tokenHash", hashToken(token), "error", err)
-			lastErr = err
-		}
-	}
+	err := p.closeAll(owned)
 	// closed is set, so no new pending.Add can race this Wait.
 	p.pending.Wait()
 
 	p.logger.Debug("Client pool closed")
-	return lastErr
+	return err
+}
+
+// closeAll closes the given clients in parallel and returns their close
+// errors joined.
+func (p *ClientPool) closeAll(owned map[string]*pooledClient) error {
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	for token, pc := range owned {
+		wg.Go(func() {
+			tokenHash := hashToken(token)
+			p.logger.Debug("Closing pooled client", "tokenHash", tokenHash)
+			if err := CloseClient(pc.client); err != nil {
+				p.logger.Warn("Error closing client", "tokenHash", tokenHash, "error", err)
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // cleanupLoop periodically removes idle clients from the pool.

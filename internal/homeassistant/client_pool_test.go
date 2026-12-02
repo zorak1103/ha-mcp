@@ -1379,3 +1379,114 @@ func TestClientPool_CloseWaitsForBackgroundCloses(t *testing.T) {
 		t.Error("idle client was not closed")
 	}
 }
+
+// TestClientPool_CloseCancelsInFlightDial pins that Close cuts a dial still in
+// its auth handshake instead of leaving it to poolConnectBound: Close returns
+// promptly, the waiter gets errPoolClosed (not context.Canceled), and the
+// dial's socket is closed.
+func TestClientPool_CloseCancelsInFlightDial(t *testing.T) {
+	t.Parallel()
+
+	const token = "token-close-cancels-dial"
+	fake := newFakeHA(t, withAuthHang(token))
+	pool := NewClientPool(fake.URL, time.Minute)
+
+	dialErr := make(chan error, 1)
+	go func() {
+		_, err := pool.GetOrCreate(context.Background(), token)
+		dialErr <- err
+	}()
+	if !waitFor(2*time.Second, func() bool { return fake.authAttempts.Load() == 1 }) {
+		t.Fatalf("dial did not reach the auth handshake (authAttempts=%d)", fake.authAttempts.Load())
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- pool.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close() did not return within 2s while a dial hung in its auth handshake")
+	}
+	select {
+	case err := <-dialErr:
+		if !errors.Is(err, errPoolClosed) {
+			t.Errorf("in-flight GetOrCreate error = %v, want errPoolClosed", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight GetOrCreate did not return within 2s of Close")
+	}
+	if !waitFor(time.Second, func() bool { return fake.activeConns() == 0 }) {
+		t.Errorf("server still sees %d open connection(s), want the canceled dial's socket closed", fake.activeConns())
+	}
+}
+
+// TestClientPool_CloseJoinsErrors pins that Close reports the close error of
+// every client it took from the pool, not only the last one.
+func TestClientPool_CloseJoinsErrors(t *testing.T) {
+	t.Parallel()
+
+	errA := errors.New("close a failed")
+	errB := errors.New("close b failed")
+	pool := NewClientPool("http://localhost:8123", time.Hour)
+	pool.mu.Lock()
+	pool.clients["token-join-a"] = &pooledClient{client: &mockClientForPool{connected: true, closeErr: errA}, lastUsed: time.Now()}
+	pool.clients["token-join-b"] = &pooledClient{client: &mockClientForPool{connected: true, closeErr: errB}, lastUsed: time.Now()}
+	pool.mu.Unlock()
+
+	err := pool.Close()
+	if !errors.Is(err, errA) || !errors.Is(err, errB) {
+		t.Errorf("Close() error = %v, want both %v and %v", err, errA, errB)
+	}
+}
+
+// TestClientPool_ConcurrentGetOrCreateAndClose runs GetOrCreate on several
+// tokens while Close runs (meant for -race): every caller ends with
+// errPoolClosed, nothing stays pooled, and no socket outlives Close.
+func TestClientPool_ConcurrentGetOrCreateAndClose(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeHA(t)
+	pool := NewClientPool(fake.URL, time.Minute)
+	tokens := []string{"token-race-1", "token-race-2", "token-race-3", "token-race-4", "token-race-5"}
+
+	var wg sync.WaitGroup
+	for i := range 20 {
+		token := tokens[i%len(tokens)]
+		wg.Go(func() {
+			for {
+				_, err := pool.GetOrCreate(context.Background(), token)
+				if errors.Is(err, errPoolClosed) {
+					return
+				}
+				if err != nil {
+					t.Errorf("GetOrCreate(%s) error = %v, want nil or errPoolClosed", token, err)
+					return
+				}
+			}
+		})
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	if err := pool.Close(); err != nil {
+		t.Errorf("Close() error = %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("GetOrCreate callers did not all end within 2s of Close")
+	}
+	if got := pool.Size(); got != 0 {
+		t.Errorf("pool size after Close = %d, want 0", got)
+	}
+	if !waitFor(2*time.Second, func() bool { return fake.activeConns() == 0 }) {
+		t.Errorf("server still sees %d open connection(s) after Close", fake.activeConns())
+	}
+}
