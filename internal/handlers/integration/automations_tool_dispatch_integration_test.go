@@ -5,6 +5,7 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -584,24 +585,88 @@ func (s *AutomationToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() 
 
 // TestGetBlueprintAutomationExpanded is a guard for decision D2 of issue #404: Home Assistant
 // returns a working blueprint automation expanded (triggers, actions), not as its use_blueprint
-// reference. It skips only when the bundled motion_light blueprint is absent; a save rejection
-// fails it.
+// reference. It skips only when blueprint/save is unavailable; a save rejection fails it.
 func (s *AutomationToolDispatchTestSuite) TestGetBlueprintAutomationExpanded() {
-	const blueprintPath = "homeassistant/motion_light.yaml"
-
-	response, err := s.Client().SendHACSCommand(s.Context(), "blueprint/list", map[string]any{
-		"domain": "automation",
-	})
-	s.Require().NoError(err, "Failed to list automation blueprints")
-	blueprints, _ := response.(map[string]any)
-	if _, ok := blueprints[blueprintPath]; !ok {
-		s.T().Skipf("blueprint %s is not installed", blueprintPath)
-	}
-
 	automationID := GenerateTestID("auto_bp")
-	motionEntityID := BuildEntityID("binary_sensor", automationID+"_motion")
-	lightEntityID := BuildEntityID("light", automationID+"_light")
+	motionEntityID, lightEntityID := s.createBlueprintAutomation(automationID)
 
+	result := s.CallTool("manage_automation", map[string]any{
+		"action":        "get",
+		"automation_id": automationID,
+	})
+	s.Require().False(result.IsError, "get should succeed: %s", resultText(result))
+	text := resultText(result)
+	s.Contains(text, "Triggers (")
+	s.Contains(text, motionEntityID)
+	s.Contains(text, lightEntityID)
+	s.NotContains(text, "Triggers: None")
+	// #427: the stored reference is shown although Home Assistant returned the entry expanded.
+	s.Contains(text, "Blueprint: "+testBlueprintPath(automationID))
+	s.Contains(text, "no_motion_wait")
+}
+
+// testAutomationBlueprintYAML is a minimal automation blueprint with the input names of the
+// bundled homeassistant/motion_light.yaml, which a test instance need not have installed.
+const testAutomationBlueprintYAML = `blueprint:
+  name: %s
+  domain: automation
+  input:
+    motion_entity:
+      name: Motion Sensor
+      selector:
+        entity: {}
+    light_target:
+      name: Light
+      selector:
+        target:
+          entity:
+            domain: light
+    no_motion_wait:
+      name: Wait time
+      default: 120
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: seconds
+triggers:
+  - trigger: state
+    entity_id: !input motion_entity
+    to: "on"
+actions:
+  - action: light.turn_on
+    target: !input light_target
+  - delay:
+      seconds: !input no_motion_wait
+`
+
+// testBlueprintPath is the blueprint path createBlueprintAutomation saves the blueprint of
+// automationID under (blueprint/save appends .yaml, blueprint/delete needs it).
+func testBlueprintPath(automationID string) string {
+	return "mcptest/" + automationID + ".yaml"
+}
+
+// createBlueprintAutomation saves a test automation blueprint (see testAutomationBlueprintYAML)
+// and creates the stored blueprint automation automationID from it, inputs motion_entity,
+// light_target and no_motion_wait 45. It returns the motion and light entity ids used as inputs
+// and skips the test only when blueprint/save is an unknown command. Cleanup deletes the
+// automation, then the blueprint (Home Assistant refuses to delete a blueprint in use).
+func (s *AutomationToolDispatchTestSuite) createBlueprintAutomation(automationID string) (motion, light string) {
+	blueprintPath := testBlueprintPath(automationID)
+	_, err := s.Client().SendHACSCommand(s.Context(), "blueprint/save", map[string]any{
+		"domain": "automation",
+		"path":   blueprintPath,
+		"yaml":   fmt.Sprintf(testAutomationBlueprintYAML, automationID),
+	})
+	if err != nil && strings.Contains(err.Error(), "unknown_command") {
+		s.T().Skipf("blueprint/save is not available: %v", err)
+	}
+	s.Require().NoError(err, "Failed to save the test blueprint")
+	// Registered first so it runs last (t.Cleanup is LIFO), after the automation is gone.
+	s.RegisterCleanup(func() { s.deleteTestBlueprint(blueprintPath) })
+
+	motion = BuildEntityID("binary_sensor", automationID+"_motion")
+	light = BuildEntityID("light", automationID+"_light")
 	s.RegisterCleanup(func() {
 		_ = s.Client().DeleteAutomation(s.Context(), automationID)
 	})
@@ -613,8 +678,8 @@ func (s *AutomationToolDispatchTestSuite) TestGetBlueprintAutomationExpanded() {
 		"use_blueprint": map[string]any{
 			"path": blueprintPath,
 			"input": map[string]any{
-				"motion_entity":  motionEntityID,
-				"light_target":   map[string]any{"entity_id": lightEntityID},
+				"motion_entity":  motion,
+				"light_target":   map[string]any{"entity_id": light},
 				"no_motion_wait": 45,
 			},
 		},
@@ -627,19 +692,108 @@ func (s *AutomationToolDispatchTestSuite) TestGetBlueprintAutomationExpanded() {
 	s.Require().NoError(err, "Home Assistant rejected the blueprint automation")
 	_, err = s.WaitForAutomation(automationID, 30*time.Second)
 	s.Require().NoError(err, "Automation did not appear")
+	return motion, light
+}
+
+// deleteTestBlueprint removes a test automation blueprint, retrying for a while: Home Assistant
+// refuses while an automation still uses it, and the deleted automation unloads asynchronously.
+func (s *AutomationToolDispatchTestSuite) deleteTestBlueprint(blueprintPath string) {
+	var err error
+	for range 20 {
+		_, err = s.Client().SendHACSCommand(s.Context(), "blueprint/delete", map[string]any{
+			"domain": "automation",
+			"path":   blueprintPath,
+		})
+		if err == nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	s.T().Logf("could not delete test blueprint %s: %v", blueprintPath, err)
+}
+
+// storedAutomationEntry returns automationID's entry as stored in automations.yaml.
+func (s *AutomationToolDispatchTestSuite) storedAutomationEntry(automationID string) map[string]any {
+	raw, found, err := s.Client().GetConfigFileEntry(s.Context(), "automation", automationID)
+	s.Require().NoError(err)
+	s.Require().True(found, "automation %s must have a stored entry", automationID)
+	var entry map[string]any
+	s.Require().NoError(json.Unmarshal(raw, &entry))
+	return entry
+}
+
+// TestBlueprintAutomationUpdateKeepsReference pins the blueprint write bug: an alias update of a
+// working blueprint automation must keep its use_blueprint reference, not store the expansion.
+func (s *AutomationToolDispatchTestSuite) TestBlueprintAutomationUpdateKeepsReference() {
+	automationID := GenerateTestID("auto_bp_upd")
+	s.createBlueprintAutomation(automationID)
 
 	result := s.CallTool("manage_automation", map[string]any{
-		"action":        "get",
+		"action":        "update",
 		"automation_id": automationID,
+		"alias":         automationID + "_renamed",
 	})
-	s.Require().False(result.IsError, "get should succeed: %s", resultText(result))
-	text := resultText(result)
-	s.Contains(text, "Triggers (")
-	s.Contains(text, motionEntityID)
-	s.NotContains(text, "Triggers: None")
-	// #427: the stored reference is shown although Home Assistant returned the entry expanded.
-	s.Contains(text, "Blueprint: "+blueprintPath)
-	s.Contains(text, "no_motion_wait")
+	s.Require().False(result.IsError, "update should succeed: %s", resultText(result))
+
+	entry := s.storedAutomationEntry(automationID)
+	ref, ok := entry["use_blueprint"].(map[string]any)
+	s.Require().True(ok, "the stored entry lost use_blueprint: %v", entry)
+	s.Equal(testBlueprintPath(automationID), ref["path"])
+	s.NotContains(entry, "triggers", "the expanded triggers must not be stored")
+	s.Equal(automationID+"_renamed", entry["alias"])
+}
+
+// TestBlueprintAutomationPatchInput pins that a patch on /use_blueprint/input/<name> changes the
+// blueprint input in the stored entry and keeps the reference.
+func (s *AutomationToolDispatchTestSuite) TestBlueprintAutomationPatchInput() {
+	automationID := GenerateTestID("auto_bp_patch")
+	s.createBlueprintAutomation(automationID)
+
+	result := s.CallTool("manage_automation", map[string]any{
+		"action":        "patch",
+		"automation_id": automationID,
+		"operations": []any{
+			map[string]any{"op": "replace", "path": "/use_blueprint/input/no_motion_wait", "value": 90},
+		},
+	})
+	s.Require().False(result.IsError, "patch should succeed: %s", resultText(result))
+	s.Contains(resultText(result), "blueprint reference kept")
+
+	entry := s.storedAutomationEntry(automationID)
+	ref, ok := entry["use_blueprint"].(map[string]any)
+	s.Require().True(ok, "the stored entry lost use_blueprint: %v", entry)
+	s.Equal(testBlueprintPath(automationID), ref["path"])
+	input, ok := ref["input"].(map[string]any)
+	s.Require().True(ok, "use_blueprint has no input: %v", ref)
+	s.EqualValues(90, input["no_motion_wait"])
+	s.NotContains(entry, "triggers")
+}
+
+// TestBlueprintAutomationUpdateRefusesTrigger pins that update refuses a content argument on a
+// blueprint automation and leaves the stored entry untouched.
+func (s *AutomationToolDispatchTestSuite) TestBlueprintAutomationUpdateRefusesTrigger() {
+	automationID := GenerateTestID("auto_bp_refuse")
+	motionEntityID, _ := s.createBlueprintAutomation(automationID)
+
+	before, found, err := s.Client().GetConfigFileEntry(s.Context(), "automation", automationID)
+	s.Require().NoError(err)
+	s.Require().True(found)
+
+	result := s.CallTool("manage_automation", map[string]any{
+		"action":        "update",
+		"automation_id": automationID,
+		"trigger": []any{
+			map[string]any{"trigger": "state", "entity_id": motionEntityID, "to": "off"},
+		},
+	})
+	s.Require().True(result.IsError, "update with trigger must be refused, got: %s", resultText(result))
+	s.Contains(resultText(result), "trigger")
+	s.Contains(resultText(result), testBlueprintPath(automationID))
+
+	after, found, err := s.Client().GetConfigFileEntry(s.Context(), "automation", automationID)
+	s.Require().NoError(err)
+	s.Require().True(found)
+	s.JSONEq(string(before), string(after), "the stored entry must be unchanged")
 }
 
 // TestToggleAndTriggerByConfigIDWithDifferentSlug pins #424: an automation whose alias slugifies

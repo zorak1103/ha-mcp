@@ -3658,7 +3658,8 @@ func TestManageAutomation_UpdateForTimerWarning(t *testing.T) {
 
 // TestManageAutomation_YAMLDefinedGuard verifies that update/patch refuse to write an automation
 // whose id is not present in automations.yaml instead of silently creating a duplicate orphan
-// entity, and that a probe failure degrades gracefully by letting the write proceed.
+// entity, and that a failed stored-entry read refuses the write (fail closed: the read decides
+// whether the entry uses a blueprint).
 func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 	t.Parallel()
 
@@ -3754,8 +3755,9 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("update proceeds when the probe fails (graceful degradation)", func(t *testing.T) {
+	t.Run("update refuses when the stored-entry read fails (fail closed)", func(t *testing.T) {
 		t.Parallel()
+		updateCalled := false
 		client := &UniversalMockClient{}
 		client.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
 			return []homeassistant.Automation{{EntityID: "automation.morning_routine", ConfigID: "morning_routine"}}, nil
@@ -3764,7 +3766,10 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 			cfg := *baseConfig
 			return &homeassistant.Automation{EntityID: "automation.morning_routine", Config: &cfg}, nil
 		}
-		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error { return nil }
+		client.UpdateAutomationFn = func(context.Context, string, homeassistant.AutomationConfig) error {
+			updateCalled = true
+			return nil
+		}
 		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
 			return nil, false, errors.New("probe unavailable")
 		}
@@ -3773,11 +3778,14 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if result.IsError {
-			t.Fatalf("expected success (a failed probe must not block the write), got error: %s", result.Content[0].Text)
+		if !result.IsError {
+			t.Fatalf("expected a refusal (a failed stored-entry read must block the write), got: %s", result.Content[0].Text)
 		}
-		if !strings.Contains(result.Content[0].Text, "updated successfully") {
-			t.Errorf("expected success message, got: %s", result.Content[0].Text)
+		if !strings.Contains(result.Content[0].Text, "probe unavailable") {
+			t.Errorf("expected the refusal to name the read error, got: %s", result.Content[0].Text)
+		}
+		if updateCalled {
+			t.Error("UpdateAutomation must NOT be called when the stored-entry read fails")
 		}
 	})
 

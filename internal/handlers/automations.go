@@ -34,6 +34,10 @@ const (
 	automationActionSchema   = "schema"
 )
 
+// automationNoChangesFormat is the message of an update or patch that changes nothing, so it
+// skips the write (%s: the automation as the caller named it).
+const automationNoChangesFormat = "Automation '%s': no changes detected, skipping write (reload and for: timer reset avoided)"
+
 // automationIDListHint tells a caller who passed no automation where to find one.
 const automationIDListHint = "Use 'list' action to find IDs (shown in [brackets])"
 
@@ -577,6 +581,17 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 		return errorResult(fmt.Sprintf("Error getting current automation: %v", err)), nil
 	}
 
+	// current.EntityID reflects the entity actually resolved above (an exact friendly name or
+	// config id names a different entity than a bare entityID guess).
+	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
+
+	// The stored entry, read once: a blueprint entry is written from it (the running config is
+	// the expansion, without use_blueprint); for any other entry it is the write guard below.
+	entry := fetchStoredEntry(ctx, client, automationDomain, actualConfigID)
+	if _, ok := entry.blueprintRef(); ok {
+		return handleBlueprintAutomationUpdate(ctx, client, automationID, checkEntityID, actualConfigID, current, entry, args)
+	}
+
 	if current.Config == nil {
 		current.Config = &homeassistant.AutomationConfig{ID: actualConfigID}
 	}
@@ -591,15 +606,13 @@ func (h *AutomationHandlers) handleUpdate(ctx context.Context, client homeassist
 	// Detect no-op updates on the ordered encoding: no-op writes cause a needless
 	// HA reload that resets in-flight "for:" trigger timers.
 	if !applyAutomationUpdateOrdered(ctx, current.Config, args) {
-		return successResult(fmt.Sprintf("Automation '%s': no changes detected, skipping write (reload and for: timer reset avoided)", automationID)), nil
+		return successResult(fmt.Sprintf(automationNoChangesFormat, automationID)), nil
 	}
 
-	// current.EntityID reflects the entity actually resolved above (an exact friendly name or
-	// config id names a different entity than a bare entityID guess). Refuse to write an automation
-	// whose id is not present in automations.yaml: the config API silently creates a duplicate
-	// orphan entity instead of updating the existing one.
-	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
-	if guardErr := configWriteGuardError(ctx, client, "automation", "update", automationID, checkEntityID, actualConfigID); guardErr != nil {
+	// Refuse to write an automation whose id is not present in automations.yaml (the config API
+	// silently creates a duplicate orphan entity instead of updating the existing one), or whose
+	// stored entry could not be read.
+	if guardErr := storedEntryGuardError(ctx, client, entry, automationDomain, automationActionUpdate, automationID, checkEntityID, actualConfigID); guardErr != nil {
 		return guardErr, nil
 	}
 
@@ -735,6 +748,21 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 	if err != nil {
 		return errorResult(fmt.Sprintf("error getting automation: %v", err)), nil
 	}
+	dryRun, _ := args["dry_run"].(bool)
+	// current.EntityID reflects the entity actually resolved above (an exact friendly name or
+	// config id names a different entity than a bare entityID guess).
+	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
+
+	// The stored entry, read once when there is a config id to read it by: a blueprint entry is
+	// patched on it; for any other entry it is the write guard of applyPatchedAutomationWrite.
+	actualConfigID, idErr := automationWriteConfigID(current)
+	var entry storedEntry
+	if idErr == nil {
+		entry = fetchStoredEntry(ctx, client, automationDomain, actualConfigID)
+		if _, ok := entry.blueprintRef(); ok {
+			return handleBlueprintAutomationPatch(ctx, client, automationID, checkEntityID, actualConfigID, current, entry, ops, dryRun)
+		}
+	}
 
 	if current.Config == nil {
 		current.Config = &homeassistant.AutomationConfig{ID: current.ConfigID}
@@ -757,23 +785,18 @@ func (h *AutomationHandlers) handlePatch(ctx context.Context, client homeassista
 		return errorResult(fmt.Sprintf("error applying patch: %v", patchErr)), nil
 	}
 
-	if dryRun, _ := args["dry_run"].(bool); dryRun {
+	if dryRun {
 		return dryRunPatchResult(configMap, resolvedOps, "automation", automationID, len(ops))
 	}
 
-	// Looked up after the dry run on purpose: a dry run writes nothing, so it still serves a YAML
+	// Checked after the dry run on purpose: a dry run writes nothing, so it still serves a YAML
 	// automation without an id (to get the patched config to paste into its source file).
-	actualConfigID, err := automationWriteConfigID(current)
-	if err != nil {
-		return errorResult(fmt.Sprintf("error getting automation: %v", err)), nil
+	if idErr != nil {
+		return errorResult(fmt.Sprintf("error getting automation: %v", idErr)), nil
 	}
 
-	// current.EntityID reflects the entity actually resolved above (an exact friendly name or
-	// config id names a different entity than a bare entityID guess).
-	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
-
 	return applyPatchedAutomationWrite(ctx, client, automationID, checkEntityID, actualConfigID,
-		configMap, patchedMap, configOrder, patchedOrder, current.Config.Triggers, prev, len(ops))
+		configMap, patchedMap, configOrder, patchedOrder, current.Config.Triggers, prev, entry, len(ops))
 }
 
 // applyPatchedAutomationWrite writes the patched config to HA and returns the success result.
@@ -793,15 +816,17 @@ func applyPatchedAutomationWrite(
 	configOrder, patchedOrder *jsonorder.Order,
 	oldTriggers []any,
 	prev preWriteConfig,
+	entry storedEntry,
 	numOps int,
 ) (*mcp.ToolsCallResult, error) {
 	if orderedConfigEqual(configMap, configOrder, patchedMap, patchedOrder) {
-		return successResult(fmt.Sprintf("Automation '%s': no changes detected, skipping write (reload and for: timer reset avoided)", automationID)), nil
+		return successResult(fmt.Sprintf(automationNoChangesFormat, automationID)), nil
 	}
 
-	// Refuse to write an automation whose id is not present in automations.yaml: the config
-	// API silently creates a duplicate orphan entity instead of updating it.
-	if guardErr := configWriteGuardError(ctx, client, "automation", "patch", automationID, entityID, actualConfigID); guardErr != nil {
+	// Refuse to write an automation whose id is not present in automations.yaml (the config API
+	// silently creates a duplicate orphan entity instead of updating it), or whose stored entry
+	// (entry, read by handlePatch) could not be read.
+	if guardErr := storedEntryGuardError(ctx, client, entry, automationDomain, automationActionPatch, automationID, entityID, actualConfigID); guardErr != nil {
 		return guardErr, nil
 	}
 

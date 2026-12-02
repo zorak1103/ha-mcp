@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
+	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
 const (
@@ -67,4 +69,25 @@ func storedBlueprintRef(ctx context.Context, client homeassistant.Client, domain
 	}
 	ref, _ := fetchStoredEntry(ctx, client, domain, configID).blueprintRef()
 	return ref
+}
+
+// storedEntryGuardError is the write guard on an already read stored entry e of configID: a
+// failed read refuses the write (it could hide a blueprint reference the write would drop), a
+// missing entry gets configFileMissingWriteError's refusal; nil lets the write proceed.
+// Arguments as for configFileMissingWriteError.
+func storedEntryGuardError(
+	ctx context.Context,
+	client homeassistant.Client,
+	e storedEntry,
+	domain, action, displayID, entityID, configID string,
+) *mcp.ToolsCallResult {
+	if e.Err != nil {
+		return errorResult(fmt.Sprintf(
+			"cannot %s '%s': could not read the stored %s config of %s (id %q) to check it before writing: %v - nothing was written",
+			action, displayID, domain, entityID, configID, e.Err))
+	}
+	if !e.Found {
+		return errorResult(configFileMissingWriteError(ctx, client, domain, action, displayID, entityID, configID))
+	}
+	return nil
 }
