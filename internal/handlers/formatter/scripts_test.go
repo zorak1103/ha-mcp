@@ -591,3 +591,49 @@ func TestNaturalScriptFormatter_FormatDetail_Blueprint(t *testing.T) {
 		t.Errorf("output must not contain %q\n%s", "Sequence: (empty)", got)
 	}
 }
+
+// TestNaturalScriptDetail_StoredBlueprint pins #427 for scripts: the stored reference shows
+// before the expanded Sequence section.
+func TestNaturalScriptDetail_StoredBlueprint(t *testing.T) {
+	t.Parallel()
+
+	var cfg homeassistant.ScriptConfig
+	raw := `{"alias":"s","sequence":[{"action":"light.turn_on","target":{"entity_id":"light.a"}}]}`
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("decoding fixture: %v", err)
+	}
+	f := &NaturalScriptFormatter{now: goldenNow}
+	got, err := f.FormatDetail(context.Background(), homeassistant.Script{
+		EntityID: "script.s", State: "off", Config: &cfg,
+		UseBlueprint: json.RawMessage(`{"path":"homeassistant/confirmable_notification.yaml","input":{"notify_device":"d1"}}`),
+	})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+
+	assertInOrder(t, got, "Blueprint: homeassistant/confirmable_notification.yaml\n", "Blueprint inputs (1):", "Sequence (")
+	if strings.Contains(got, msgScriptBlueprintNotExpanded) {
+		t.Errorf("output must not contain the not-expanded message\n%s", got)
+	}
+}
+
+// TestJSONScriptDetail_UseBlueprintField pins the top-level use_blueprint member of the JSON
+// script detail.
+func TestJSONScriptDetail_UseBlueprintField(t *testing.T) {
+	t.Parallel()
+
+	const ref = `{"path":"homeassistant/confirmable_notification.yaml","input":{"notify_device":"d1"}}`
+	got, err := (&JSONScriptFormatter{}).FormatDetail(context.Background(), homeassistant.Script{
+		EntityID: "script.s", UseBlueprint: json.RawMessage(ref),
+	})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatalf("output is not JSON: %v\n%s", err, got)
+	}
+	if string(decoded["use_blueprint"]) != ref {
+		t.Errorf("use_blueprint = %s, want %s", decoded["use_blueprint"], ref)
+	}
+}

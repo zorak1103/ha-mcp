@@ -637,6 +637,9 @@ func (s *AutomationToolDispatchTestSuite) TestGetBlueprintAutomationExpanded() {
 	s.Contains(text, "Triggers (")
 	s.Contains(text, motionEntityID)
 	s.NotContains(text, "Triggers: None")
+	// #427: the stored reference is shown although Home Assistant returned the entry expanded.
+	s.Contains(text, "Blueprint: "+blueprintPath)
+	s.Contains(text, "no_motion_wait")
 }
 
 // TestToggleAndTriggerByConfigIDWithDifferentSlug pins #424: an automation whose alias slugifies

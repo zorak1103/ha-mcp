@@ -151,6 +151,11 @@ type Automation struct {
 	// ConfigID is the config id HA exposes as the state attribute "id". Only
 	// ListAutomations sets it; it stays out of JSON so list output is unchanged.
 	ConfigID string `json:"-"`
+
+	// UseBlueprint is the use_blueprint reference stored in automations.yaml, verbatim. Home
+	// Assistant returns a working blueprint automation expanded, without it, so only get sets
+	// it, from the stored entry; it is omitted when the entry is not a blueprint one.
+	UseBlueprint json.RawMessage `json:"use_blueprint,omitempty"`
 }
 
 // AutomationConfig represents the configuration of an automation.
@@ -449,6 +454,10 @@ type Script struct {
 	FriendlyName  string        `json:"friendly_name,omitempty"`
 	LastTriggered string        `json:"last_triggered,omitempty"`
 	Config        *ScriptConfig `json:"config,omitempty"`
+
+	// UseBlueprint is the use_blueprint reference stored in scripts.yaml, verbatim; only get
+	// sets it (see Automation.UseBlueprint).
+	UseBlueprint json.RawMessage `json:"use_blueprint,omitempty"`
 }
 
 // ScriptConfig represents the configuration of a script.

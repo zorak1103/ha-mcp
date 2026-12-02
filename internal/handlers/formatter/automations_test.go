@@ -1483,3 +1483,81 @@ func TestNaturalAutomationFormatter_FormatDetail_Blueprint(t *testing.T) {
 		}
 	})
 }
+
+// TestNaturalAutomationDetail_StoredBlueprint pins #427: a blueprint automation Home Assistant
+// expanded shows the reference stored in automations.yaml (Automation.UseBlueprint) before its
+// expanded sections, and not the not-expanded message.
+func TestNaturalAutomationDetail_StoredBlueprint(t *testing.T) {
+	t.Parallel()
+
+	var cfg homeassistant.AutomationConfig
+	raw := `{"id":"bp1","alias":"Motion light","triggers":[{"trigger":"state","entity_id":"binary_sensor.hall","to":"on"}],"actions":[{"action":"light.turn_on","target":{"entity_id":"light.a"}}]}`
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("decoding fixture: %v", err)
+	}
+	f := &NaturalAutomationFormatter{now: goldenNow}
+	got, err := f.FormatDetail(context.Background(), homeassistant.Automation{
+		EntityID: "automation.bp1", State: "on", Config: &cfg,
+		UseBlueprint: json.RawMessage(`{"path":"homeassistant/motion_light.yaml","input":{"motion_entity":"binary_sensor.hall"}}`),
+	})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+
+	assertInOrder(t, got, "Blueprint: homeassistant/motion_light.yaml\n", "Blueprint inputs (1):", "Triggers (")
+	if strings.Contains(got, msgBlueprintNotExpanded) {
+		t.Errorf("output must not contain the not-expanded message\n%s", got)
+	}
+}
+
+// TestNaturalAutomationDetail_RunningBlueprintWins pins that a use_blueprint in the running
+// config (a blueprint Home Assistant could not expand) takes precedence over the stored one.
+func TestNaturalAutomationDetail_RunningBlueprintWins(t *testing.T) {
+	t.Parallel()
+
+	var cfg homeassistant.AutomationConfig
+	raw := `{"id":"bp1","use_blueprint":{"path":"running.yaml"}}`
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("decoding fixture: %v", err)
+	}
+	f := &NaturalAutomationFormatter{now: goldenNow}
+	got, err := f.FormatDetail(context.Background(), homeassistant.Automation{
+		EntityID: "automation.bp1", State: "on", Config: &cfg,
+		UseBlueprint: json.RawMessage(`{"path":"stored.yaml"}`),
+	})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+	if !strings.Contains(got, "Blueprint: running.yaml\n") || strings.Contains(got, "stored.yaml") {
+		t.Errorf("running reference must win\n%s", got)
+	}
+}
+
+// TestJSONAutomationDetail_UseBlueprintField pins that the JSON detail carries the stored
+// reference as a top-level use_blueprint member, verbatim.
+func TestJSONAutomationDetail_UseBlueprintField(t *testing.T) {
+	t.Parallel()
+
+	const ref = `{"path":"homeassistant/motion_light.yaml","input":{"motion_entity":"binary_sensor.hall"}}`
+	got, err := (&JSONAutomationFormatter{}).FormatDetail(context.Background(), homeassistant.Automation{
+		EntityID: "automation.bp1", UseBlueprint: json.RawMessage(ref),
+	})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatalf("output is not JSON: %v\n%s", err, got)
+	}
+	if string(decoded["use_blueprint"]) != ref {
+		t.Errorf("use_blueprint = %s, want %s", decoded["use_blueprint"], ref)
+	}
+
+	plain, err := (&JSONAutomationFormatter{}).FormatDetail(context.Background(), homeassistant.Automation{EntityID: "automation.p"})
+	if err != nil {
+		t.Fatalf("FormatDetail() error = %v", err)
+	}
+	if strings.Contains(plain, "use_blueprint") {
+		t.Errorf("plain automation must not carry use_blueprint\n%s", plain)
+	}
+}

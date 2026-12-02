@@ -304,11 +304,19 @@ func (h *ScriptHandlers) handleGet(ctx context.Context, client homeassistant.Cli
 		}
 	}
 
+	// The script's own entity id names its config entry; the input may be an alias.
+	_, configID := normalizeScriptID(script.EntityID)
+	if script.EntityID == "" {
+		_, configID = normalizeScriptID(scriptID)
+	}
+	filled := *script
+	filled.UseBlueprint = storedBlueprintRef(ctx, client, "script", configID)
+
 	formatStr, _ := args["format"].(string)
 	format := formatter.ParseFormat(formatStr)
 	f := formatter.NewScriptFormatter(format)
 
-	output, err := f.FormatDetail(ctx, *script)
+	output, err := f.FormatDetail(ctx, filled)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting script: %v", err)), nil
 	}

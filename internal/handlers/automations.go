@@ -423,6 +423,9 @@ func (h *AutomationHandlers) handleGet(ctx context.Context, client homeassistant
 	}
 
 	filled := withAutomationRuntimeState(ctx, client, *automation)
+	if automation.Config != nil {
+		filled.UseBlueprint = storedBlueprintRef(ctx, client, "automation", automation.Config.ID)
+	}
 
 	format := formatter.ParseFormat(getString(args, "format"))
 	f := formatter.NewAutomationFormatter(format)

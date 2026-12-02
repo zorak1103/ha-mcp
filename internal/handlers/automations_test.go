@@ -4992,3 +4992,110 @@ func TestAutomationList_JSONIsPure(t *testing.T) {
 		}
 	})
 }
+
+// storedBlueprintEntry is the stored automations.yaml entry of a blueprint automation.
+const storedBlueprintEntry = `{"id":"bp1","alias":"Motion light","use_blueprint":{"path":"homeassistant/motion_light.yaml","input":{"motion_entity":"binary_sensor.hall"}}}`
+
+// expandedMotionAutomation is a blueprint automation as Home Assistant returns it when the
+// blueprint expanded: triggers and actions, no use_blueprint.
+func expandedMotionAutomation() (*homeassistant.Automation, error) {
+	var cfg homeassistant.AutomationConfig
+	raw := `{"id":"bp1","alias":"Motion light","triggers":[{"trigger":"state","entity_id":"binary_sensor.hall","to":"on"}],"actions":[{"action":"light.turn_on","target":{"entity_id":"light.a"}}]}`
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, err
+	}
+	return &homeassistant.Automation{EntityID: "automation.motion_light", Config: &cfg}, nil
+}
+
+// TestManageAutomation_Get_StoredBlueprint pins #427 end to end: get reads the stored entry
+// (domain automation, the config's id) and shows its blueprint reference above the expanded
+// sections; JSON carries it as use_blueprint.
+func TestManageAutomation_Get_StoredBlueprint(t *testing.T) {
+	t.Parallel()
+
+	for _, format := range []string{"natural", "json"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+
+			var gotDomain, gotID string
+			client := &UniversalMockClient{
+				GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+					return expandedMotionAutomation()
+				},
+				GetStateFn: kitchenNightState("on", nil),
+				GetConfigFileEntryFn: func(_ context.Context, domain, configID string) (json.RawMessage, bool, error) {
+					gotDomain, gotID = domain, configID
+					return json.RawMessage(storedBlueprintEntry), true, nil
+				},
+			}
+			result, err := (&AutomationHandlers{}).handleManageAutomation(context.Background(), client,
+				map[string]any{"action": "get", "automation_id": "bp1", "format": format})
+			if err != nil {
+				t.Fatalf("handleManageAutomation() error = %v", err)
+			}
+			text := resultText(t, result)
+			if result.IsError {
+				t.Fatalf("unexpected error result: %s", text)
+			}
+			if gotDomain != "automation" || gotID != "bp1" {
+				t.Errorf("GetConfigFileEntry called with (%q, %q), want (automation, bp1)", gotDomain, gotID)
+			}
+			if format == "json" {
+				var decoded map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+					t.Fatalf("output is not JSON: %v\n%s", err, text)
+				}
+				if got := string(decoded["use_blueprint"]); !strings.Contains(got, "homeassistant/motion_light.yaml") {
+					t.Errorf("use_blueprint = %s", got)
+				}
+				return
+			}
+			if !strings.Contains(text, "Blueprint: homeassistant/motion_light.yaml\n") || !strings.Contains(text, "Triggers (") {
+				t.Errorf("output lacks the stored blueprint or the expanded sections\n%s", text)
+			}
+		})
+	}
+}
+
+// TestManageAutomation_Get_StoredReadErrorIgnored pins that a failing stored-entry read
+// never fails get: the output equals the output without the read.
+func TestManageAutomation_Get_StoredReadErrorIgnored(t *testing.T) {
+	t.Parallel()
+
+	get := func(entryFn func(context.Context, string, string) (json.RawMessage, bool, error)) string {
+		client := &UniversalMockClient{
+			GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+				return expandedMotionAutomation()
+			},
+			GetStateFn:           kitchenNightState("on", nil),
+			GetConfigFileEntryFn: entryFn,
+		}
+		result, err := (&AutomationHandlers{}).handleManageAutomation(context.Background(), client,
+			map[string]any{"action": "get", "automation_id": "bp1"})
+		if err != nil {
+			t.Fatalf("handleManageAutomation() error = %v", err)
+		}
+		if result.IsError {
+			t.Fatalf("unexpected error result: %s", resultText(t, result))
+		}
+		return resultText(t, result)
+	}
+
+	want := get(func(context.Context, string, string) (json.RawMessage, bool, error) { return nil, false, nil })
+	for name, fn := range map[string]func(context.Context, string, string) (json.RawMessage, bool, error){
+		"error": func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, errors.New("boom")
+		},
+		"not found": func(context.Context, string, string) (json.RawMessage, bool, error) { return nil, false, nil },
+		"plain": func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return json.RawMessage(`{"id":"bp1"}`), true, nil
+		},
+	} {
+		if got := get(fn); got != want {
+			t.Errorf("%s: output differs from the no-read output\n got: %s\nwant: %s", name, got, want)
+		}
+	}
+	if strings.Contains(want, "Blueprint") {
+		t.Errorf("baseline output must not mention a blueprint\n%s", want)
+	}
+}

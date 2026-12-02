@@ -3783,3 +3783,77 @@ func TestCallService_JSONIsPure(t *testing.T) {
 		}
 	})
 }
+
+// TestManageScript_Get_StoredBlueprint pins #427 for scripts: get reads the stored entry
+// (domain script, config id = object id) and shows its blueprint reference.
+func TestManageScript_Get_StoredBlueprint(t *testing.T) {
+	t.Parallel()
+
+	var gotDomain, gotID string
+	client := &UniversalMockClient{
+		GetScriptFn: func(context.Context, string) (*homeassistant.Script, error) {
+			return &homeassistant.Script{
+				EntityID: "script.notify_me",
+				State:    "off",
+				Config: &homeassistant.ScriptConfig{
+					Alias:    "Notify me",
+					Sequence: []any{map[string]any{"action": "notify.send_message"}},
+				},
+			}, nil
+		},
+		GetConfigFileEntryFn: func(_ context.Context, domain, configID string) (json.RawMessage, bool, error) {
+			gotDomain, gotID = domain, configID
+			return json.RawMessage(`{"alias":"Notify me","use_blueprint":{"path":"homeassistant/confirmable_notification.yaml","input":{"notify_device":"d1"}}}`), true, nil
+		},
+	}
+	result, err := (&ScriptHandlers{}).handleManageScript(context.Background(), client,
+		map[string]any{"action": "get", "script_id": "script.notify_me"})
+	if err != nil {
+		t.Fatalf("handleManageScript() error = %v", err)
+	}
+	text := result.Content[0].Text
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", text)
+	}
+	if gotDomain != "script" || gotID != "notify_me" {
+		t.Errorf("GetConfigFileEntry called with (%q, %q), want (script, notify_me)", gotDomain, gotID)
+	}
+	if !strings.Contains(text, "Blueprint: homeassistant/confirmable_notification.yaml\n") || !strings.Contains(text, "Sequence (") {
+		t.Errorf("output lacks the stored blueprint or the Sequence section\n%s", text)
+	}
+}
+
+// TestManageScript_Get_StoredReadErrorIgnored pins that a failing stored-entry read never
+// fails get.
+func TestManageScript_Get_StoredReadErrorIgnored(t *testing.T) {
+	t.Parallel()
+
+	get := func(entryFn func(context.Context, string, string) (json.RawMessage, bool, error)) string {
+		client := &UniversalMockClient{
+			GetScriptFn: func(context.Context, string) (*homeassistant.Script, error) {
+				return &homeassistant.Script{
+					EntityID: "script.notify_me",
+					Config:   &homeassistant.ScriptConfig{Alias: "Notify me", Sequence: []any{map[string]any{"action": "notify.send_message"}}},
+				}, nil
+			},
+			GetConfigFileEntryFn: entryFn,
+		}
+		result, err := (&ScriptHandlers{}).handleManageScript(context.Background(), client,
+			map[string]any{"action": "get", "script_id": "notify_me"})
+		if err != nil {
+			t.Fatalf("handleManageScript() error = %v", err)
+		}
+		if result.IsError {
+			t.Fatalf("unexpected error result: %s", result.Content[0].Text)
+		}
+		return result.Content[0].Text
+	}
+
+	want := get(func(context.Context, string, string) (json.RawMessage, bool, error) { return nil, false, nil })
+	got := get(func(context.Context, string, string) (json.RawMessage, bool, error) {
+		return nil, false, errors.New("boom")
+	})
+	if got != want {
+		t.Errorf("output differs from the no-read output\n got: %s\nwant: %s", got, want)
+	}
+}

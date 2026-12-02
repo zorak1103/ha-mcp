@@ -173,6 +173,11 @@ func readBlueprintRef(src []byte) (any, bool) {
 	if !ok {
 		return nil, false
 	}
+	return decodeBlueprintRef(raw)
+}
+
+// decodeBlueprintRef decodes a raw use_blueprint value like readBlueprintRef does.
+func decodeBlueprintRef(raw []byte) (any, bool) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var ref any
@@ -180,6 +185,28 @@ func readBlueprintRef(src []byte) (any, bool) {
 		return nil, false
 	}
 	return ref, true
+}
+
+// resolveBlueprintRef picks the blueprint reference to show for a config: the running
+// config's own use_blueprint (a reference Home Assistant could not expand) when present,
+// else the reference stored in the config file (stored, a working blueprint Home Assistant
+// expanded). The order is the reference's own member order; false when neither exists.
+func resolveBlueprintRef(src []byte, cfgOrder *jsonorder.Order, stored json.RawMessage) (any, *jsonorder.Order, bool) {
+	if ref, ok := readBlueprintRef(src); ok {
+		return ref, cfgOrder.Field("use_blueprint"), true
+	}
+	if len(stored) == 0 {
+		return nil, nil, false
+	}
+	ref, ok := decodeBlueprintRef(stored)
+	if !ok {
+		return nil, nil, false
+	}
+	order, err := jsonorder.Capture(stored)
+	if err != nil {
+		order = nil
+	}
+	return ref, order, true
 }
 
 // writeBlueprintSection writes the blueprint reference of a config Home Assistant could
