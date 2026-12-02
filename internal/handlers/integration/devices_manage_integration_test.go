@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -54,6 +55,16 @@ func (s *DeviceManageIntegrationTestSuite) findDeviceByID(deviceID string) *home
 	return nil
 }
 
+// assertDeviceAttrIsNone asserts through a rendered template that a device registry
+// attribute is unset (null), not an empty string (issue #429). DeviceRegistryEntry
+// decodes both as "", so only the template can tell them apart.
+func (s *DeviceManageIntegrationTestSuite) assertDeviceAttrIsNone(deviceID, attr string) {
+	tmpl := fmt.Sprintf("{{ device_attr('%s', '%s') is none }}", deviceID, attr)
+	out, err := s.Client().RenderTemplate(s.Context(), tmpl)
+	s.Require().NoError(err, "rendering the device_attr template should succeed")
+	s.Equal("True", strings.TrimSpace(out), "%s should be stored as null after clearing", attr)
+}
+
 // TestDeviceRegistryList verifies that GetDeviceRegistry returns a parseable result.
 func (s *DeviceManageIntegrationTestSuite) TestDeviceRegistryList() {
 	devices, err := s.Client().GetDeviceRegistry(s.Context())
@@ -102,6 +113,11 @@ func (s *DeviceManageIntegrationTestSuite) TestDeviceUpdateNameByUser() {
 	_, err = s.Client().UpdateDeviceRegistryEntry(s.Context(), deviceID,
 		homeassistant.DeviceRegistryUpdateConfig{NameByUser: &originalName})
 	s.Require().NoError(err, "restoring original name should succeed")
+
+	// A device that started without a name must end without one (null, not "").
+	if originalName == "" {
+		s.assertDeviceAttrIsNone(deviceID, "name_by_user")
+	}
 }
 
 // TestDeviceUpdateAreaAssignment assigns a test area to a device, verifies it,
@@ -154,12 +170,42 @@ func (s *DeviceManageIntegrationTestSuite) TestDeviceUpdateAreaAssignment() {
 	d := s.findDeviceByID(deviceID)
 	s.Require().NotNil(d)
 	s.Empty(d.AreaID, "AreaID should be cleared")
+	s.assertDeviceAttrIsNone(deviceID, "area_id")
 
 	// Restore original area
 	_, err = s.Client().UpdateDeviceRegistryEntry(s.Context(), deviceID,
 		homeassistant.DeviceRegistryUpdateConfig{AreaID: &originalAreaID})
 	s.Require().NoError(err, "restoring original area should succeed")
 	_ = s.Client().DeleteArea(s.Context(), testAreaID)
+}
+
+// TestDeviceDeleteDryRunChangesNothing runs manage_device delete with dry_run on a
+// real device and verifies the plan parses and the device is still there. It never
+// runs a real delete.
+func (s *DeviceManageIntegrationTestSuite) TestDeviceDeleteDryRunChangesNothing() {
+	device := s.findAnyDevice()
+	if device == nil {
+		s.T().Skip("no devices available in registry")
+	}
+
+	result := s.CallTool("manage_device", map[string]any{
+		"action":    "delete",
+		"device_id": device.ID,
+		"dry_run":   true,
+		"format":    "json",
+	})
+	s.Require().NotNil(result)
+	s.Require().False(result.IsError, "dry run should not fail: %+v", result.Content)
+	s.Require().NotEmpty(result.Content)
+
+	var plan map[string]any
+	s.Require().NoError(json.Unmarshal([]byte(result.Content[0].Text), &plan), "dry run JSON should parse: %s", result.Content[0].Text)
+	s.Equal(true, plan["dry_run"], "dry_run should be true")
+	s.Equal(device.ID, plan["device_id"], "device_id should match")
+	s.Contains(plan, "config_entries", "config_entries should be present")
+	s.Contains(plan, "removable", "removable should be present")
+
+	s.NotNil(s.findDeviceByID(device.ID), "device must still exist after a dry run")
 }
 
 // TestDeviceUpdateLabels sets labels on a device, verifies them, replaces them,

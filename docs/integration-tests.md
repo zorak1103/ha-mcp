@@ -125,7 +125,7 @@ go test -tags=integration -v ./internal/handlers/integration/... 2>&1 | tee test
 | `TestPersonsIntegration`            | create, update (partial), delete, multiple persons                                                               |
 | `TestTagsIntegration`               | create, update, delete, multiple tags                                                                            |
 | `TestEntitiesManageIntegration`     | get, update (with label_mode and alias_mode), delete                                                             |
-| `TestDevicesManageIntegration`      | get, update (with label_mode), delete, natural `get_registry` device ids                                         |
+| `TestDevicesManageIntegration`      | get, update (label_mode; cleared fields stored as null), delete dry run, natural `get_registry` ids              |
 
 ### Advanced Feature Tests
 

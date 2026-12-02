@@ -129,6 +129,7 @@ ha-mcp/
 │   │   ├── devices_consolidated.go # Consolidated query_devices tool (health)
 │   │   ├── devices_health.go    # Device health: detect and remove problematic devices
 │   │   ├── devices_manage.go    # manage_device tool handler (device registry get/update/delete)
+│   │   ├── devices_delete.go    # manage_device delete: pre-flight removal check, orphan report, dry_run plan
 │   │   ├── automations.go       # Consolidated manage_automation tool
 │   │   ├── automations_coverage.go # Automation coverage analysis
 │   │   ├── helpers_consolidated.go  # manage_helper and helper_action tools

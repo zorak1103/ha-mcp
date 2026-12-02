@@ -656,6 +656,7 @@ type EntityRegistryUpdateConfig struct {
 
 // DeviceRegistryUpdateConfig represents configuration for updating a device registry entry.
 // Fields use pointer types to distinguish "not provided" from "set to empty".
+// A pointer to "" clears the field: NameByUser, AreaID and DisabledBy are sent as JSON null.
 type DeviceRegistryUpdateConfig struct {
 	NameByUser *string  `json:"name_by_user,omitempty"`
 	AreaID     *string  `json:"area_id,omitempty"`
