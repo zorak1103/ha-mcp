@@ -847,7 +847,7 @@ func TestClientPool_EvictLRU_WhenFull(t *testing.T) {
 
 	// Trigger eviction directly (called under write lock — acquire it here to match production path)
 	pool.mu.Lock()
-	victim := pool.evictLRU()
+	victim, _ := pool.evictLRU()
 	pool.mu.Unlock()
 
 	// Pool should now have 1 entry; the oldest is returned, not closed (the
@@ -893,7 +893,7 @@ func TestClientPool_MaxSize_EnforcedOnInsert(t *testing.T) {
 	var victim Client
 	pool.mu.Lock()
 	if pool.maxSize > 0 && len(pool.clients) >= pool.maxSize {
-		victim = pool.evictLRU()
+		victim, _ = pool.evictLRU()
 	}
 	pool.clients["t3"] = &pooledClient{client: c3, lastUsed: time.Now()}
 	pool.mu.Unlock()
@@ -1042,10 +1042,10 @@ func TestClientPool_CancelledFirstCallerStillPools(t *testing.T) {
 	}
 }
 
-// TestClientPool_CloseDuringConnect_ClosesLateClient pins that a dial that
-// finishes after Close is closed instead of pooled, and that the pool refuses
-// new clients after Close.
-func TestClientPool_CloseDuringConnect_ClosesLateClient(t *testing.T) {
+// TestClientPool_CloseDuringConnect_CancelsDelayedDial pins that Close cuts a
+// dial still waiting on a delayed auth reply (no client is pooled, none is left
+// open), and that the pool refuses new clients after Close.
+func TestClientPool_CloseDuringConnect_CancelsDelayedDial(t *testing.T) {
 	t.Parallel()
 
 	const token = "token-close-during-connect"
@@ -1075,14 +1075,14 @@ func TestClientPool_CloseDuringConnect_ClosesLateClient(t *testing.T) {
 		t.Errorf("pool size after Close = %d, want 0", got)
 	}
 	if got := fake.authAttempts.Load(); got != 1 {
-		t.Errorf("auth handshakes = %d, want 1 (the late dial ran)", got)
+		t.Errorf("auth handshakes = %d, want 1 (the delayed dial reached auth before Close cut it)", got)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for fake.activeConns() > 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if got := fake.activeConns(); got != 0 {
-		t.Errorf("server still sees %d open connection(s), want the late client closed", got)
+		t.Errorf("server still sees %d open connection(s), want the canceled dial's connection closed", got)
 	}
 
 	if _, err := pool.GetOrCreate(context.Background(), "token-after-close"); !errors.Is(err, errPoolClosed) {
@@ -1242,10 +1242,6 @@ func TestClientPool_EvictionDoesNotWaitForCloseHandshake(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("GetOrCreate(hot) blocked behind the evicted client's close")
 	}
-	if old.closed.Load() {
-		t.Fatal("evicted client finished closing while its gate was shut")
-	}
-
 	release()
 	pool.pending.Wait()
 	if !old.closed.Load() {

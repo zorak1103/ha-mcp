@@ -8,7 +8,9 @@ import (
 )
 
 // GetStateFn is a function type for looking up an entity by ID.
-// Returns (entity, nil) if found, (nil, error) if not found or on error.
+// Returns (entity, nil) if found. A not-found answer must be (nil, err) with
+// err wrapping ErrEntityNotFound: WaitForEntityDisappear counts only that, and
+// any other error never confirms disappearance.
 type GetStateFn func(ctx context.Context, entityID string) (*Entity, error)
 
 // EntityPollerConfig configures polling behavior for entity state checks.

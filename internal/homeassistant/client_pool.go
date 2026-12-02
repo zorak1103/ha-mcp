@@ -179,7 +179,7 @@ func (p *ClientPool) pooled(token string) (client Client, ok bool, err error) {
 	if !isClientUsable(pc.client) {
 		p.logger.Debug("Removing unusable client from pool", "tokenHash", hashToken(token))
 		delete(p.clients, token)
-		p.closeInBackground(pc.client)
+		p.closeInBackground(hashToken(token), pc.client)
 		return nil, false, nil
 	}
 	pc.lastUsed = time.Now()
@@ -208,24 +208,26 @@ func (p *ClientPool) connect(ctx context.Context, token string) (Client, error) 
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		_ = CloseClient(client)
+		if err := CloseClient(client); err != nil {
+			p.logger.Warn("Error closing client", "tokenHash", tokenHash, "error", err)
+		}
 		return nil, errPoolClosed
 	}
 	if pc, exists := p.clients[token]; exists && isClientUsable(pc.client) {
 		pc.lastUsed = time.Now()
 		existing := pc.client
-		p.closeInBackground(client)
+		p.closeInBackground(tokenHash, client)
 		p.mu.Unlock()
 		return existing, nil
 	} else if exists {
 		// Drop the unusable entry first: it must not leak, and it must not
 		// count toward maxSize, since this insert replaces it.
 		delete(p.clients, token)
-		p.closeInBackground(pc.client)
+		p.closeInBackground(tokenHash, pc.client)
 	}
 	if p.maxSize > 0 && len(p.clients) >= p.maxSize {
-		if victim := p.evictLRU(); victim != nil {
-			p.closeInBackground(victim)
+		if victim, victimHash := p.evictLRU(); victim != nil {
+			p.closeInBackground(victimHash, victim)
 		}
 	}
 	p.clients[token] = &pooledClient{client: client, lastUsed: time.Now()}
@@ -283,10 +285,10 @@ func (p *ClientPool) clientOptions() ClientOptions {
 }
 
 // evictLRU removes the least-recently-used client from the pool and returns
-// it (nil when the pool is empty). It closes nothing: the caller closes the
-// victim outside the lock (closeInBackground).
+// it with its token hash (nil when the pool is empty). It closes nothing: the
+// caller closes the victim outside the lock (closeInBackground).
 // Must be called with p.mu write lock held.
-func (p *ClientPool) evictLRU() Client {
+func (p *ClientPool) evictLRU() (Client, string) {
 	var oldestToken string
 	var oldestTime time.Time
 	for token, pc := range p.clients {
@@ -298,25 +300,24 @@ func (p *ClientPool) evictLRU() Client {
 		p.logger.Info("Evicting LRU client from pool", "tokenHash", hashToken(oldestToken), "idleFor", time.Since(oldestTime))
 		victim := p.clients[oldestToken].client
 		delete(p.clients, oldestToken)
-		return victim
+		return victim, hashToken(oldestToken)
 	}
-	return nil
+	return nil, ""
 }
 
-// closeInBackground closes each client in its own goroutine, tracked by
-// p.pending so Close can wait for them. A close error is logged at Warn.
+// closeInBackground closes the client in its own goroutine, tracked by
+// p.pending so Close can wait for it. A close error is logged at Warn with the
+// client's token hash.
 // Must be called with p.mu write lock held and !p.closed (the pending.Add
 // invariant).
-func (p *ClientPool) closeInBackground(clients ...Client) {
-	for _, client := range clients {
-		p.pending.Add(1)
-		go func() {
-			defer p.pending.Done()
-			if err := CloseClient(client); err != nil {
-				p.logger.Warn("Error closing client", "error", err)
-			}
-		}()
-	}
+func (p *ClientPool) closeInBackground(tokenHash string, client Client) {
+	p.pending.Add(1)
+	go func() {
+		defer p.pending.Done()
+		if err := CloseClient(client); err != nil {
+			p.logger.Warn("Error closing client", "tokenHash", tokenHash, "error", err)
+		}
+	}()
 }
 
 // Close cancels in-flight dials, stops the cleanup goroutine, closes all
@@ -402,7 +403,7 @@ func (p *ClientPool) cleanupIdleClients() {
 		if now.Sub(pc.lastUsed) > p.maxIdle {
 			p.logger.Debug("Removing idle client", "tokenHash", hashToken(token), "idleFor", now.Sub(pc.lastUsed))
 			delete(p.clients, token)
-			p.closeInBackground(pc.client)
+			p.closeInBackground(hashToken(token), pc.client)
 			removedCount++
 		}
 	}

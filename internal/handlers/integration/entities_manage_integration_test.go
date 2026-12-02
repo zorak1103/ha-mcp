@@ -423,7 +423,6 @@ func (s *EntityManageIntegrationTestSuite) TestEntityUpdateLabels() {
 	s.Require().NoError(err)
 }
 
-// Helper function to create string pointers
 // rawEntityRegistryEntry reads an entity's registry entry through the raw
 // config/entity_registry/get command, keeping each field as raw JSON so a
 // stored null can be told from a stored empty string (the typed
@@ -505,8 +504,9 @@ func (s *EntityManageIntegrationTestSuite) TestEntityClearFieldsStoresNull() {
 	s.Equal("null", string(raw["area_id"]), "area_id should be stored as null")
 }
 
-// TestEntityClearNameShowsAutomationAlias records what Home Assistant shows as
-// friendly_name once a registry name is cleared on an automation entity.
+// TestEntityClearNameShowsAutomationAlias pins that Home Assistant shows the
+// automation alias as friendly_name once a registry name is cleared on an
+// automation entity.
 func (s *EntityManageIntegrationTestSuite) TestEntityClearNameShowsAutomationAlias() {
 	testID := GenerateTestID("clear_alias")
 	alias := testID + " Alias"
@@ -559,10 +559,11 @@ func (s *EntityManageIntegrationTestSuite) TestEntityClearNameShowsAutomationAli
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	s.T().Logf("OBSERVED friendly_name after clearing name: %#v", friendly)
+	s.T().Logf("friendly_name after clearing name: %#v", friendly)
 	s.Equal(alias, friendly, "friendly_name after clearing the registry name")
 }
 
+// Helper function to create string pointers
 func stringPtr(s string) *string {
 	return &s
 }

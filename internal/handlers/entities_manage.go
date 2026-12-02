@@ -50,7 +50,7 @@ Actions:
 
 Safe fields that can be updated:
 - name: Custom display name. Precedence: registry name (this field) > automation alias > auto-generated slug.
-  Empty string clears the registry override (stored as null) — HA then shows the automation alias again (observed on a live HA).
+  Empty string clears the registry override (stored as null) — HA then shows the automation alias again.
   When renaming via new_entity_id, always set name= in the same call to avoid the slug flashing as the display name.
 - icon: Custom icon like 'mdi:lightbulb' (empty string removes override)
 - area_id: Area assignment (empty string removes)
