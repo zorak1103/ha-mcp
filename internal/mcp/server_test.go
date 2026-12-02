@@ -1220,6 +1220,33 @@ func TestServer_HandleToolsCall_SizeFallback(t *testing.T) {
 			t.Errorf("Meta[%q] missing: %v", metaKeyFormatFallback, result.Meta)
 		}
 	})
+
+	t.Run("json-only tool keeps original json", func(t *testing.T) {
+		t.Parallel()
+
+		bigJSON := "{\"x\":\"" + strings.Repeat("x", DefaultMaxJSONResponseBytes) + "\"}"
+		sameJSON := func() (*ToolsCallResult, error) {
+			return &ToolsCallResult{Content: []ContentBlock{NewTextContent(bigJSON)}}, nil
+		}
+		registry, calls := sizeTestRegistry("json_only_tool", bigJSON, sameJSON)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["json_only_tool"] = readTool
+
+		result := callToolForTest(t, s, "json_only_tool", jsonArgs)
+		if result.Content[0].Text != bigJSON {
+			t.Errorf("text changed (len %d, prefix %q), want the original JSON",
+				len(result.Content[0].Text), result.Content[0].Text[:min(40, len(result.Content[0].Text))])
+		}
+		if got := responseSizeReason(result); got != oversizeNoNaturalFormat {
+			t.Errorf("response_size reason = %q, want %q", got, oversizeNoNaturalFormat)
+		}
+		if _, ok := result.Meta[metaKeyFormatFallback]; ok {
+			t.Errorf("Meta[%q] present, want absent", metaKeyFormatFallback)
+		}
+		if *calls != 2 {
+			t.Errorf("handler calls = %d, want 2", *calls)
+		}
+	})
 }
 
 func TestServer_SetMaxJSONResponseBytes(t *testing.T) {

@@ -5,6 +5,37 @@ import (
 	"testing"
 )
 
+func TestIsJSONDocument(t *testing.T) {
+	t.Parallel()
+
+	text := func(s string) *ToolsCallResult {
+		return &ToolsCallResult{Content: []ContentBlock{NewTextContent(s)}}
+	}
+	tests := []struct {
+		name   string
+		result *ToolsCallResult
+		want   bool
+	}{
+		{"object", text(`{"a":1}`), true},
+		{"array with leading space", text("  [1,2]"), true},
+		{"number", text("42"), false},
+		{"string", text(`"text"`), false},
+		{"note before json", text("[Note: too large]\n\n{\"a\":1}"), false},
+		{"natural text", text("compact natural output"), false},
+		{"empty content", &ToolsCallResult{}, false},
+		{"first block not text", &ToolsCallResult{Content: []ContentBlock{{Type: "image", Text: `{"a":1}`}}}, false},
+		{"nil result", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isJSONDocument(tt.result); got != tt.want {
+				t.Errorf("isJSONDocument() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestExplicitlyPaginated(t *testing.T) {
 	t.Parallel()
 

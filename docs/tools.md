@@ -382,7 +382,8 @@ A `format=json` response larger than `HA_MCP_MAX_JSON_RESPONSE_BYTES` (default 2
 - **Unpaginated read**: the server reruns the call in `format=natural` and prepends a note starting `[Note: Response was too large for format=json ...]`. The result carries `_meta["ha-mcp/format_fallback"]` (`requested_format`, `returned_format`, `json_bytes`, `limit_bytes`).
 - **`limit>0` or `cursor`**: always returns JSON, since the caller asked for a page. Page smaller (`limit`) and follow `next_cursor`. `offset` alone does not count; pass an explicit `limit` with `offset` to keep JSON.
 - **Writes and `return_response`**: never rerun, because a rerun would repeat side effects. The oversized JSON is returned as-is.
-- **Oversized JSON that is kept** (paginated, write, `return_response`, or a failed natural rerun) carries `_meta["ha-mcp/response_size"]` with `bytes`, `limit_bytes`, `over_limit` and `reason` (`paginated`, `write_action`, `return_response` or `natural_rerun_failed`).
+- **Oversized JSON that is kept** (paginated, write, `return_response`, a failed natural rerun, or a read with no natural format) carries `_meta["ha-mcp/response_size"]` with `bytes`, `limit_bytes`, `over_limit` and `reason` (`paginated`, `write_action`, `return_response`, `natural_rerun_failed` or `no_natural_format`).
+- **JSON-only reads**: a read that only answers in JSON (e.g. `manage_dashboard get`) keeps its JSON, tagged `no_natural_format`.
 - Responses of exactly the limit or less, and error results, are never touched.
 
 ## Argument validation

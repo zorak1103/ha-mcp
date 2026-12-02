@@ -1,8 +1,10 @@
 package mcp
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
 )
 
 // DefaultMaxJSONResponseBytes is the default size limit for format=json tool
@@ -15,8 +17,10 @@ const (
 	metaKeyResponseSize   = "ha-mcp/response_size"
 )
 
-// Outcomes of classifyOversizeJSON. Every reason except oversizeNone and
-// oversizeFallback keeps the oversized JSON and tags it with response_size _meta.
+// Outcomes of classifyOversizeJSON (and oversizeNoNaturalFormat, which
+// responseTooLargeForJSON sets after the rerun). Every reason except
+// oversizeNone and oversizeFallback keeps the oversized JSON and tags it with
+// response_size _meta.
 const (
 	oversizeNone           = ""
 	oversizeFallback       = "fallback"
@@ -24,6 +28,9 @@ const (
 	oversizeWriteAction    = "write_action"
 	oversizeReturnResponse = "return_response"
 	oversizeRerunFailed    = "natural_rerun_failed"
+	// oversizeNoNaturalFormat: the natural rerun returned JSON again (the
+	// tool answers only in JSON), so the original JSON is kept.
+	oversizeNoNaturalFormat = "no_natural_format"
 )
 
 // sizeFallbackNoteFormat is prepended to a natural rerun's first text block.
@@ -84,6 +91,20 @@ func naturalRerunFailureCause(result *ToolsCallResult, err error) string {
 		return "error result"
 	}
 	return ""
+}
+
+// isJSONDocument reports whether result's first content block is text holding
+// a JSON object or array. The leading { or [ check keeps a natural answer
+// that happens to be a JSON scalar (42, true) from counting.
+func isJSONDocument(result *ToolsCallResult) bool {
+	if result == nil || len(result.Content) == 0 || result.Content[0].Type != "text" {
+		return false
+	}
+	text := strings.TrimSpace(result.Content[0].Text)
+	if !strings.HasPrefix(text, "{") && !strings.HasPrefix(text, "[") {
+		return false
+	}
+	return json.Valid([]byte(text))
 }
 
 // withMeta returns a shallow copy of result whose Meta holds the existing

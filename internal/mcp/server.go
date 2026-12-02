@@ -442,7 +442,8 @@ func (s *Server) handleToolsList(req *Request) *Response {
 // read result is rerun in format=natural with a note and format_fallback
 // _meta. Calls that must not be rerun (explicit pagination, write or
 // unclassified actions, return_response) keep their JSON, tagged with
-// response_size _meta, as does a read whose natural rerun fails.
+// response_size _meta, as does a read whose natural rerun fails or returns
+// JSON again (a JSON-only tool, reason no_natural_format).
 func (s *Server) responseTooLargeForJSON(ctx context.Context, handler ToolHandler, client homeassistant.Client, params ToolsCallParams, result *ToolsCallResult) *ToolsCallResult {
 	limit := s.maxJSONResponseBytes
 	category := classifyCall(s.accessMap, params.Name, params.Arguments)
@@ -465,6 +466,11 @@ func (s *Server) responseTooLargeForJSON(ctx context.Context, handler ToolHandle
 		s.logger.Warn("Natural rerun failed, returning oversized json",
 			"tool", params.Name, "size_bytes", size, "cause", cause)
 		return withResponseSizeMeta(result, size, limit, oversizeRerunFailed)
+	}
+	if isJSONDocument(naturalResult) {
+		s.logger.Info("Natural rerun returned json, returning original json",
+			"tool", params.Name, "size_bytes", size, "limit_bytes", limit)
+		return withResponseSizeMeta(result, size, limit, oversizeNoNaturalFormat)
 	}
 	return withFormatFallbackMeta(prependSizeFallbackNote(naturalResult, size, limit), size, limit)
 }
