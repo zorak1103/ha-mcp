@@ -102,6 +102,12 @@ func RegisterHACSTools(registry *mcp.Registry) {
 	h.RegisterTools(registry)
 }
 
+// RegisterMarketplaceTools registers the Home Assistant Marketplace (HA 2026.11+) tools with the registry.
+func RegisterMarketplaceTools(registry *mcp.Registry) {
+	h := NewMarketplaceHandlers()
+	h.RegisterTools(registry)
+}
+
 // RegisterAreaTools registers all area management tools with the registry.
 func RegisterAreaTools(registry *mcp.Registry) {
 	h := NewAreaHandlers()
@@ -248,6 +254,9 @@ func registerRemainingTools(registry *mcp.Registry) {
 
 	// HACS tools (Home Assistant Community Store management)
 	RegisterHACSTools(registry)
+
+	// Marketplace tools (Home Assistant 2026.11+, successor of HACS)
+	RegisterMarketplaceTools(registry)
 
 	// Trace tools (automation and script execution traces)
 	RegisterTraceTools(registry)

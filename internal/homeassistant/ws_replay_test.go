@@ -45,6 +45,11 @@ func TestIsReplaySafeWSCommand(t *testing.T) {
 		"system_log/list",
 		"hacs/repositories/list",
 		"hacs/critical/list",
+		"marketplace/info",
+		"marketplace/repository/info",
+		"marketplace/repository/releases",
+		"marketplace/repositories/list",
+		"marketplace/critical/list",
 		"input_boolean/list",
 	}
 	unsafe := []string{
@@ -85,6 +90,9 @@ func TestIsReplaySafeWSCommand(t *testing.T) {
 		"hacs/repositories/remove",
 		"hacs/repository/refresh",
 		"hacs/repository/beta",
+		"marketplace/repository/install",
+		"marketplace/repository/uninstall",
+		"marketplace/repositories/add",
 		"blueprint/import",
 		"auth/sign_path",
 		"camera/stream",

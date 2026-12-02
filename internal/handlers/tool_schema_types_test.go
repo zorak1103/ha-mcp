@@ -135,6 +135,7 @@ func TestToolSchemas_AcceptValidClientCalls(t *testing.T) {
 		{"statistics standard_deviation", "manage_helper", map[string]any{"state_characteristic": "standard_deviation"}},
 		{"media_player group", "manage_helper", map[string]any{"group_type": "media_player"}},
 		{"HACS template category", "manage_hacs", map[string]any{"category": "template"}},
+		{"Marketplace template category", "manage_marketplace", map[string]any{"category": "template"}},
 		{"calendar THISANDFUTURE range", "manage_calendar", map[string]any{"recurrence_range": "THISANDFUTURE"}},
 		{"calendar THIS_AND_FUTURE range", "manage_calendar", map[string]any{"recurrence_range": "THIS_AND_FUTURE"}},
 		{"empty array for a scalar", "get_logbook", map[string]any{"mode": []any{}}},
