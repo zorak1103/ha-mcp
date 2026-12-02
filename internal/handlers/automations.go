@@ -171,12 +171,12 @@ Actions:
 - list: List automations (optional filters: state, alias, entity_id; supports verbose, limit, cursor)
 - get: Get details of a specific automation (requires automation_id or entity_id 'automation.<id>')
 - create: Create a new automation (requires alias, trigger, automation_action; trigger=[] for manual-only)
-- update: Update an existing automation (requires automation_id or entity_id 'automation.<id>'); fields not passed are kept. variables replaces the whole block ({} or null removes it)
+- update: Update an existing automation (requires automation_id or entity_id 'automation.<id>'); fields not passed are kept. variables replaces the whole block ({} or null removes it). On an automation that uses a blueprint only alias, description, mode, max and the use_blueprint inputs can change (trigger, condition, action and variables are refused)
 - delete: Delete an automation (requires automation_id or entity_id 'automation.<id>')
 - toggle: Enable or disable an automation (requires automation_id or entity_id 'automation.<id>', enabled)
 - trigger: Run an automation now and return the new run's run_id, state and outcome (requires automation_id or entity_id 'automation.<id>'; optional skip_condition, default true = conditions skipped). Use manage_trace action=get automation_id=<id> run_id=<run_id> for the full trace
 - coverage: Analyze which areas/entities lack automation coverage
-- patch: Apply RFC 6902 JSON Patch operations (requires automation_id or entity_id 'automation.<id>', operations)
+- patch: Apply RFC 6902 JSON Patch operations (requires automation_id or entity_id 'automation.<id>', operations). On an automation that uses a blueprint the paths address its stored entry, e.g. /alias or /use_blueprint/input/<name>, not the expanded configuration
 - schema: Return reference for all valid trigger, condition, and action types with required/optional fields
 
 Trigger shape: legacy types (state, numeric_state, ...) use flat keys (entity_id, for); purpose-specific triggers (e.g. power.crossed_threshold) use trigger/target/options. get returns the stored shape; write the shape that matches each trigger's type. See action=schema.`,

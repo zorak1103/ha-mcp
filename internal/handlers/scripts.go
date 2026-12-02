@@ -113,11 +113,11 @@ Actions:
 - list: List all scripts in Home Assistant
 - get: Get details of a specific script (requires script_id; accepts entity_id or alias/friendly_name)
 - create: Create a new script (requires script_id, alias, sequence)
-- update: Update an existing script (requires script_id; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script)
+- update: Update an existing script (requires script_id; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script). On a script that uses a blueprint only alias, description, mode, max, icon and the use_blueprint inputs can change (sequence, fields and variables are refused)
 - delete: Delete a script (requires script_id; entity_id or bare id only, no alias/friendly_name matching)
 - execute: Execute a script (requires script_id, optional variables; entity_id or bare id only, no alias/friendly_name matching)
 
-- patch: Apply RFC 6902 JSON Patch operations (requires script_id, operations; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script)`,
+- patch: Apply RFC 6902 JSON Patch operations (requires script_id, operations; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script). On a script that uses a blueprint the paths address its stored entry, e.g. /alias or /use_blueprint/input/<name>, not the expanded configuration`,
 		InputSchema: mcp.JSONSchema{
 			Type:        "object",
 			Description: "Script management operation",
