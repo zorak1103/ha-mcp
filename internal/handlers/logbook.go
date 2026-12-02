@@ -246,12 +246,7 @@ func (h *LogbookHandlers) handleEntriesMode(
 		}, nil
 	}
 
-	// Apply pagination, a page shrunk to the byte budget (always JSON)
-	render := func(page PaginatedResponse[homeassistant.LogbookEntry]) ([]byte, error) {
-		output, buildErr := buildLogbookResponsePaginated(page, startTime, endTime)
-		return []byte(output), buildErr
-	}
-	_, output, err := ApplyBudgetedPagination(entries, paginationParams, mcp.JSONResponseBudgetFromContext(ctx), render)
+	output, err := renderLogbookPage(ctx, entries, paginationParams, args, startTime, endTime)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -266,6 +261,28 @@ func (h *LogbookHandlers) handleEntriesMode(
 			mcp.NewTextContent(string(output)),
 		},
 	}, nil
+}
+
+// renderLogbookPage paginates entries and renders the page. Entries are JSON
+// whatever the format, but the server enforces the JSON size limit only for
+// format=json, so only that page is shrunk to the context's byte budget.
+func renderLogbookPage(
+	ctx context.Context,
+	entries []homeassistant.LogbookEntry,
+	params PaginationParams,
+	args map[string]any,
+	startTime, endTime time.Time,
+) ([]byte, error) {
+	budget := 0
+	if getString(args, "format") == formatJSON {
+		budget = mcp.JSONResponseBudgetFromContext(ctx)
+	}
+	render := func(page PaginatedResponse[homeassistant.LogbookEntry]) ([]byte, error) {
+		output, err := buildLogbookResponsePaginated(page, startTime, endTime)
+		return []byte(output), err
+	}
+	_, output, err := ApplyBudgetedPagination(entries, params, budget, render)
+	return output, err
 }
 
 // buildLogbookFiltersMap creates a map of filter values for pagination hash.

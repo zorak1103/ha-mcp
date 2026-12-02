@@ -250,9 +250,8 @@ func TestQueryEntitiesStatistics_JSONBudget(t *testing.T) {
 	assertJSONBudgetPage(t, queryEntitiesCall(client), args, paginationParser("items", "start"))
 }
 
-func TestGetLogbook_JSONBudget(t *testing.T) {
-	t.Parallel()
-
+// logbookBudgetCall returns a get_logbook call over 20 roughly 200-byte entries.
+func logbookBudgetCall() budgetCall {
 	entries := make([]homeassistant.LogbookEntry, 20)
 	for i := range entries {
 		entries[i] = homeassistant.LogbookEntry{
@@ -262,11 +261,40 @@ func TestGetLogbook_JSONBudget(t *testing.T) {
 	client := &UniversalMockClient{GetLogbookFn: func(context.Context, string, string, []string) ([]homeassistant.LogbookEntry, error) {
 		return entries, nil
 	}}
-	call := func(ctx context.Context, args map[string]any) (*mcp.ToolsCallResult, error) {
+	return func(ctx context.Context, args map[string]any) (*mcp.ToolsCallResult, error) {
 		return NewLogbookHandlers().handleGetLogbook(ctx, client, args)
 	}
-	args := map[string]any{"start_time": "2024-01-15T00:00:00Z", "end_time": "2024-01-16T00:00:00Z", "limit": float64(20)}
-	assertJSONBudgetPage(t, call, args, paginationParser("entries", "when"))
+}
+
+func TestGetLogbook_JSONBudget(t *testing.T) {
+	t.Parallel()
+
+	args := map[string]any{
+		"start_time": "2024-01-15T00:00:00Z", "end_time": "2024-01-16T00:00:00Z", "limit": float64(20), "format": "json",
+	}
+	assertJSONBudgetPage(t, logbookBudgetCall(), args, paginationParser("entries", "when"))
+}
+
+// Entries mode answers in JSON whatever the format, but the server enforces
+// the size limit only for format=json, so only that format is budgeted.
+func TestGetLogbook_DefaultFormatIgnoresBudget(t *testing.T) {
+	t.Parallel()
+
+	for _, format := range []string{"", "natural"} {
+		t.Run("format="+format, func(t *testing.T) {
+			t.Parallel()
+			args := map[string]any{"start_time": "2024-01-15T00:00:00Z", "end_time": "2024-01-16T00:00:00Z", "limit": float64(20)}
+			if format != "" {
+				args["format"] = format
+			}
+			call := logbookBudgetCall()
+			plain := budgetCallText(t, call, 0, args)
+			budgeted := budgetCallText(t, call, 100, args)
+			if plain != budgeted {
+				t.Errorf("format %q output changed under a budget (%d -> %d bytes)", format, len(plain), len(budgeted))
+			}
+		})
+	}
 }
 
 func registryCall(client homeassistant.Client) budgetCall {
