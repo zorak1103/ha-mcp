@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
@@ -15,6 +17,12 @@ import (
 type DeviceHealthReport struct {
 	Issues     []DeviceHealthIssue    `json:"issues"`
 	Statistics DeviceHealthStatistics `json:"statistics"`
+	// Outages lists config entries whose devices are all unavailable at once; their
+	// devices get no all_unavailable issue of their own.
+	Outages []DeviceHealthOutage `json:"outages,omitempty"`
+	// UncheckedReferenceSources names the config sources ("automation", "script") the
+	// in-use scan could not fully read; referenced_by may miss entries from them.
+	UncheckedReferenceSources []string `json:"unchecked_reference_sources,omitempty"`
 }
 
 // DeviceHealthIssue represents a single health issue detected for a device.
@@ -24,6 +32,43 @@ type DeviceHealthIssue struct {
 	Category     string `json:"category"`
 	Details      string `json:"details"`
 	Manufacturer string `json:"manufacturer,omitempty"`
+	// Entities lists the entity IDs the issue is about (all_unavailable, diagnostic_only), sorted.
+	Entities []string `json:"entities,omitempty"`
+	// UnavailableSince is when the last entity of an all_unavailable device went down (RFC 3339, UTC).
+	UnavailableSince string `json:"unavailable_since,omitempty"`
+	// ReferencedBy lists the automations and scripts that still use an all_unavailable device.
+	ReferencedBy []DeviceReference `json:"referenced_by,omitempty"`
+	// Duplicates lists the other devices with the same display name (duplicate_name), sorted.
+	Duplicates []string `json:"duplicates,omitempty"`
+}
+
+// deviceHealthInput holds the lookups the detectors share. It is built from all
+// devices, before the manufacturer filter, so checks that compare devices (such
+// as duplicate_name) still see devices outside the filter.
+type deviceHealthInput struct {
+	configEntries    map[string]homeassistant.ConfigEntryFull
+	entitiesByDevice map[string][]homeassistant.EntityRegistryEntry
+	devicesByID      map[string]homeassistant.DeviceRegistryEntry
+	duplicates       map[string][]string
+	states           map[string]homeassistant.Entity
+	// outageDevices holds the devices of integration outages; they get no all_unavailable issue.
+	outageDevices map[string]bool
+	now           time.Time
+}
+
+func buildDeviceHealthInput(snapshot *AnalysisSnapshot, configEntries []homeassistant.ConfigEntryFull, now time.Time) *deviceHealthInput {
+	devicesByID := make(map[string]homeassistant.DeviceRegistryEntry, len(snapshot.DeviceRegistry))
+	for _, device := range snapshot.DeviceRegistry {
+		devicesByID[device.ID] = device
+	}
+	return &deviceHealthInput{
+		configEntries:    buildConfigEntryMap(configEntries),
+		entitiesByDevice: buildEntitiesByDevice(snapshot.EntityRegistry),
+		devicesByID:      devicesByID,
+		duplicates:       findDuplicateNames(snapshot.DeviceRegistry),
+		states:           buildStateMap(snapshot.AllStates),
+		now:              now,
+	}
 }
 
 // DeviceHealthStatistics provides aggregate counts from the health analysis.
@@ -52,66 +97,121 @@ func (h *DeviceQueryHandlers) handleDeviceHealthAnalyze(
 	if errMsg != "" {
 		return errorResult(errMsg), nil
 	}
+	categoryFilter, errMsg := parseDeviceCategoriesFilter(args)
+	if errMsg != "" {
+		return errorResult(errMsg), nil
+	}
 
 	// Create snapshot for parallel fetching
 	snapshot := CreateAnalysisSnapshot(ctx, client)
 
 	// Fetch config entries (needed for orphaned_config_entry and config_entry_error detection)
 	configEntries, _ := client.GetConfigEntries(ctx, "")
-	configEntryMap := buildConfigEntryMap(configEntries)
+	in := buildDeviceHealthInput(snapshot, configEntries, h.now())
 
-	// Build entity-to-device map (for no_entities detection)
-	entityDeviceMap := buildEntityDeviceMap(snapshot.EntityRegistry)
+	var warnings []string
+	var outages []DeviceHealthOutage
+	if shouldDetect(deviceCategoryAllUnavailable, categoryFilter) {
+		if len(in.states) == 0 && len(snapshot.EntityRegistry) > 0 {
+			warnings = append(warnings, "entity states could not be read; all_unavailable was not checked")
+		}
+		outages, in.outageDevices = detectOutages(snapshot.DeviceRegistry, in)
+		outages = filterOutagesByManufacturer(outages, in, manufacturerFilter)
+	}
 
-	// Parse filters
-	categoryFilter := parseDeviceCategoriesFilter(args)
+	issues := collectDeviceIssues(snapshot.DeviceRegistry, in, categoryFilter, manufacturerFilter)
+	unchecked, refWarning := h.attachDeviceReferences(ctx, client, issues, in)
+	if refWarning != "" {
+		warnings = append(warnings, refWarning)
+	}
+	report := DeviceHealthReport{
+		Issues:                    issues,
+		Statistics:                buildDeviceHealthStatistics(len(snapshot.DeviceRegistry), issues, outages),
+		Outages:                   outages,
+		UncheckedReferenceSources: unchecked,
+	}
 
-	// Detect issues
-	var allIssues []DeviceHealthIssue
-	for _, device := range snapshot.DeviceRegistry {
-		// Apply manufacturer filter
+	format, _ := args["format"].(string)
+	return renderDeviceHealthResult(report, format, warnings)
+}
+
+// collectDeviceIssues runs every detector on the devices that pass the manufacturer filter.
+func collectDeviceIssues(
+	devices []homeassistant.DeviceRegistryEntry,
+	in *deviceHealthInput,
+	categoryFilter map[string]bool,
+	manufacturerFilter string,
+) []DeviceHealthIssue {
+	var issues []DeviceHealthIssue
+	for _, device := range devices {
 		if manufacturerFilter != "" && device.Manufacturer != manufacturerFilter {
 			continue
 		}
-
-		// Detect issues for this device
-		issues := detectDeviceIssues(device, configEntryMap, entityDeviceMap, categoryFilter)
-		allIssues = append(allIssues, issues...)
+		issues = append(issues, detectDeviceIssues(device, in, categoryFilter)...)
 	}
+	return issues
+}
 
-	// Build report
-	report := DeviceHealthReport{
-		Issues: allIssues,
-		Statistics: DeviceHealthStatistics{
-			TotalDevices:       len(snapshot.DeviceRegistry),
-			ProblematicDevices: countUniqueDevices(allIssues),
-			ByCategory:         countByCategory(allIssues),
-		},
+// buildDeviceHealthStatistics counts problematic devices over issues and the
+// devices of the shown outages; outage devices count under integration_outage.
+func buildDeviceHealthStatistics(total int, issues []DeviceHealthIssue, outages []DeviceHealthOutage) DeviceHealthStatistics {
+	problematic := make(map[string]bool)
+	for _, issue := range issues {
+		problematic[issue.DeviceID] = true
 	}
-	report.Statistics.HealthyDevices = report.Statistics.TotalDevices - report.Statistics.ProblematicDevices
+	byCategory := countByCategory(issues)
+	outageDevices := make(map[string]bool)
+	for _, outage := range outages {
+		for _, id := range outage.deviceIDs {
+			problematic[id] = true
+			outageDevices[id] = true
+		}
+	}
+	if len(outageDevices) > 0 {
+		byCategory[deviceReportIntegrationOutage] = len(outageDevices)
+	}
+	return DeviceHealthStatistics{
+		TotalDevices:       total,
+		HealthyDevices:     total - len(problematic),
+		ProblematicDevices: len(problematic),
+		ByCategory:         byCategory,
+	}
+}
 
-	// Format output
-	format, _ := args["format"].(string)
+// renderDeviceHealthResult formats the report and appends each warning as its own
+// WARNING block, so a format=json result's first block stays one JSON document.
+func renderDeviceHealthResult(report DeviceHealthReport, format string, warnings []string) (*mcp.ToolsCallResult, error) {
+	var res *mcp.ToolsCallResult
 	if format == "json" {
-		return formatDeviceHealthReportJSON(report)
+		var err error
+		if res, err = formatDeviceHealthReportJSON(report); err != nil {
+			return nil, err
+		}
+	} else {
+		res = formatDeviceHealthReportNatural(report)
 	}
-	return formatDeviceHealthReportNatural(report)
+	for _, warning := range warnings {
+		res = appendResultWarning(res, warning)
+	}
+	return res, nil
 }
 
 // detectDeviceIssues detects all issues for a single device.
 func detectDeviceIssues(
 	device homeassistant.DeviceRegistryEntry,
-	configEntryMap map[string]homeassistant.ConfigEntryFull,
-	entityDeviceMap map[string][]string,
+	in *deviceHealthInput,
 	categoryFilter map[string]bool,
 ) []DeviceHealthIssue {
 	var issues []DeviceHealthIssue
 
 	issues = append(issues, detectDisabledDevice(device, categoryFilter)...)
-	issues = append(issues, detectOrphanedConfigEntries(device, configEntryMap, categoryFilter)...)
-	issues = append(issues, detectConfigEntryErrors(device, configEntryMap, categoryFilter)...)
-	issues = append(issues, detectNoEntities(device, entityDeviceMap, categoryFilter)...)
+	issues = append(issues, detectOrphanedConfigEntries(device, in.configEntries, categoryFilter)...)
+	issues = append(issues, detectConfigEntryErrors(device, in.configEntries, categoryFilter)...)
+	issues = append(issues, detectNoEntities(device, in.entitiesByDevice, categoryFilter)...)
 	issues = append(issues, detectNoConfigEntries(device, categoryFilter)...)
+	issues = append(issues, detectAllUnavailable(device, in, categoryFilter)...)
+	issues = append(issues, detectDiagnosticOnly(device, in, categoryFilter)...)
+	issues = append(issues, detectDuplicateName(device, in, categoryFilter)...)
 
 	return issues
 }
@@ -179,10 +279,10 @@ func detectConfigEntryErrors(
 
 func detectNoEntities(
 	device homeassistant.DeviceRegistryEntry,
-	entityDeviceMap map[string][]string,
+	entitiesByDevice map[string][]homeassistant.EntityRegistryEntry,
 	filter map[string]bool,
 ) []DeviceHealthIssue {
-	if !shouldDetect(deviceCategoryNoEntities, filter) || len(entityDeviceMap[device.ID]) > 0 {
+	if !shouldDetect(deviceCategoryNoEntities, filter) || len(entitiesByDevice[device.ID]) > 0 {
 		return nil
 	}
 	return []DeviceHealthIssue{{
@@ -209,35 +309,40 @@ func detectNoConfigEntries(device homeassistant.DeviceRegistryEntry, filter map[
 
 // Helper functions
 
-func parseDeviceCategoriesFilter(args map[string]any) map[string]bool {
-	categoriesRaw, ok := args["categories"]
+// parseDeviceCategoriesFilter reads the categories filter (nil = all). The server
+// checks only that "categories" is an array, not its elements against the enum, so
+// an unknown or non-string element is refused here: filtering on it would report
+// a healthy installation.
+func parseDeviceCategoriesFilter(args map[string]any) (map[string]bool, string) {
+	categoriesAny, ok := args["categories"].([]any)
 	if !ok {
-		return nil
-	}
-
-	categoriesAny, ok := categoriesRaw.([]any)
-	if !ok {
-		return nil
+		return nil, ""
 	}
 
 	categorySet := make(map[string]bool, len(categoriesAny))
-	for _, catAny := range categoriesAny {
-		if catStr, ok := catAny.(string); ok {
-			categorySet[catStr] = true
+	for i, catAny := range categoriesAny {
+		catStr, ok := catAny.(string)
+		if !ok {
+			return nil, fmt.Sprintf("invalid argument categories: element %d is %T, not a string", i, catAny)
 		}
+		if !slices.Contains(deviceHealthCategories, catStr) {
+			return nil, fmt.Sprintf("invalid argument categories: unknown category %q (valid: %s)",
+				catStr, strings.Join(deviceHealthCategories, ", "))
+		}
+		categorySet[catStr] = true
 	}
 
 	if len(categorySet) == 0 {
-		return nil
+		return nil, ""
 	}
-	return categorySet
+	return categorySet, ""
 }
 
-func buildEntityDeviceMap(entities []homeassistant.EntityRegistryEntry) map[string][]string {
-	m := make(map[string][]string)
+func buildEntitiesByDevice(entities []homeassistant.EntityRegistryEntry) map[string][]homeassistant.EntityRegistryEntry {
+	m := make(map[string][]homeassistant.EntityRegistryEntry)
 	for _, entity := range entities {
 		if entity.DeviceID != "" {
-			m[entity.DeviceID] = append(m[entity.DeviceID], entity.EntityID)
+			m[entity.DeviceID] = append(m[entity.DeviceID], entity)
 		}
 	}
 	return m
@@ -248,14 +353,6 @@ func shouldDetect(category string, filter map[string]bool) bool {
 		return true // No filter = detect all
 	}
 	return filter[category]
-}
-
-func countUniqueDevices(issues []DeviceHealthIssue) int {
-	seen := make(map[string]bool)
-	for _, issue := range issues {
-		seen[issue.DeviceID] = true
-	}
-	return len(seen)
 }
 
 func countByCategory(issues []DeviceHealthIssue) map[string]int {
@@ -279,6 +376,18 @@ func formatDeviceHealthReportJSON(report DeviceHealthReport) (*mcp.ToolsCallResu
 	}, nil
 }
 
+// deviceHealthSections is the natural output's section order and titles.
+var deviceHealthSections = []struct{ category, title string }{
+	{deviceCategoryDisabled, "Disabled Devices"},
+	{deviceCategoryOrphanedConfigEntry, "Orphaned Config Entries"},
+	{deviceCategoryConfigEntryError, "Config Entry Errors"},
+	{deviceCategoryNoEntities, "No Entities"},
+	{deviceCategoryNoConfigEntries, "No Config Entries"},
+	{deviceCategoryAllUnavailable, "Fully Unavailable Devices"},
+	{deviceCategoryDiagnosticOnly, "Diagnostic-Only Devices"},
+	{deviceCategoryDuplicateName, "Duplicate Names"},
+}
+
 // healthIssueDisplayName renders an issue name on one line for natural output,
 // falling back to the unnamed-device label when the device has no name.
 func healthIssueDisplayName(issue DeviceHealthIssue) string {
@@ -288,7 +397,7 @@ func healthIssueDisplayName(issue DeviceHealthIssue) string {
 	return formatter.UnnamedDeviceLabel
 }
 
-func formatDeviceHealthReportNatural(report DeviceHealthReport) (*mcp.ToolsCallResult, error) {
+func formatDeviceHealthReportNatural(report DeviceHealthReport) *mcp.ToolsCallResult {
 	var sb strings.Builder
 
 	sb.WriteString("# Device Health Report\n\n")
@@ -299,11 +408,19 @@ func formatDeviceHealthReportNatural(report DeviceHealthReport) (*mcp.ToolsCallR
 	fmt.Fprintf(&sb, "- Healthy devices: %d\n", report.Statistics.HealthyDevices)
 	fmt.Fprintf(&sb, "- Problematic devices: %d\n\n", report.Statistics.ProblematicDevices)
 
-	if len(report.Issues) == 0 {
+	writeDeviceHealthOutages(&sb, report.Outages)
+
+	if len(report.Issues) == 0 && len(report.Outages) == 0 {
 		sb.WriteString("No issues detected. All devices are healthy.\n")
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{mcp.NewTextContent(sb.String())},
-		}, nil
+		}
+	}
+
+	if len(report.Issues) == 0 {
+		return &mcp.ToolsCallResult{
+			Content: []mcp.ContentBlock{mcp.NewTextContent(sb.String())},
+		}
 	}
 
 	// Issues by category
@@ -315,28 +432,14 @@ func formatDeviceHealthReportNatural(report DeviceHealthReport) (*mcp.ToolsCallR
 		byCategory[issue.Category] = append(byCategory[issue.Category], issue)
 	}
 
-	// Display each category
-	categoryNames := map[string]string{
-		deviceCategoryDisabled:            "Disabled Devices",
-		deviceCategoryOrphanedConfigEntry: "Orphaned Config Entries",
-		deviceCategoryConfigEntryError:    "Config Entry Errors",
-		deviceCategoryNoEntities:          "No Entities",
-		deviceCategoryNoConfigEntries:     "No Config Entries",
-	}
-
-	for _, cat := range []string{
-		deviceCategoryDisabled,
-		deviceCategoryOrphanedConfigEntry,
-		deviceCategoryConfigEntryError,
-		deviceCategoryNoEntities,
-		deviceCategoryNoConfigEntries,
-	} {
-		issues := byCategory[cat]
+	// Display each category, in section order
+	for _, section := range deviceHealthSections {
+		issues := byCategory[section.category]
 		if len(issues) == 0 {
 			continue
 		}
 
-		fmt.Fprintf(&sb, "### %s (%d)\n", categoryNames[cat], len(issues))
+		fmt.Fprintf(&sb, "### %s (%d)\n", section.title, len(issues))
 		for _, issue := range issues {
 			fmt.Fprintf(&sb, "- **%s** (`%s`)", healthIssueDisplayName(issue), issue.DeviceID)
 			if issue.Manufacturer != "" {
@@ -352,5 +455,5 @@ func formatDeviceHealthReportNatural(report DeviceHealthReport) (*mcp.ToolsCallR
 
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{mcp.NewTextContent(sb.String())},
-	}, nil
+	}
 }

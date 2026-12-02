@@ -1331,6 +1331,45 @@ func TestSceneConfig_JSONRoundtrip(t *testing.T) {
 	}
 }
 
+func TestEntityRegistryEntry_DecodesEntityCategory(t *testing.T) {
+	t.Parallel()
+
+	var withCategory EntityRegistryEntry
+	if err := json.Unmarshal([]byte(`{"entity_id":"sensor.x_linkquality","entity_category":"diagnostic"}`), &withCategory); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	if withCategory.EntityCategory != "diagnostic" {
+		t.Errorf("EntityCategory = %q, want %q", withCategory.EntityCategory, "diagnostic")
+	}
+
+	var without EntityRegistryEntry
+	if err := json.Unmarshal([]byte(`{"entity_id":"sensor.x"}`), &without); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	if without.EntityCategory != "" {
+		t.Errorf("EntityCategory = %q, want empty", without.EntityCategory)
+	}
+}
+
+func TestDeviceRegistryEntry_DecodesViaDeviceID(t *testing.T) {
+	t.Parallel()
+
+	var device DeviceRegistryEntry
+	if err := json.Unmarshal([]byte(`{"id":"dev1","via_device_id":"bridge1"}`), &device); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	if device.ViaDeviceID != "bridge1" {
+		t.Errorf("ViaDeviceID = %q, want %q", device.ViaDeviceID, "bridge1")
+	}
+	var top DeviceRegistryEntry
+	if err := json.Unmarshal([]byte(`{"id":"bridge1","via_device_id":null}`), &top); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	if top.ViaDeviceID != "" {
+		t.Errorf("ViaDeviceID = %q, want empty", top.ViaDeviceID)
+	}
+}
+
 func TestEntityRegistryEntry_JSONRoundtrip(t *testing.T) {
 	t.Parallel()
 
