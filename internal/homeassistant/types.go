@@ -596,20 +596,22 @@ type Scene struct {
 
 // EntityRegistryEntry represents an entry in the Home Assistant entity registry.
 type EntityRegistryEntry struct {
-	EntityID      string   `json:"entity_id"`
-	Platform      string   `json:"platform"`
-	ConfigEntryID string   `json:"config_entry_id,omitempty"`
-	DeviceID      string   `json:"device_id,omitempty"`
-	AreaID        string   `json:"area_id,omitempty"`
-	DisabledBy    string   `json:"disabled_by,omitempty"`
-	HiddenBy      string   `json:"hidden_by,omitempty"`
-	Name          string   `json:"name,omitempty"`
-	OriginalName  string   `json:"original_name,omitempty"`
-	HasEntityName *bool    `json:"has_entity_name,omitempty"`
-	Icon          string   `json:"icon,omitempty"`
-	UniqueID      string   `json:"unique_id,omitempty"`
-	Labels        []string `json:"labels,omitempty"`
-	Aliases       []string `json:"aliases,omitempty"`
+	EntityID      string `json:"entity_id"`
+	Platform      string `json:"platform"`
+	ConfigEntryID string `json:"config_entry_id,omitempty"`
+	DeviceID      string `json:"device_id,omitempty"`
+	AreaID        string `json:"area_id,omitempty"`
+	DisabledBy    string `json:"disabled_by,omitempty"`
+	HiddenBy      string `json:"hidden_by,omitempty"`
+	// EntityCategory is "diagnostic", "config" or "" (a functional entity).
+	EntityCategory string   `json:"entity_category,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	OriginalName   string   `json:"original_name,omitempty"`
+	HasEntityName  *bool    `json:"has_entity_name,omitempty"`
+	Icon           string   `json:"icon,omitempty"`
+	UniqueID       string   `json:"unique_id,omitempty"`
+	Labels         []string `json:"labels,omitempty"`
+	Aliases        []string `json:"aliases,omitempty"`
 }
 
 // DeviceRegistryEntry represents an entry in the Home Assistant device registry.
@@ -626,6 +628,7 @@ type DeviceRegistryEntry struct {
 	AreaID           string                 `json:"area_id,omitempty"`
 	NameByUser       string                 `json:"name_by_user,omitempty"`
 	DisabledBy       string                 `json:"disabled_by,omitempty"`
+	ViaDeviceID      string                 `json:"via_device_id,omitempty"` // parent device (hub, bridge, coordinator)
 	ConfigurationURL string                 `json:"configuration_url,omitempty"`
 	Labels           []string               `json:"labels,omitempty"`
 }

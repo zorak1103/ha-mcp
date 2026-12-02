@@ -3,6 +3,8 @@ package handlers
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/mcp"
@@ -20,14 +22,43 @@ const (
 	deviceCategoryConfigEntryError    = "config_entry_error"
 	deviceCategoryNoEntities          = "no_entities"
 	deviceCategoryNoConfigEntries     = "no_config_entries"
+	deviceCategoryAllUnavailable      = "all_unavailable"
+	deviceCategoryDiagnosticOnly      = "diagnostic_only"
+	deviceCategoryDuplicateName       = "duplicate_name"
 )
 
-// DeviceQueryHandlers provides handlers for device query tools.
-type DeviceQueryHandlers struct{}
+// entityCategoryDiagnostic is the entity registry's entity_category of diagnostic entities.
+const entityCategoryDiagnostic = "diagnostic"
 
-// NewDeviceQueryHandlers creates a new DeviceQueryHandlers instance.
+// deviceHealthCategories lists the selectable health categories in schema order.
+var deviceHealthCategories = []string{
+	deviceCategoryDisabled,
+	deviceCategoryOrphanedConfigEntry,
+	deviceCategoryConfigEntryError,
+	deviceCategoryNoEntities,
+	deviceCategoryNoConfigEntries,
+	deviceCategoryAllUnavailable,
+	deviceCategoryDiagnosticOnly,
+	deviceCategoryDuplicateName,
+}
+
+// DeviceQueryHandlers provides handlers for device query tools.
+type DeviceQueryHandlers struct {
+	// loader reads automation/script configs for the in-use scan of dead devices.
+	loader *ConfigLoader
+	// now is the clock the health check measures "unavailable for" against (tests replace it).
+	now func() time.Time
+}
+
+// NewDeviceQueryHandlers creates a DeviceQueryHandlers with its own ConfigLoader.
 func NewDeviceQueryHandlers() *DeviceQueryHandlers {
-	return &DeviceQueryHandlers{}
+	return NewDeviceQueryHandlersWithLoader(NewConfigLoader())
+}
+
+// NewDeviceQueryHandlersWithLoader creates a DeviceQueryHandlers that reads configs
+// through loader, so tools given the same loader share in-flight loads.
+func NewDeviceQueryHandlersWithLoader(loader *ConfigLoader) *DeviceQueryHandlers {
+	return &DeviceQueryHandlers{loader: loader, now: time.Now}
 }
 
 // RegisterTools registers device query tools with the MCP registry.
@@ -53,16 +84,10 @@ func buildQueryDevicesSchema() mcp.JSONSchema {
 			"format": formatParamSchema(""),
 			"categories": {
 				Type:        "array",
-				Description: "Filter health check categories (empty = all)",
+				Description: "Filter health check categories (empty = all): " + strings.Join(deviceHealthCategories, ", "),
 				Items: &mcp.JSONSchema{
 					Type: "string",
-					Enum: []string{
-						deviceCategoryDisabled,
-						deviceCategoryOrphanedConfigEntry,
-						deviceCategoryConfigEntryError,
-						deviceCategoryNoEntities,
-						deviceCategoryNoConfigEntries,
-					},
+					Enum: deviceHealthCategories,
 				},
 			},
 			"manufacturer": {

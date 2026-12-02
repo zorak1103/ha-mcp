@@ -138,9 +138,10 @@ func RegisterTagTools(registry *mcp.Registry) {
 	h.RegisterTools(registry)
 }
 
-// RegisterDeviceQueryTools registers all device query tools with the registry.
-func RegisterDeviceQueryTools(registry *mcp.Registry) {
-	h := NewDeviceQueryHandlers()
+// RegisterDeviceQueryTools registers all device query tools with the registry;
+// loader is the ConfigLoader shared with the other reference-scanning tools.
+func RegisterDeviceQueryTools(registry *mcp.Registry, loader *ConfigLoader) {
+	h := NewDeviceQueryHandlersWithLoader(loader)
 	h.RegisterTools(registry)
 }
 
@@ -199,8 +200,12 @@ func RegisterAllTools(registry *mcp.Registry) {
 	// Entity query tools (consolidated: query_entities replaces get_states/get_history/get_statistics/list_domains)
 	RegisterConsolidatedEntityQueryTools(registry)
 
+	// analyze_entity, find_references and query_devices share one loader, so parallel
+	// calls on the same client share config loads
+	configLoader := NewConfigLoader()
+
 	// Device query tools (query_devices for device health check)
-	RegisterDeviceQueryTools(registry)
+	RegisterDeviceQueryTools(registry, configLoader)
 
 	// Entity and device registry management tools
 	RegisterEntityManageTools(registry)
@@ -214,8 +219,6 @@ func RegisterAllTools(registry *mcp.Registry) {
 	RegisterConsolidatedTargetTools(registry)
 
 	// Analysis tools for entity dependency tracking
-	// analyze_entity and find_references share one loader, so parallel calls on the same client share config loads
-	configLoader := NewConfigLoader()
 	RegisterAnalysisTools(registry, configLoader)
 
 	// Cross-config reference search
