@@ -693,13 +693,16 @@ func (c *wsClientImpl) RemoveEntityRegistryEntry(ctx context.Context, entityID s
 	return nil
 }
 
-// enumUpdateValue serializes an optional enum field for the entity/device
-// registry update commands. HA validates these fields with
-// vol.Any(None, "user"), so an empty string fails with "not a valid value"
-// and rejects the whole update (issue #264). The empty string is the internal
-// clear sentinel (mapped from the tool's "none" arg) and must be sent as JSON
-// null, which HA accepts as "clear the value".
-func enumUpdateValue(v *string) any {
+// nullableUpdateValue serializes an optional, clearable field for the
+// entity/device registry update commands, where the empty string is the
+// internal clear sentinel and must be sent as JSON null:
+//   - enum fields (disabled_by, hidden_by): HA validates them with
+//     vol.Any(None, "user"), so "" fails with "not a valid value" and rejects
+//     the whole update (issue #264). The sentinel is mapped from the tool's
+//     "none" arg.
+//   - clearable string fields (device name_by_user, area_id): HA stores ""
+//     verbatim instead of unsetting the value (issue #429).
+func nullableUpdateValue(v *string) any {
 	if v == nil {
 		return nil // caller must check for nil-ness before including the key
 	}
@@ -726,10 +729,10 @@ func (c *wsClientImpl) UpdateEntityRegistryEntry(ctx context.Context, entityID s
 		params["area_id"] = *config.AreaID
 	}
 	if config.DisabledBy != nil {
-		params["disabled_by"] = enumUpdateValue(config.DisabledBy)
+		params["disabled_by"] = nullableUpdateValue(config.DisabledBy)
 	}
 	if config.HiddenBy != nil {
-		params["hidden_by"] = enumUpdateValue(config.HiddenBy)
+		params["hidden_by"] = nullableUpdateValue(config.HiddenBy)
 	}
 	if config.Labels != nil {
 		params["labels"] = config.Labels
@@ -778,13 +781,13 @@ func (c *wsClientImpl) UpdateDeviceRegistryEntry(ctx context.Context, deviceID s
 
 	// Only include fields that are provided (to support partial updates)
 	if config.NameByUser != nil {
-		params["name_by_user"] = *config.NameByUser
+		params["name_by_user"] = nullableUpdateValue(config.NameByUser)
 	}
 	if config.AreaID != nil {
-		params["area_id"] = *config.AreaID
+		params["area_id"] = nullableUpdateValue(config.AreaID)
 	}
 	if config.DisabledBy != nil {
-		params["disabled_by"] = enumUpdateValue(config.DisabledBy)
+		params["disabled_by"] = nullableUpdateValue(config.DisabledBy)
 	}
 	if config.Labels != nil {
 		params["labels"] = config.Labels

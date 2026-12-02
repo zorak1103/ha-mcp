@@ -37,6 +37,8 @@ description: "Use when choosing which ha-mcp tool or action to call. Examples: \
 | Add / remove labels on entity or device              | `manage_entity` / `manage_device` action=update + label_mode           |
 | List / create / rename an area                       | `manage_area` action=list/create/update                                |
 | Check what config entries exist for an integration   | `manage_config_entry` action=list (domain filter)                      |
+| Preview a device delete (what is removed / kept)     | `manage_device` action=delete + dry_run=true (changes nothing)         |
+| Delete the only device of an entry (e.g. mobile_app)  | `manage_config_entry` action=delete (`manage_device` delete refused)   |
 | Browse available services                            | `list_services`                                                        |
 | Render a Jinja2 template                             | `render_template`                                                      |
 | Get logbook entries / cause-effect correlation       | `get_logbook` mode=entries/correlation                                 |

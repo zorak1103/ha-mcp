@@ -112,7 +112,7 @@ AI Client (Claude, Cline)
 - `arg_applicability.go` → `parseModeArg` + `rejectInapplicableArgs` (mode/type-specific argument rejection, used by `get_logbook`, `query_entities`, `get_registry`); `entity_id_args.go` → strict entity-ID list parsing (`parseEntityIDOrIDs`, `parseStrictEntityIDList`, `parseNonEmptyStringArray`) shared by `get_logbook` and `analyze_target`
 - `entities_consolidated.go` → `query_entities`; `devices_consolidated.go` → `query_devices`
 - `targets_consolidated.go` → `analyze_target`; `registry_consolidated.go` → `get_registry`
-- `entities_manage.go` → `manage_entity`; `devices_manage.go` → `manage_device`
+- `entities_manage.go` → `manage_entity`; `devices_manage.go` → `manage_device`; `devices_delete.go` → its delete path (pre-flight removal check, orphan report, `dry_run` plan)
 - `helpers_details_config.go` → `manage_helper get_details`' stored-configuration reader (`fetchHelperSourceConfig`, `attachHelperConfiguration`); rendered by `formatter/helper_configuration.go`
 - `skill.go` → `get_skill` tool + `RegisterAllResources` (wires 7 skill:// resources)
 - `skills/catalog.go` → embedded markdown catalog; add slug here + .md file when adding a skill

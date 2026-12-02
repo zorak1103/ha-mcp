@@ -94,6 +94,15 @@ func TestManageDevice_Schema(t *testing.T) {
 		t.Errorf("expected 2 disabled_by enum values, got %d", len(disabledByProp.Enum))
 	}
 
+	// Verify dry_run (delete preview) is a boolean
+	dryRunProp, ok := tool.InputSchema.Properties["dry_run"]
+	if !ok {
+		t.Fatal("expected 'dry_run' property in schema")
+	}
+	if dryRunProp.Type != "boolean" {
+		t.Errorf("expected dry_run type boolean, got %q", dryRunProp.Type)
+	}
+
 	// Verify required properties count
 	if len(tool.InputSchema.Properties) < 6 {
 		t.Errorf("expected at least 6 properties in schema, got %d", len(tool.InputSchema.Properties))
@@ -303,6 +312,29 @@ func TestHandleManageDevice(t *testing.T) {
 						ID:         "abc123",
 						NameByUser: "Renamed",
 					}, nil
+				}
+			},
+			wantContain: "updated successfully",
+		},
+		{
+			// Issue #429: an empty string clears name_by_user / area_id. The handler
+			// must forward it as a non-nil pointer to "" (the client sends JSON null).
+			name: "update - empty name_by_user and area_id reach client as clear sentinel",
+			args: map[string]any{
+				"action":       "update",
+				"device_id":    "abc123",
+				"name_by_user": "",
+				"area_id":      "",
+			},
+			setupMock: func(m *UniversalMockClient) {
+				m.UpdateDeviceRegistryEntryFn = func(_ context.Context, _ string, config homeassistant.DeviceRegistryUpdateConfig) (*homeassistant.DeviceRegistryEntry, error) {
+					if config.NameByUser == nil || *config.NameByUser != "" {
+						t.Errorf("expected name_by_user to be a pointer to \"\", got %v", config.NameByUser)
+					}
+					if config.AreaID == nil || *config.AreaID != "" {
+						t.Errorf("expected area_id to be a pointer to \"\", got %v", config.AreaID)
+					}
+					return &homeassistant.DeviceRegistryEntry{ID: "abc123"}, nil
 				}
 			},
 			wantContain: "updated successfully",
@@ -545,6 +577,59 @@ func TestHandleManageDevice(t *testing.T) {
 			},
 			wantIsError: true,
 			wantContain: "does not support device removal",
+		},
+		{
+			// Issue #403: a refused delete names a way forward. The original
+			// error text stays first.
+			name: "delete - refused with only-device hint",
+			args: map[string]any{
+				"action":    "delete",
+				"device_id": "abc123",
+			},
+			setupMock: func(m *UniversalMockClient) {
+				m.GetDeviceRegistryFn = func(_ context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+					return []homeassistant.DeviceRegistryEntry{
+						{ID: "abc123", Name: "Phone", ConfigEntries: []string{"entry1"}},
+					}, nil
+				}
+				m.GetConfigEntriesFn = func(_ context.Context, _ string) ([]homeassistant.ConfigEntryFull, error) {
+					return []homeassistant.ConfigEntryFull{
+						{EntryID: "entry1", Domain: "mobile_app", SupportsRemoveDevice: false},
+					}, nil
+				}
+			},
+			wantIsError: true,
+			wantContain: "failed to delete device 'abc123': integration mobile_app does not support device removal; " +
+				"this device is the only device of config entry entry1 (mobile_app); " +
+				"remove it with manage_config_entry(action='delete', entry_id='entry1')",
+		},
+		{
+			// Pre-flight: with entries [supports, refuses] nothing may be removed,
+			// otherwise the device is left half-deleted.
+			name: "delete - partial support removes nothing",
+			args: map[string]any{
+				"action":    "delete",
+				"device_id": "abc123",
+			},
+			setupMock: func(m *UniversalMockClient) {
+				m.GetDeviceRegistryFn = func(_ context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
+					return []homeassistant.DeviceRegistryEntry{
+						{ID: "abc123", ConfigEntries: []string{"entry_ok", "entry_no"}},
+					}, nil
+				}
+				m.GetConfigEntriesFn = func(_ context.Context, _ string) ([]homeassistant.ConfigEntryFull, error) {
+					return []homeassistant.ConfigEntryFull{
+						{EntryID: "entry_ok", Domain: "hue", SupportsRemoveDevice: true},
+						{EntryID: "entry_no", Domain: "mobile_app", SupportsRemoveDevice: false},
+					}, nil
+				}
+				m.RemoveDeviceConfigEntryFn = func(_ context.Context, _, ceID string) error {
+					t.Errorf("RemoveDeviceConfigEntry must not be called when any entry refuses removal (called for %s)", ceID)
+					return nil
+				}
+			},
+			wantIsError: true,
+			wantContain: "integration mobile_app does not support device removal",
 		},
 		{
 			name: "delete - API error fetching registry",

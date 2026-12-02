@@ -42,7 +42,11 @@ func (h *DeviceManageHandlers) manageDeviceTool() mcp.Tool {
 Actions:
 - get: Get device registry details (requires device_id)
 - update: Update device registry entry (requires device_id and at least one field to update)
-- delete: Delete device from registry (requires device_id; the integration must support device removal)
+- delete: Delete device from registry (requires device_id; the integration must support device removal).
+  Every config entry is checked before anything is removed; a refusal names a way forward
+  (manage_config_entry delete when the device is the only one of its config entry).
+  The result lists entities of other integrations that HA kept without a device (orphans).
+  dry_run=true previews removability, config entries and the entities that would be removed or kept; nothing is changed.
 
 Safe fields that can be updated:
 - name_by_user: Custom display name (empty string removes override)
@@ -82,7 +86,11 @@ Safe fields that can be updated:
 					Items:       &mcp.JSONSchema{Type: "string"},
 				},
 				"label_mode": arrayModeSchema("labels"),
-				"format":     formatParamSchema(""),
+				"dry_run": {
+					Type:        "boolean",
+					Description: "delete only: preview what would be removed and kept; nothing is changed",
+				},
+				"format": formatParamSchema(""),
 			},
 			Required: []string{"action"},
 		},
@@ -104,13 +112,23 @@ func (h *DeviceManageHandlers) handleManageDevice(ctx context.Context, client ho
 		format = f
 	}
 
+	dryRun, err := parseBoolArg(args, "dry_run")
+	if err != nil {
+		return errorResult(err.Error()), nil
+	}
+	// The tool otherwise ignores inapplicable args; dry_run must not be ignored,
+	// or an update the caller meant as a preview would really be written.
+	if dryRun && (action == deviceActionGet || action == deviceActionUpdate) {
+		return errorResult("dry_run applies to action=delete only"), nil
+	}
+
 	switch action {
 	case deviceActionGet:
 		return h.handleGetDevice(ctx, client, args, format)
 	case deviceActionUpdate:
 		return h.handleUpdateDevice(ctx, client, args, format)
 	case deviceActionDelete:
-		return h.handleDeleteDevice(ctx, client, args, format)
+		return h.handleDeleteDevice(ctx, client, args, format, dryRun)
 	default:
 		return errorResult(fmt.Sprintf("unsupported action '%s'. Valid actions: get, update, delete", action)), nil
 	}
@@ -190,51 +208,50 @@ func (h *DeviceManageHandlers) handleUpdateDevice(ctx context.Context, client ho
 	return appendResultWarning(h.formatDeviceNaturalWithSuccess(updated), labelWarning), nil
 }
 
-func (h *DeviceManageHandlers) handleDeleteDevice(ctx context.Context, client homeassistant.Client, args map[string]any, format string) (*mcp.ToolsCallResult, error) {
+func (h *DeviceManageHandlers) handleDeleteDevice(
+	ctx context.Context,
+	client homeassistant.Client,
+	args map[string]any,
+	format string,
+	dryRun bool,
+) (*mcp.ToolsCallResult, error) {
 	deviceID, ok := args["device_id"].(string)
 	if !ok || deviceID == "" {
 		return errorResult("device_id is required for delete action"), nil
 	}
 
-	// Fetch device registry to find the device
-	devices, err := client.GetDeviceRegistry(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get device registry: %w", err)
+	dc, notFound, err := loadDeviceDeleteContext(ctx, client, deviceID)
+	if notFound != nil || err != nil {
+		return notFound, err
+	}
+	if dryRun {
+		return deviceDeleteDryRun(dc, format)
 	}
 
-	var device homeassistant.DeviceRegistryEntry
-	found := false
-	for _, d := range devices {
-		if d.ID == deviceID {
-			device = d
-			found = true
-			break
-		}
-	}
-	if !found {
-		return errorResult(fmt.Sprintf("device '%s' not found in registry", deviceID)), nil
+	if block := findRemovalBlock(dc.device, dc.devices, dc.configEntries); block != nil {
+		return errorResult(fmt.Sprintf("failed to delete device '%s': integration %s does not support device removal; %s",
+			deviceID, block.Domain, block.Hint)), nil
 	}
 
-	// Fetch config entries needed for removal
-	configEntries, err := client.GetConfigEntries(ctx, "")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get config entries: %w", err)
+	present, missing := splitConfigEntries(dc.device, dc.configEntries)
+	if len(present) == 0 {
+		return errorResult(fmt.Sprintf("failed to delete device '%s': nothing was removed: %s", deviceID, noConfigEntryReason)), nil
 	}
 
-	configEntryMap := buildConfigEntryMap(configEntries)
-	success, errMsg := removeDeviceConfigEntries(ctx, client, device, configEntryMap)
-	if !success {
-		return errorResult(fmt.Sprintf("failed to delete device '%s': %s", deviceID, errMsg)), nil
+	// Snapshot the device's entities before the delete; a failed read only
+	// costs the orphan report, never the delete.
+	before := deviceEntities(deviceID, dc.entities)
+	if removeErr := removeDeviceConfigEntries(ctx, client, dc.device, dc.configEntries); removeErr != nil {
+		return errorResult(fmt.Sprintf("failed to delete device '%s': %s", deviceID, removeErr.Error())), nil
 	}
 
-	if format == formatJSON {
-		data, err := json.Marshal(map[string]any{"device_id": deviceID, "deleted": true})
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal result: %w", err)
-		}
-		return textResult(string(data)), nil
+	orphans, warning := reportDeviceOrphans(ctx, client, &dc.device, before, dc.entitiesErr)
+	res, err := formatDeviceDeleteResult(deviceID, orphans, format)
+	if len(missing) > 0 {
+		res = appendResultWarning(res, fmt.Sprintf("the device also lists config entries that no longer exist (%s); "+
+			"HA may keep the device - check with manage_device(action='get')", strings.Join(missing, ", ")))
 	}
-	return textResult(fmt.Sprintf("Device '%s' deleted from registry.", deviceID)), nil
+	return appendResultWarning(res, warning), err
 }
 
 // fetchDeviceForMerge fetches the device registry entry for label merge.

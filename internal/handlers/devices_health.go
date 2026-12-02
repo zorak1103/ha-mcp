@@ -98,32 +98,6 @@ func (h *DeviceQueryHandlers) handleDeviceHealthAnalyze(
 	return formatDeviceHealthReportNatural(report)
 }
 
-// removeDeviceConfigEntries removes all config entries for a device.
-// Returns (true, "") on success, (false, errorMsg) on failure.
-// Kept here as it is reused by manage_device delete action.
-func removeDeviceConfigEntries(
-	ctx context.Context,
-	client homeassistant.Client,
-	device homeassistant.DeviceRegistryEntry,
-	configEntryMap map[string]homeassistant.ConfigEntryFull,
-) (bool, string) {
-	for _, ceID := range device.ConfigEntries {
-		ce, ceFound := configEntryMap[ceID]
-		if !ceFound {
-			continue // Config entry already gone
-		}
-
-		if !ce.SupportsRemoveDevice {
-			return false, fmt.Sprintf("integration %s does not support device removal", ce.Domain)
-		}
-
-		if err := client.RemoveDeviceConfigEntry(ctx, device.ID, ceID); err != nil {
-			return false, err.Error()
-		}
-	}
-	return true, ""
-}
-
 // detectDeviceIssues detects all issues for a single device.
 func detectDeviceIssues(
 	device homeassistant.DeviceRegistryEntry,

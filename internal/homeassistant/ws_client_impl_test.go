@@ -4102,6 +4102,74 @@ func TestWSClientImplWithSender_UpdateDeviceRegistryEntry_DisabledBySerializatio
 	}
 }
 
+func TestWSClientImplWithSender_UpdateDeviceRegistryEntry_ClearSerialization(t *testing.T) {
+	t.Parallel()
+
+	empty := ""
+	lamp := "Lamp"
+	kitchen := "kitchen"
+	cases := []struct {
+		name       string
+		cfg        DeviceRegistryUpdateConfig
+		wantKeys   map[string]any // key -> expected value (nil means JSON null)
+		absentKeys []string
+	}{
+		{
+			name:     "empty name_by_user sends JSON null (clear)",
+			cfg:      DeviceRegistryUpdateConfig{NameByUser: &empty},
+			wantKeys: map[string]any{"name_by_user": nil},
+		},
+		{
+			name:     "empty area_id sends JSON null (clear)",
+			cfg:      DeviceRegistryUpdateConfig{AreaID: &empty},
+			wantKeys: map[string]any{"area_id": nil},
+		},
+		{
+			name:     "non-empty values forwarded unchanged",
+			cfg:      DeviceRegistryUpdateConfig{NameByUser: &lamp, AreaID: &kitchen},
+			wantKeys: map[string]any{"name_by_user": "Lamp", "area_id": "kitchen"},
+		},
+		{
+			name:       "unset fields omitted entirely",
+			absentKeys: []string{"name_by_user", "area_id"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var captured map[string]any
+			mock := &mockWSClientSender{
+				sendCommandFunc: func(_ context.Context, _ string, params map[string]any) (*WSResultMessage, error) {
+					captured = params
+					return makeWSResultMsg(map[string]any{
+						"device_entry": map[string]any{"id": "abc123"},
+					}), nil
+				},
+			}
+			client := newWSClientImplWithSender(mock)
+			if _, err := client.UpdateDeviceRegistryEntry(context.Background(), "abc123", tc.cfg); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			for key, want := range tc.wantKeys {
+				got, ok := captured[key]
+				if !ok {
+					t.Errorf("expected %s key present", key)
+					continue
+				}
+				if got != want {
+					t.Errorf("%s = %#v, want %#v", key, got, want)
+				}
+			}
+			for _, key := range tc.absentKeys {
+				if _, ok := captured[key]; ok {
+					t.Errorf("expected %s key absent", key)
+				}
+			}
+		})
+	}
+}
+
 func TestWSClientImplWithSender_UpdateDeviceRegistryEntry(t *testing.T) {
 	t.Parallel()
 

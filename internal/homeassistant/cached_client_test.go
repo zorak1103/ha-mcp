@@ -583,6 +583,29 @@ func TestCachedClient_GetEntityRegistryEntry_PassesThroughUncached(t *testing.T)
 	}
 }
 
+// TestCachedClient_RemoveDeviceConfigEntryInvalidatesEntityRegistry pins that a
+// device delete clears the entity registry cache: manage_device delete re-reads
+// the entity registry to report entities HA left behind.
+func TestCachedClient_RemoveDeviceConfigEntryInvalidatesEntityRegistry(t *testing.T) {
+	mock := &mockClient{}
+	cfg := config.CacheConfig{Enabled: true, EntityRegTTLMin: 10, DeviceRegTTLMin: 10}
+	client := NewCachedClient(mock, cfg, logging.New(logging.LevelError))
+	ctx := context.Background()
+
+	if _, err := client.GetEntityRegistry(ctx); err != nil {
+		t.Fatalf("GetEntityRegistry failed: %v", err)
+	}
+	if err := client.RemoveDeviceConfigEntry(ctx, "dev1", "entry1"); err != nil {
+		t.Fatalf("RemoveDeviceConfigEntry failed: %v", err)
+	}
+	if _, err := client.GetEntityRegistry(ctx); err != nil {
+		t.Fatalf("GetEntityRegistry failed: %v", err)
+	}
+	if mock.entityRegistryCallCount != 2 {
+		t.Errorf("expected the entity registry to be re-read after a device delete, got %d API calls", mock.entityRegistryCallCount)
+	}
+}
+
 func TestCachedClient_InvalidationAfterCreateHelper(t *testing.T) {
 	mock := &mockClient{}
 	cfg := config.CacheConfig{
