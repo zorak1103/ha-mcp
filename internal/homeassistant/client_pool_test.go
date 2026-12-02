@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -106,9 +107,14 @@ func TestIsClientConnected_WithoutIsConnectedMethod(t *testing.T) {
 }
 
 // mockClient implements Client interface for testing.
+// closed is atomic because the pool closes clients in background goroutines.
+// A non-nil closeGate makes Close block until the gate is closed, standing in
+// for a slow close handshake; closeErr is what Close returns.
 type mockClientForPool struct {
 	connected bool
-	closed    bool
+	closed    atomic.Bool
+	closeGate chan struct{}
+	closeErr  error
 }
 
 func (m *mockClientForPool) IsConnected() bool {
@@ -116,8 +122,11 @@ func (m *mockClientForPool) IsConnected() bool {
 }
 
 func (m *mockClientForPool) Close() error {
-	m.closed = true
-	return nil
+	if m.closeGate != nil {
+		<-m.closeGate
+	}
+	m.closed.Store(true)
+	return m.closeErr
 }
 
 // Client interface methods (required for interface compliance).
@@ -537,10 +546,10 @@ func TestClientPool_Close_ClosesAllClients(t *testing.T) {
 	}
 
 	// Both clients should have been closed
-	if !mockClient1.closed {
+	if !mockClient1.closed.Load() {
 		t.Error("mockClient1 was not closed")
 	}
-	if !mockClient2.closed {
+	if !mockClient2.closed.Load() {
 		t.Error("mockClient2 was not closed")
 	}
 }
@@ -604,8 +613,9 @@ func TestClientPool_GetOrCreate_RemovesDisconnectedClient(t *testing.T) {
 	// (which will fail due to invalid URL, but the disconnected client should be removed)
 	_, _ = pool.GetOrCreate(ctx, "test-token")
 
-	// The disconnected client should have been closed
-	if !disconnectedClient.closed {
+	// The disconnected client should have been closed (in the background)
+	pool.pending.Wait()
+	if !disconnectedClient.closed.Load() {
 		t.Error("Disconnected client should have been closed")
 	}
 }
@@ -641,7 +651,7 @@ func TestClientPool_DoesNotEvictReconnectingClient(t *testing.T) {
 	if got != Client(reconnecting) {
 		t.Error("GetOrCreate did not return the pooled reconnecting client")
 	}
-	if reconnecting.closed {
+	if reconnecting.closed.Load() {
 		t.Error("reconnecting client was closed, want it left alone")
 	}
 }
@@ -664,7 +674,8 @@ func TestClientPool_EvictsUnusableClient(t *testing.T) {
 	if _, err := pool.GetOrCreate(ctx, "unusable-token"); err == nil {
 		t.Fatal("GetOrCreate returned nil error, want dial failure")
 	}
-	if !unusable.closed {
+	pool.pending.Wait()
+	if !unusable.closed.Load() {
 		t.Error("unusable client was not closed")
 	}
 }
@@ -836,15 +847,19 @@ func TestClientPool_EvictLRU_WhenFull(t *testing.T) {
 
 	// Trigger eviction directly (called under write lock — acquire it here to match production path)
 	pool.mu.Lock()
-	pool.evictLRU()
+	victim := pool.evictLRU()
 	pool.mu.Unlock()
 
-	// Pool should now have 1 entry and the oldest should have been closed
+	// Pool should now have 1 entry; the oldest is returned, not closed (the
+	// caller closes it outside the lock)
 	if pool.Size() != 1 {
 		t.Errorf("expected pool size 1 after eviction, got %d", pool.Size())
 	}
-	if !oldest.closed {
-		t.Error("expected oldest client to be closed after LRU eviction")
+	if victim != Client(oldest) {
+		t.Errorf("evictLRU() returned %v, want the oldest client", victim)
+	}
+	if oldest.closed.Load() {
+		t.Error("evictLRU closed the victim, want it left to the caller")
 	}
 	pool.mu.RLock()
 	_, oldestStillPresent := pool.clients["token-oldest"]
@@ -875,9 +890,10 @@ func TestClientPool_MaxSize_EnforcedOnInsert(t *testing.T) {
 	pool.mu.Unlock()
 
 	// Insert c3: pool is at maxSize=2, so eviction must happen before insert
+	var victim Client
 	pool.mu.Lock()
 	if pool.maxSize > 0 && len(pool.clients) >= pool.maxSize {
-		pool.evictLRU()
+		victim = pool.evictLRU()
 	}
 	pool.clients["t3"] = &pooledClient{client: c3, lastUsed: time.Now()}
 	pool.mu.Unlock()
@@ -885,8 +901,8 @@ func TestClientPool_MaxSize_EnforcedOnInsert(t *testing.T) {
 	if pool.Size() != 2 {
 		t.Errorf("expected pool size 2 after capped insert, got %d", pool.Size())
 	}
-	if !c1.closed {
-		t.Error("expected c1 (oldest/LRU) to be closed after insert")
+	if victim != Client(c1) {
+		t.Errorf("evicted %v, want c1 (oldest/LRU)", victim)
 	}
 	pool.mu.RLock()
 	_, t3present := pool.clients["t3"]
@@ -1105,10 +1121,11 @@ func TestClientPool_ConnectReplacesExistingEntry(t *testing.T) {
 		if got == Client(stale) {
 			t.Fatal("connect() returned the unusable entry, want the new client")
 		}
-		if !stale.closed {
+		pool.pending.Wait()
+		if !stale.closed.Load() {
 			t.Error("unusable entry was not closed")
 		}
-		if other.closed {
+		if other.closed.Load() {
 			t.Error("unrelated client was evicted, want it left alone")
 		}
 		pool.mu.RLock()
@@ -1147,7 +1164,7 @@ func TestClientPool_ConnectReplacesExistingEntry(t *testing.T) {
 		if got != Client(existing) {
 			t.Error("connect() did not return the existing usable client")
 		}
-		if existing.closed {
+		if existing.closed.Load() {
 			t.Error("existing usable client was closed")
 		}
 		if got := pool.Size(); got != 1 {
@@ -1164,4 +1181,201 @@ func TestClientPool_ConnectReplacesExistingEntry(t *testing.T) {
 			t.Errorf("server still sees %d open connection(s), want the new client closed", got)
 		}
 	})
+}
+
+// gatedPoolMock returns a mock whose Close blocks until release is called,
+// standing in for a slow close handshake, and registers release at test
+// cleanup. Callers that defer pool.Close() must also defer release after it
+// (defers run before t.Cleanup), or Close waits on the gate forever.
+func gatedPoolMock(t *testing.T, connected bool) (*mockClientForPool, func()) {
+	t.Helper()
+	m := &mockClientForPool{connected: connected, closeGate: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(m.closeGate) }) }
+	t.Cleanup(release)
+	return m, release
+}
+
+// TestClientPool_EvictionDoesNotWaitForCloseHandshake pins that evicting the
+// LRU client to make room does not hold the pool lock for its close: the new
+// client is returned at once, and other tokens are served while the evicted
+// client is still closing.
+func TestClientPool_EvictionDoesNotWaitForCloseHandshake(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeHA(t)
+	pool := NewClientPoolWithFullConfig(fake.URL, time.Minute, 2, nil, nil, nil)
+	defer pool.Close()
+	old, release := gatedPoolMock(t, true)
+	defer release()
+	hot := &mockClientForPool{connected: true}
+
+	pool.mu.Lock()
+	pool.clients["token-evict-old"] = &pooledClient{client: old, lastUsed: time.Now().Add(-10 * time.Minute)}
+	pool.clients["token-evict-hot"] = &pooledClient{client: hot, lastUsed: time.Now()}
+	pool.mu.Unlock()
+
+	newDone := make(chan error, 1)
+	go func() {
+		_, err := pool.GetOrCreate(context.Background(), "token-evict-new")
+		newDone <- err
+	}()
+	select {
+	case err := <-newDone:
+		if err != nil {
+			t.Fatalf("GetOrCreate(new) error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("GetOrCreate(new) did not return within 1s while the evicted client was closing")
+	}
+
+	hotDone := make(chan Client, 1)
+	go func() {
+		c, _ := pool.GetOrCreate(context.Background(), "token-evict-hot")
+		hotDone <- c
+	}()
+	select {
+	case got := <-hotDone:
+		if got != Client(hot) {
+			t.Error("GetOrCreate(hot) did not return the pooled hot client")
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("GetOrCreate(hot) blocked behind the evicted client's close")
+	}
+	if old.closed.Load() {
+		t.Fatal("evicted client finished closing while its gate was shut")
+	}
+
+	release()
+	pool.pending.Wait()
+	if !old.closed.Load() {
+		t.Error("evicted client was not closed")
+	}
+}
+
+// TestClientPool_UnusableEntryClosedInBackground pins that a lookup that finds
+// an unusable entry does not wait for its close before dialing a new client.
+func TestClientPool_UnusableEntryClosedInBackground(t *testing.T) {
+	t.Parallel()
+
+	const token = "token-unusable-background"
+	fake := newFakeHA(t)
+	pool := NewClientPool(fake.URL, time.Minute)
+	defer pool.Close()
+	stale, release := gatedPoolMock(t, false)
+	defer release()
+
+	pool.mu.Lock()
+	pool.clients[token] = &pooledClient{client: stale, lastUsed: time.Now()}
+	pool.mu.Unlock()
+
+	type result struct {
+		client Client
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		c, err := pool.GetOrCreate(context.Background(), token)
+		done <- result{c, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("GetOrCreate error = %v", got.err)
+		}
+		if got.client == nil || got.client == Client(stale) {
+			t.Errorf("GetOrCreate returned %v, want a fresh client", got.client)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("GetOrCreate did not return within 1s while the unusable entry was closing")
+	}
+
+	release()
+	pool.pending.Wait()
+	if !stale.closed.Load() {
+		t.Error("unusable entry was not closed")
+	}
+}
+
+// TestClientPool_IdleCleanupDoesNotHoldLock pins that idle cleanup unlinks the
+// idle clients without waiting for their close handshakes.
+func TestClientPool_IdleCleanupDoesNotHoldLock(t *testing.T) {
+	t.Parallel()
+
+	pool := NewClientPool("http://localhost:8123", time.Hour)
+	defer pool.Close()
+	idle, release := gatedPoolMock(t, true)
+	defer release()
+
+	pool.mu.Lock()
+	pool.clients["token-idle-gated"] = &pooledClient{client: idle, lastUsed: time.Now().Add(-2 * time.Hour)}
+	pool.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		pool.cleanupIdleClients()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("cleanupIdleClients blocked on the idle client's close")
+	}
+	if got := pool.Size(); got != 0 {
+		t.Errorf("pool size after cleanup = %d, want 0", got)
+	}
+
+	release()
+	pool.pending.Wait()
+	if !idle.closed.Load() {
+		t.Error("idle client was not closed")
+	}
+}
+
+// TestClientPool_CloseWaitsForBackgroundCloses pins that Close returns only
+// after every background close has finished, and that a background close
+// error is logged, not returned by Close.
+func TestClientPool_CloseWaitsForBackgroundCloses(t *testing.T) {
+	t.Parallel()
+
+	pool := NewClientPool("http://localhost:8123", time.Hour)
+	idle, release := gatedPoolMock(t, true)
+	idle.closeErr = errors.New("close handshake failed")
+
+	pool.mu.Lock()
+	pool.clients["token-close-waits"] = &pooledClient{client: idle, lastUsed: time.Now().Add(-2 * time.Hour)}
+	pool.mu.Unlock()
+
+	cleanupDone := make(chan struct{})
+	go func() {
+		pool.cleanupIdleClients()
+		close(cleanupDone)
+	}()
+	select {
+	case <-cleanupDone:
+	case <-time.After(time.Second):
+		release()
+		t.Fatal("cleanupIdleClients blocked on the idle client's close")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- pool.Close() }()
+	select {
+	case err := <-closeDone:
+		t.Fatalf("Close() returned (err = %v) while a background close was still running", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Errorf("Close() error = %v, want nil (background close errors are only logged)", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close() did not return within 1s after the background close finished")
+	}
+	if !idle.closed.Load() {
+		t.Error("idle client was not closed")
+	}
 }
