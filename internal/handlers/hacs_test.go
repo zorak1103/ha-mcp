@@ -21,6 +21,13 @@ func TestHACSHandlers_RegisterTools(t *testing.T) {
 		t.Fatal("manage_hacs tool not registered")
 	}
 
+	if !strings.HasPrefix(tool.Description, "DEPRECATED") {
+		t.Errorf("description should start with DEPRECATED, got %q", tool.Description)
+	}
+	if !strings.Contains(tool.Description, "manage_marketplace") {
+		t.Errorf("description should point to manage_marketplace, got %q", tool.Description)
+	}
+
 	// Verify schema
 	schema := tool.InputSchema
 	if schema.Type != "object" {
@@ -666,7 +673,7 @@ func TestHACSHandlers_HandleManageHACS(t *testing.T) {
 					return nil, fmt.Errorf("unknown_command")
 				}
 			},
-			wantContains: []string{"HACS", "not installed"},
+			wantContains: []string{"use manage_marketplace"},
 		},
 	}
 
@@ -847,7 +854,7 @@ func TestHACSHandlers_GetReleasesAndCritical(t *testing.T) {
 				}
 			},
 			wantError:    true,
-			wantContains: []string{"HACS is not installed"},
+			wantContains: []string{"use manage_marketplace"},
 		},
 		{
 			name: "releases_natural_with_releases",

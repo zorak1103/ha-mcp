@@ -44,7 +44,7 @@ func (h *HACSHandlers) RegisterTools(registry *mcp.Registry) {
 func buildHACSSchema() *mcp.Tool {
 	return &mcp.Tool{
 		Name:        "manage_hacs",
-		Description: "Manage HACS (Home Assistant Community Store) repositories. HACS is an optional third-party add-on for installing custom integrations, plugins, themes, and Python scripts. Supports listing repositories, checking updates, installing/uninstalling, adding custom repositories, and toggling beta versions.",
+		Description: "DEPRECATED (Home Assistant before 2026.11 only; on 2026.11+ use manage_marketplace). Manage HACS (Home Assistant Community Store) repositories. HACS is an optional third-party add-on for installing custom integrations, plugins, themes, and Python scripts. Supports listing repositories, checking updates, installing/uninstalling, adding custom repositories, and toggling beta versions.",
 		InputSchema: mcp.JSONSchema{
 			Type: "object",
 			Properties: map[string]mcp.JSONSchema{
@@ -573,7 +573,7 @@ func (h *HACSHandlers) formatCritical(data any) string {
 func (h *HACSHandlers) handleHACSError(err error) *mcp.ToolsCallResult {
 	errMsg := err.Error()
 	if strings.Contains(errMsg, "unknown_command") {
-		return errorResult("HACS is not installed or not accessible. Please install HACS first: https://hacs.xyz/docs/setup/download")
+		return errorResult("HACS commands are not available. Since Home Assistant 2026.11 HACS is built in as the Marketplace: use manage_marketplace. On older versions, install HACS first: https://hacs.xyz/docs/setup/download")
 	}
 	return errorResult(fmt.Sprintf("HACS operation failed: %s", errMsg))
 }
