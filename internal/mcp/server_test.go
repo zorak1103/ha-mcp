@@ -1220,6 +1220,71 @@ func TestServer_HandleToolsCall_SizeFallback(t *testing.T) {
 			t.Errorf("Meta[%q] missing: %v", metaKeyFormatFallback, result.Meta)
 		}
 	})
+
+	t.Run("json-only tool keeps original json", func(t *testing.T) {
+		t.Parallel()
+
+		bigJSON := "{\"x\":\"" + strings.Repeat("x", DefaultMaxJSONResponseBytes) + "\"}"
+		sameJSON := func() (*ToolsCallResult, error) {
+			return &ToolsCallResult{Content: []ContentBlock{NewTextContent(bigJSON)}}, nil
+		}
+		registry, calls := sizeTestRegistry("json_only_tool", bigJSON, sameJSON)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["json_only_tool"] = readTool
+
+		result := callToolForTest(t, s, "json_only_tool", jsonArgs)
+		if result.Content[0].Text != bigJSON {
+			t.Errorf("text changed (len %d, prefix %q), want the original JSON",
+				len(result.Content[0].Text), result.Content[0].Text[:min(40, len(result.Content[0].Text))])
+		}
+		if got := responseSizeReason(result); got != oversizeNoNaturalFormat {
+			t.Errorf("response_size reason = %q, want %q", got, oversizeNoNaturalFormat)
+		}
+		if _, ok := result.Meta[metaKeyFormatFallback]; ok {
+			t.Errorf("Meta[%q] present, want absent", metaKeyFormatFallback)
+		}
+		if *calls != 2 {
+			t.Errorf("handler calls = %d, want 2", *calls)
+		}
+	})
+}
+
+func TestServer_ExecuteTool_SetsJSONBudget(t *testing.T) {
+	t.Parallel()
+
+	newBudgetServer := func() (*Server, *int) {
+		got := -1
+		registry := NewRegistry()
+		registry.RegisterTool(
+			Tool{Name: "budget_tool", InputSchema: paginatedFormatSchema()},
+			func(ctx context.Context, _ homeassistant.Client, _ map[string]any) (*ToolsCallResult, error) {
+				got = JSONResponseBudgetFromContext(ctx)
+				return &ToolsCallResult{Content: []ContentBlock{NewTextContent("ok")}}, nil
+			},
+		)
+		s := newTestServer(&mockHAClient{}, registry, 8080, logging.New(logging.LevelOff))
+		s.accessMap["budget_tool"] = ToolClassification{PureCategory: CategoryRead}
+		return s, &got
+	}
+
+	t.Run("default limit", func(t *testing.T) {
+		t.Parallel()
+		s, got := newBudgetServer()
+		callToolForTest(t, s, "budget_tool", map[string]any{})
+		if *got != DefaultMaxJSONResponseBytes {
+			t.Errorf("budget = %d, want %d", *got, DefaultMaxJSONResponseBytes)
+		}
+	})
+
+	t.Run("limit off", func(t *testing.T) {
+		t.Parallel()
+		s, got := newBudgetServer()
+		s.SetMaxJSONResponseBytes(0)
+		callToolForTest(t, s, "budget_tool", map[string]any{})
+		if *got != 0 {
+			t.Errorf("budget = %d, want 0", *got)
+		}
+	})
 }
 
 func TestServer_SetMaxJSONResponseBytes(t *testing.T) {

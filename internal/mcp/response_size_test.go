@@ -1,9 +1,55 @@
 package mcp
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
+
+func TestJSONResponseBudgetContext(t *testing.T) {
+	t.Parallel()
+
+	if got := JSONResponseBudgetFromContext(context.Background()); got != 0 {
+		t.Errorf("unset budget = %d, want 0", got)
+	}
+	if got := JSONResponseBudgetFromContext(WithJSONResponseBudget(context.Background(), 2048)); got != 2048 {
+		t.Errorf("budget = %d, want 2048", got)
+	}
+	if got := JSONResponseBudgetFromContext(WithJSONResponseBudget(context.Background(), -5)); got != 0 {
+		t.Errorf("negative budget = %d, want 0", got)
+	}
+}
+
+func TestIsJSONDocument(t *testing.T) {
+	t.Parallel()
+
+	text := func(s string) *ToolsCallResult {
+		return &ToolsCallResult{Content: []ContentBlock{NewTextContent(s)}}
+	}
+	tests := []struct {
+		name   string
+		result *ToolsCallResult
+		want   bool
+	}{
+		{"object", text(`{"a":1}`), true},
+		{"array with leading space", text("  [1,2]"), true},
+		{"number", text("42"), false},
+		{"string", text(`"text"`), false},
+		{"note before json", text("[Note: too large]\n\n{\"a\":1}"), false},
+		{"natural text", text("compact natural output"), false},
+		{"empty content", &ToolsCallResult{}, false},
+		{"first block not text", &ToolsCallResult{Content: []ContentBlock{{Type: "image", Text: `{"a":1}`}}}, false},
+		{"nil result", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isJSONDocument(tt.result); got != tt.want {
+				t.Errorf("isJSONDocument() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestExplicitlyPaginated(t *testing.T) {
 	t.Parallel()

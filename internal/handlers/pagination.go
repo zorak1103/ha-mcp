@@ -239,3 +239,56 @@ func BuildPaginationSummary(meta PaginationMetadata, itemType string) string {
 	}
 	return summary
 }
+
+// ApplyBudgetedPagination applies ApplyPagination and renders the page with
+// render, returning the page and its rendered bytes. When budget > 0, the call
+// pages (params.Limit > 0) and the rendering exceeds budget, the page shrinks
+// to the largest item count whose rendering fits; one item is returned even
+// when it alone exceeds budget. A shrunk page keeps the requested limit, has
+// has_more set and a next_cursor that continues at offset+count.
+//
+// render runs once per probed page size, so it must be pure: it must not call
+// Home Assistant.
+func ApplyBudgetedPagination[T any](items []T, params PaginationParams, budget int, render func(PaginatedResponse[T]) ([]byte, error)) (PaginatedResponse[T], []byte, error) {
+	page := ApplyPagination(items, params)
+	out, err := render(page)
+	if err != nil || budget <= 0 || params.Limit == NoLimit || len(out) <= budget || page.Pagination.Count <= 1 {
+		return page, out, err
+	}
+
+	// k = 1 is the floor even when it does not fit; search the largest
+	// fitting k in [2, Count-1] only when one item fits.
+	best := shrinkPage(page, 1, params)
+	bestOut, err := render(best)
+	if err != nil || len(bestOut) > budget {
+		return best, bestOut, err
+	}
+	lo, hi := 2, page.Pagination.Count-1
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		candidate := shrinkPage(page, mid, params)
+		candidateOut, err := render(candidate)
+		if err != nil {
+			return candidate, candidateOut, err
+		}
+		if len(candidateOut) <= budget {
+			best, bestOut = candidate, candidateOut
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best, bestOut, nil
+}
+
+// shrinkPage returns page cut to its first k items (0 < k < Count). The
+// cursor continues at the first item left out with the requested limit;
+// Total, Offset and Limit are unchanged.
+func shrinkPage[T any](page PaginatedResponse[T], k int, params PaginationParams) PaginatedResponse[T] {
+	cursor := EncodeCursor(page.Pagination.Offset+k, params.Limit, params.FiltersHash)
+	meta := page.Pagination
+	meta.Count = k
+	meta.HasMore = true
+	meta.NextCursor = &cursor
+	return PaginatedResponse[T]{Items: page.Items[:k], Pagination: meta}
+}

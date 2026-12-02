@@ -45,6 +45,20 @@ func TestClientPool_Close(t *testing.T) {
 	}
 }
 
+func TestClientPool_CloseTwice(t *testing.T) {
+	pool := NewClientPool("http://localhost:8123", 30*time.Minute)
+
+	if err := pool.Close(); err != nil {
+		t.Fatalf("first Close returned error: %v", err)
+	}
+	if err := pool.Close(); err != nil {
+		t.Errorf("second Close returned error: %v", err)
+	}
+	if pool.Size() != 0 {
+		t.Errorf("Expected empty pool after close, got size %d", pool.Size())
+	}
+}
+
 func TestClientPool_GetOrCreate_InvalidToken(t *testing.T) {
 	pool := NewClientPool("http://localhost:8123", 30*time.Minute)
 	defer pool.Close()

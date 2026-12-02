@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
 )
 
 // DefaultMaxJSONResponseBytes is the default size limit for format=json tool
@@ -15,8 +18,10 @@ const (
 	metaKeyResponseSize   = "ha-mcp/response_size"
 )
 
-// Outcomes of classifyOversizeJSON. Every reason except oversizeNone and
-// oversizeFallback keeps the oversized JSON and tags it with response_size _meta.
+// Outcomes of classifyOversizeJSON (and oversizeNoNaturalFormat, which
+// responseTooLargeForJSON sets after the rerun). Every reason except
+// oversizeNone and oversizeFallback keeps the oversized JSON and tags it with
+// response_size _meta.
 const (
 	oversizeNone           = ""
 	oversizeFallback       = "fallback"
@@ -24,6 +29,9 @@ const (
 	oversizeWriteAction    = "write_action"
 	oversizeReturnResponse = "return_response"
 	oversizeRerunFailed    = "natural_rerun_failed"
+	// oversizeNoNaturalFormat: the natural rerun returned JSON again (the
+	// tool answers only in JSON), so the original JSON is kept.
+	oversizeNoNaturalFormat = "no_natural_format"
 )
 
 // sizeFallbackNoteFormat is prepended to a natural rerun's first text block.
@@ -84,6 +92,37 @@ func naturalRerunFailureCause(result *ToolsCallResult, err error) string {
 		return "error result"
 	}
 	return ""
+}
+
+// jsonBudgetContextKey is the context key of the format=json byte budget.
+type jsonBudgetContextKey struct{}
+
+// WithJSONResponseBudget returns ctx carrying the format=json byte budget n
+// (the server's JSON size limit); n <= 0 means no budget. executeTool sets it
+// for every call; a paginating handler shrinks its JSON page to fit it.
+func WithJSONResponseBudget(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, jsonBudgetContextKey{}, max(n, 0))
+}
+
+// JSONResponseBudgetFromContext returns the format=json byte budget set by
+// WithJSONResponseBudget, or 0 (no budget) when none is set.
+func JSONResponseBudgetFromContext(ctx context.Context) int {
+	n, _ := ctx.Value(jsonBudgetContextKey{}).(int)
+	return max(n, 0)
+}
+
+// isJSONDocument reports whether result's first content block is text holding
+// a JSON object or array. The leading { or [ check keeps a natural answer
+// that happens to be a JSON scalar (42, true) from counting.
+func isJSONDocument(result *ToolsCallResult) bool {
+	if result == nil || len(result.Content) == 0 || result.Content[0].Type != "text" {
+		return false
+	}
+	text := strings.TrimSpace(result.Content[0].Text)
+	if !strings.HasPrefix(text, "{") && !strings.HasPrefix(text, "[") {
+		return false
+	}
+	return json.Valid([]byte(text))
 }
 
 // withMeta returns a shallow copy of result whose Meta holds the existing

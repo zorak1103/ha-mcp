@@ -199,14 +199,14 @@ func (h *ConsolidatedEntityQueryHandlers) paginateStates(
 	states []homeassistant.Entity,
 	filterParams stateFilterParams,
 	args map[string]any,
-) (PaginatedResponse[homeassistant.Entity], error) {
+) (PaginatedResponse[homeassistant.Entity], PaginationParams, error) {
 	filtersMap := buildStateFiltersMap(filterParams)
 	paginationParams, err := ParsePaginationParams(args, filtersMap)
 	if err != nil {
-		return PaginatedResponse[homeassistant.Entity]{}, fmt.Errorf("pagination error: %w", err)
+		return PaginatedResponse[homeassistant.Entity]{}, paginationParams, fmt.Errorf("pagination error: %w", err)
 	}
 
-	return ApplyPagination(states, paginationParams), nil
+	return ApplyPagination(states, paginationParams), paginationParams, nil
 }
 
 // validateSortAndGroup validates sort_by and group_by parameters.
@@ -781,7 +781,7 @@ func (h *ConsolidatedEntityQueryHandlers) handleCurrent(
 	}
 
 	// Apply pagination
-	paginated, err := h.paginateStates(states, filterParams, args)
+	paginated, paginationParams, err := h.paginateStates(states, filterParams, args)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -801,14 +801,18 @@ func (h *ConsolidatedEntityQueryHandlers) handleCurrent(
 		return h.formatStatesNatural(ctx, paginated, filterParams)
 	}
 
-	// JSON format (backward compatible)
-	output, err := formatStatesOutput(paginated.Items, filterParams.verbose)
+	// JSON format (backward compatible), a page shrunk to the byte budget
+	render := func(page PaginatedResponse[homeassistant.Entity]) ([]byte, error) {
+		output, formatErr := formatStatesOutput(page.Items, filterParams.verbose)
+		if formatErr != nil {
+			return nil, formatErr
+		}
+		return buildPaginatedStatesResponse(page, output), nil
+	}
+	_, response, err := ApplyBudgetedPagination(states, paginationParams, mcp.JSONResponseBudgetFromContext(ctx), render)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting states: %v", err)), nil
 	}
-
-	// Build response with pagination metadata
-	response := buildPaginatedStatesResponse(paginated, output)
 
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{mcp.NewTextContent(string(response))},
@@ -1143,28 +1147,31 @@ func (h *ConsolidatedEntityQueryHandlers) handleStatistics(
 		return errorResult(fmt.Sprintf("error parsing pagination parameters: %v", err)), nil
 	}
 
-	paginated := ApplyPagination(statistics, paginationParams)
-
 	// Parse format parameter
 	formatStr, _ := args["format"].(string)
 	format := formatter.ParseFormat(formatStr)
 
 	// Use natural format
 	if format == formatter.FormatNatural {
-		return h.formatStatisticsNatural(paginated, paginationParams)
+		return h.formatStatisticsNatural(ApplyPagination(statistics, paginationParams), paginationParams)
 	}
 
-	// JSON format (backward compatible)
-	items := paginated.Items
-	if items == nil {
-		items = []homeassistant.StatisticsResult{} // an array, never null
+	// JSON format (backward compatible), a page shrunk to the byte budget
+	render := func(page PaginatedResponse[homeassistant.StatisticsResult]) ([]byte, error) {
+		items := page.Items
+		if items == nil {
+			items = []homeassistant.StatisticsResult{} // an array, never null
+		}
+		result, marshalErr := json.Marshal(items)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		return buildPaginatedStatisticsResponse(page, result), nil
 	}
-	result, err := json.Marshal(items)
+	_, response, err := ApplyBudgetedPagination(statistics, paginationParams, mcp.JSONResponseBudgetFromContext(ctx), render)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting statistics: %v", err)), nil
 	}
-
-	response := buildPaginatedStatisticsResponse(paginated, result)
 
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{mcp.NewTextContent(string(response))},

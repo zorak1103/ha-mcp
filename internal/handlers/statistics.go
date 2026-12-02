@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -151,17 +152,20 @@ func (h *StatisticsHandlers) handleStatisticList(
 		return errorResult(fmt.Sprintf("Error listing statistic ids: %v", err)), nil
 	}
 
-	page := ApplyPagination(metas, params)
-
 	format := getString(args, "format")
 	if format == formatJSON {
-		out, err := formatStatisticListJSON(page)
+		render := func(page PaginatedResponse[homeassistant.StatisticMeta]) ([]byte, error) {
+			out, err := formatStatisticListJSON(page)
+			return []byte(out), err
+		}
+		_, out, err := ApplyBudgetedPagination(metas, params, mcp.JSONResponseBudgetFromContext(ctx), render)
 		if err != nil {
 			return errorResult(fmt.Sprintf("Error formatting output: %v", err)), nil
 		}
-		return successResult(out), nil
+		return successResult(string(out)), nil
 	}
 
+	page := ApplyPagination(metas, params)
 	return successResult(formatStatisticListNatural(page.Items, page.Pagination.Total)), nil
 }
 
@@ -181,17 +185,21 @@ func (h *StatisticsHandlers) handleStatisticValidate(
 		return errorResult(fmt.Sprintf("Error validating statistics: %v", err)), nil
 	}
 
-	limited, summary := paginateValidateIssues(issues, params)
-
 	format := getString(args, "format")
 	if format == formatJSON {
-		out, err := formatValidateJSON(limited, summary)
+		totalIssues := countIssues(issues)
+		render := func(page PaginatedResponse[string]) ([]byte, error) {
+			out, err := formatValidateJSON(buildValidatePage(issues, page, totalIssues))
+			return []byte(out), err
+		}
+		_, out, err := ApplyBudgetedPagination(sortedIssueIDs(issues), params, mcp.JSONResponseBudgetFromContext(ctx), render)
 		if err != nil {
 			return errorResult(fmt.Sprintf("Error formatting output: %v", err)), nil
 		}
-		return successResult(out), nil
+		return successResult(string(out)), nil
 	}
 
+	limited, summary := paginateValidateIssues(issues, params)
 	return successResult(formatValidateNatural(limited, summary)), nil
 }
 
@@ -501,16 +509,22 @@ func paginateValidateIssues(
 	issues map[string][]homeassistant.StatisticValidationIssue,
 	params PaginationParams,
 ) (map[string][]homeassistant.StatisticValidationIssue, validateSummary) {
-	totalIssues := countIssues(issues)
+	return buildValidatePage(issues, ApplyPagination(sortedIssueIDs(issues), params), countIssues(issues))
+}
 
-	ids := make([]string, 0, len(issues))
-	for id := range issues {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
+// sortedIssueIDs returns the statistic ids of the validation issue map in
+// sorted order, the paging order of action=validate.
+func sortedIssueIDs(issues map[string][]homeassistant.StatisticValidationIssue) []string {
+	return slices.Sorted(maps.Keys(issues))
+}
 
-	page := ApplyPagination(ids, params)
-
+// buildValidatePage returns the issues of the ids on page plus the
+// validateSummary describing that page against totalIssues.
+func buildValidatePage(
+	issues map[string][]homeassistant.StatisticValidationIssue,
+	page PaginatedResponse[string],
+	totalIssues int,
+) (map[string][]homeassistant.StatisticValidationIssue, validateSummary) {
 	limited := make(map[string][]homeassistant.StatisticValidationIssue, len(page.Items))
 	for _, id := range page.Items {
 		limited[id] = issues[id]

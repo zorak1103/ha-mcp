@@ -1,6 +1,10 @@
 package handlers
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -481,5 +485,190 @@ func TestNextCursorRoundTrip(t *testing.T) {
 	}
 	if result2.Items[0] != "d" {
 		t.Errorf("second page first item = %q, want 'd'", result2.Items[0])
+	}
+}
+
+// budgetItems returns n distinct items of 100 bytes each.
+func budgetItems(n int) []string {
+	items := make([]string, n)
+	for i := range items {
+		items[i] = fmt.Sprintf("%03d-", i) + strings.Repeat("x", 96)
+	}
+	return items
+}
+
+func renderPageJSON(page PaginatedResponse[string]) ([]byte, error) {
+	return json.Marshal(page)
+}
+
+// renderedSize returns the JSON size of ApplyPagination(items, params).
+func renderedSize(t *testing.T, items []string, params PaginationParams) int {
+	t.Helper()
+	out, err := renderPageJSON(ApplyPagination(items, params))
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	return len(out)
+}
+
+func TestApplyBudgetedPagination_PassThrough(t *testing.T) {
+	t.Parallel()
+
+	items := budgetItems(20)
+	tests := []struct {
+		name   string
+		params PaginationParams
+		budget int
+	}{
+		{"budget off", PaginationParams{Limit: 10}, 0},
+		{"no limit", PaginationParams{}, 50},
+		{"page fits", PaginationParams{Limit: 10}, 1 << 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			want := ApplyPagination(items, tt.params)
+			wantBytes, _ := renderPageJSON(want)
+
+			page, out, err := ApplyBudgetedPagination(items, tt.params, tt.budget, renderPageJSON)
+			if err != nil {
+				t.Fatalf("error: %v", err)
+			}
+			gotBytes, _ := renderPageJSON(page)
+			if string(gotBytes) != string(wantBytes) {
+				t.Errorf("page differs from ApplyPagination")
+			}
+			if string(out) != string(wantBytes) {
+				t.Errorf("returned bytes differ from one render of the page")
+			}
+		})
+	}
+}
+
+func TestApplyBudgetedPagination_Shrinks(t *testing.T) {
+	t.Parallel()
+
+	items := budgetItems(20)
+	params := PaginationParams{Limit: 10, FiltersHash: "abc"}
+	budget := renderedSize(t, items, PaginationParams{Limit: 4, FiltersHash: "abc"}) + 50
+
+	page, out, err := ApplyBudgetedPagination(items, params, budget, renderPageJSON)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if page.Pagination.Count != 4 || len(page.Items) != 4 {
+		t.Errorf("count = %d (items %d), want 4", page.Pagination.Count, len(page.Items))
+	}
+	if page.Pagination.Limit != 10 || page.Pagination.Total != 20 || page.Pagination.Offset != 0 {
+		t.Errorf("pagination = %+v, want limit 10, total 20, offset 0", page.Pagination)
+	}
+	if !page.Pagination.HasMore {
+		t.Error("has_more = false, want true")
+	}
+	if len(out) > budget {
+		t.Errorf("rendered %d bytes, budget %d", len(out), budget)
+	}
+	if page.Pagination.NextCursor == nil {
+		t.Fatal("next_cursor missing")
+	}
+	cursor, err := DecodeCursor(*page.Pagination.NextCursor)
+	if err != nil {
+		t.Fatalf("decode cursor: %v", err)
+	}
+	if *cursor != (CursorData{Offset: 4, Limit: 10, FiltersHash: "abc"}) {
+		t.Errorf("cursor = %+v, want {4 10 abc}", *cursor)
+	}
+	var decoded PaginatedResponse[string]
+	if err := json.Unmarshal(out, &decoded); err != nil || decoded.Pagination.Count != 4 {
+		t.Errorf("returned bytes are not the shrunk page: err=%v count=%d", err, decoded.Pagination.Count)
+	}
+}
+
+func TestApplyBudgetedPagination_SingleItemOverBudget(t *testing.T) {
+	t.Parallel()
+
+	items := budgetItems(20)
+	page, _, err := ApplyBudgetedPagination(items, PaginationParams{Limit: 10}, 10, renderPageJSON)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if page.Pagination.Count != 1 || !page.Pagination.HasMore || page.Pagination.NextCursor == nil {
+		t.Fatalf("pagination = %+v, want count 1 with has_more and a cursor", page.Pagination)
+	}
+	cursor, err := DecodeCursor(*page.Pagination.NextCursor)
+	if err != nil || cursor.Offset != 1 {
+		t.Errorf("cursor = %+v (err %v), want offset 1", cursor, err)
+	}
+}
+
+func TestApplyBudgetedPagination_ShrinkOnLastPage(t *testing.T) {
+	t.Parallel()
+
+	items := budgetItems(12)
+	params := PaginationParams{Limit: 10, Offset: 8}
+	budget := renderedSize(t, items, PaginationParams{Limit: 2, Offset: 8}) + 50
+
+	page, _, err := ApplyBudgetedPagination(items, params, budget, renderPageJSON)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if page.Pagination.Count != 2 || !page.Pagination.HasMore || page.Pagination.NextCursor == nil {
+		t.Fatalf("pagination = %+v, want count 2 with has_more and a cursor", page.Pagination)
+	}
+
+	next, err := ParsePaginationParams(map[string]any{"cursor": *page.Pagination.NextCursor}, nil)
+	if err != nil {
+		t.Fatalf("parse cursor: %v", err)
+	}
+	page2, _, err := ApplyBudgetedPagination(items, next, budget, renderPageJSON)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if page2.Pagination.Count != 2 || page2.Pagination.HasMore || page2.Pagination.NextCursor != nil {
+		t.Errorf("second page = %+v, want count 2, has_more false, no cursor", page2.Pagination)
+	}
+	if !slices.Equal(page2.Items, items[10:]) {
+		t.Errorf("second page items do not start at item 10")
+	}
+}
+
+func TestApplyBudgetedPagination_CursorWalkCoversAllItemsOnce(t *testing.T) {
+	t.Parallel()
+
+	items := budgetItems(50)
+	budget := renderedSize(t, items, PaginationParams{Limit: 3}) + 50
+	params := PaginationParams{Limit: 10}
+
+	var walked []string
+	for range 100 {
+		page, out, err := ApplyBudgetedPagination(items, params, budget, renderPageJSON)
+		if err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if len(out) > budget {
+			t.Errorf("page at offset %d: %d bytes over budget %d", page.Pagination.Offset, len(out), budget)
+		}
+		walked = append(walked, page.Items...)
+		if !page.Pagination.HasMore {
+			break
+		}
+		params, err = ParsePaginationParams(map[string]any{"cursor": *page.Pagination.NextCursor}, nil)
+		if err != nil {
+			t.Fatalf("parse cursor: %v", err)
+		}
+	}
+	if !slices.Equal(walked, items) {
+		t.Errorf("walked %d items, want all %d exactly once in order", len(walked), len(items))
+	}
+}
+
+func TestApplyBudgetedPagination_RenderError(t *testing.T) {
+	t.Parallel()
+
+	errRender := errors.New("render failed")
+	render := func(PaginatedResponse[string]) ([]byte, error) { return nil, errRender }
+	_, _, err := ApplyBudgetedPagination(budgetItems(5), PaginationParams{Limit: 5}, 10, render)
+	if !errors.Is(err, errRender) {
+		t.Errorf("error = %v, want %v", err, errRender)
 	}
 }
