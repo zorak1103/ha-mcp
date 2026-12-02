@@ -190,7 +190,7 @@ export HA_WAIT_TIMEOUT_MS=5000             # Max wait for state confirmation (de
 export HA_WAIT_POLL_INTERVAL_MS=100        # Poll interval in ms (default: 100)
 
 # Response size limit (optional)
-export HA_MCP_MAX_JSON_RESPONSE_BYTES=20480   # format=json size above which unpaginated reads fall back to natural (default: 20480, 0 = off)
+export HA_MCP_MAX_JSON_RESPONSE_BYTES=20480   # format=json size limit: unpaginated reads above it fall back to natural, paginated JSON pages shrink to fit (default: 20480, 0 = off)
 
 # Access control settings (optional)
 export HA_MCP_READ_ONLY=false              # Enable read-only mode (default: false)

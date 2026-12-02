@@ -49,7 +49,7 @@ Read and list actions return one compact JSON document (no indentation, no prose
 A `format=json` response over `HA_MCP_MAX_JSON_RESPONSE_BYTES` (default 20480 bytes, 0 = off) is handled by the server: an unpaginated read is replaced by a natural rerun; everything else is kept as JSON and tagged.
 
 - An unpaginated read is rerun as `format=natural` with a leading "[Note: Response was too large for format=json ...]" and `_meta["ha-mcp/format_fallback"]`.
-- With `limit>0` or `cursor`, JSON is always returned (`offset` alone does not count; pass an explicit `limit` with `offset` to keep JSON). Writes and `return_response` are never rerun; oversized JSON that is kept carries `_meta["ha-mcp/response_size"]`.
+- With `limit>0` or `cursor`, JSON is always returned (`offset` alone does not count; pass an explicit `limit` with `offset` to keep JSON). The page shrinks to the items that fit the limit, so `count` can be below `limit`: keep following `next_cursor` instead of lowering `limit`. Writes and `return_response` are never rerun, and a read that only answers in JSON keeps its JSON; oversized JSON that is kept carries `_meta["ha-mcp/response_size"]`.
 - Recovery when you need the exact JSON: pass `limit` and follow `next_cursor`, narrow the request (filters, a single id), or ask the operator to raise the limit.
 
 ## Token impact example
