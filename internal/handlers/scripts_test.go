@@ -3295,14 +3295,18 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("update proceeds when the probe fails (graceful degradation)", func(t *testing.T) {
+	t.Run("update is refused when the stored entry cannot be read (fail closed)", func(t *testing.T) {
 		t.Parallel()
+		updateCalled := false
 		client := &UniversalMockClient{}
 		client.GetScriptFn = func(context.Context, string) (*homeassistant.Script, error) {
 			cfg := *baseConfig
 			return &homeassistant.Script{EntityID: "script.example_toggle", Config: &cfg}, nil
 		}
-		client.UpdateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error { return nil }
+		client.UpdateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error {
+			updateCalled = true
+			return nil
+		}
 		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
 			return nil, false, errors.New("probe unavailable")
 		}
@@ -3311,11 +3315,12 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if result.IsError {
-			t.Fatalf("expected success (a failed probe must not block the write), got error: %s", result.Content[0].Text)
+		if !result.IsError {
+			t.Fatalf("expected a refusal (the unread entry could hide a blueprint reference), got: %s", result.Content[0].Text)
 		}
-		if !strings.Contains(result.Content[0].Text, "updated successfully") {
-			t.Errorf("expected success message, got: %s", result.Content[0].Text)
+		assertContainsAll(t, result.Content[0].Text, []string{"could not read the stored script config", "probe unavailable", "nothing was written"})
+		if updateCalled {
+			t.Error("UpdateScript must NOT be called when the stored entry could not be read")
 		}
 	})
 

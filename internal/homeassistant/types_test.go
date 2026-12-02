@@ -1038,6 +1038,30 @@ func TestScriptConfig_Marshal_NilKeyOrderIsByteIdentical(t *testing.T) {
 	}
 }
 
+func TestScriptConfig_Marshal_DecodedWithoutSequenceStaysWithout(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ in, want string }{
+		"absent":    {`{"alias":"s","use_blueprint":{"path":"a.yaml"}}`, `{"alias":"s","use_blueprint":{"path":"a.yaml"}}`},
+		"null kept": {`{"alias":"s","sequence":null}`, `{"alias":"s","sequence":null}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var cfg ScriptConfig
+			if err := json.Unmarshal([]byte(tc.in), &cfg); err != nil {
+				t.Fatalf("Unmarshal failed: %v", err)
+			}
+			got, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatalf("Marshal failed: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("Marshal = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestScriptConfig_Marshal_Error(t *testing.T) {
 	t.Parallel()
 

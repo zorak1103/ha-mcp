@@ -73,8 +73,6 @@ func presentArgs(names []string, args map[string]any) []string {
 
 // blueprintRefusal is the error result of a write to a blueprint entry that would change keys
 // the blueprint provides (kind is "automation" or "script"); nothing was written.
-//
-//nolint:unparam // kind is "script" once manage_script writes blueprint entries the same way.
 func blueprintRefusal(kind, displayID, path string, keys []string) *mcp.ToolsCallResult {
 	return errorResult(fmt.Sprintf(
 		"cannot write %s '%s': it uses blueprint %s, and this write would change %s, which the blueprint "+

@@ -5,7 +5,6 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -652,18 +651,9 @@ func testBlueprintPath(automationID string) string {
 // and skips the test only when blueprint/save is an unknown command. Cleanup deletes the
 // automation, then the blueprint (Home Assistant refuses to delete a blueprint in use).
 func (s *AutomationToolDispatchTestSuite) createBlueprintAutomation(automationID string) (motion, light string) {
+	// Saved first, so its cleanup runs last (t.Cleanup is LIFO), after the automation is gone.
 	blueprintPath := testBlueprintPath(automationID)
-	_, err := s.Client().SendHACSCommand(s.Context(), "blueprint/save", map[string]any{
-		"domain": "automation",
-		"path":   blueprintPath,
-		"yaml":   fmt.Sprintf(testAutomationBlueprintYAML, automationID),
-	})
-	if err != nil && strings.Contains(err.Error(), "unknown_command") {
-		s.T().Skipf("blueprint/save is not available: %v", err)
-	}
-	s.Require().NoError(err, "Failed to save the test blueprint")
-	// Registered first so it runs last (t.Cleanup is LIFO), after the automation is gone.
-	s.RegisterCleanup(func() { s.deleteTestBlueprint(blueprintPath) })
+	s.saveTestBlueprint("automation", blueprintPath, fmt.Sprintf(testAutomationBlueprintYAML, automationID))
 
 	motion = BuildEntityID("binary_sensor", automationID+"_motion")
 	light = BuildEntityID("light", automationID+"_light")
@@ -693,23 +683,6 @@ func (s *AutomationToolDispatchTestSuite) createBlueprintAutomation(automationID
 	_, err = s.WaitForAutomation(automationID, 30*time.Second)
 	s.Require().NoError(err, "Automation did not appear")
 	return motion, light
-}
-
-// deleteTestBlueprint removes a test automation blueprint, retrying for a while: Home Assistant
-// refuses while an automation still uses it, and the deleted automation unloads asynchronously.
-func (s *AutomationToolDispatchTestSuite) deleteTestBlueprint(blueprintPath string) {
-	var err error
-	for range 20 {
-		_, err = s.Client().SendHACSCommand(s.Context(), "blueprint/delete", map[string]any{
-			"domain": "automation",
-			"path":   blueprintPath,
-		})
-		if err == nil {
-			return
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	s.T().Logf("could not delete test blueprint %s: %v", blueprintPath, err)
 }
 
 // storedAutomationEntry returns automationID's entry as stored in automations.yaml.

@@ -357,10 +357,11 @@ func (c AutomationConfig) MarshalJSON() ([]byte, error) {
 
 // marshalWithOrder marshals v like json.Marshal. When order is non-nil the
 // resulting object is re-emitted with its keys in the recorded order, and the
-// unmodeled keys in extra are added to it (a key v already wrote wins). Kept
+// unmodeled keys in extra are added to it (a key v already wrote wins). The keys
+// in omit are dropped from the object before that. Kept
 // values are decoded rather than inserted raw so their nested key order follows
 // order too.
-func marshalWithOrder(v any, order *jsonorder.Order, extra map[string]json.RawMessage) ([]byte, error) {
+func marshalWithOrder(v any, order *jsonorder.Order, extra map[string]json.RawMessage, omit ...string) ([]byte, error) {
 	plain, err := json.Marshal(v)
 	if err != nil || (order == nil && len(extra) == 0) {
 		return plain, err
@@ -369,6 +370,9 @@ func marshalWithOrder(v any, order *jsonorder.Order, extra map[string]json.RawMe
 	generic, err := decodeNumbers[map[string]any](plain)
 	if err != nil {
 		return nil, fmt.Errorf("decoding config for ordered encoding: %w", err)
+	}
+	for _, k := range omit {
+		delete(generic, k)
 	}
 	for k, raw := range extra {
 		if _, written := generic[k]; written {
@@ -523,9 +527,16 @@ func (c *ScriptConfig) UnmarshalJSON(data []byte) error {
 }
 
 // MarshalJSON implements json.Marshaler for ScriptConfig. Without a KeyOrder
-// and kept unmodeled keys the output is exactly that of the plain struct.
+// and kept unmodeled keys the output is exactly that of the plain struct. A
+// decoded config that had no sequence key (a blueprint script's stored entry,
+// which gets its sequence from the blueprint) stays without one instead of
+// gaining "sequence":null, which would override the blueprint's.
 func (c ScriptConfig) MarshalJSON() ([]byte, error) {
-	return marshalWithOrder(scriptConfigAlias(c), c.KeyOrder, c.extra)
+	var omit []string
+	if c.Sequence == nil && c.KeyOrder != nil && !slices.Contains(c.KeyOrder.Keys, "sequence") {
+		omit = append(omit, "sequence")
+	}
+	return marshalWithOrder(scriptConfigAlias(c), c.KeyOrder, c.extra, omit...)
 }
 
 // SceneConfig represents the configuration of a scene.
