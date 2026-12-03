@@ -34,7 +34,7 @@ func RegisterUpdateTools(registry *mcp.Registry) {
 
 	registry.RegisterTool(mcp.Tool{
 		Name:        "manage_update",
-		Description: "Manage Home Assistant updates. Supports list (view available updates), release_notes (view release details), install (apply updates), and skip (skip version).",
+		Description: "Manage Home Assistant updates. Supports list (view available updates), release_notes (view release details), install (apply updates; if the install outlasts the server's time budget the reply says it is still running, with the update entity's progress, instead of an error), and skip (skip version).",
 		InputSchema: mcp.JSONSchema{
 			Type: "object",
 			Properties: map[string]mcp.JSONSchema{
@@ -201,13 +201,35 @@ func (h *UpdateHandlers) handleInstallUpdate(ctx context.Context, client homeass
 	}
 	data["backup"] = backup
 
-	// Call update.install service
-	_, err := client.CallService(ctx, updateDomain, "install", data)
+	// Call update.install service. It blocks until Home Assistant has finished the install, which
+	// can outlast the tool-call budget: then the reply says so instead of failing.
+	stillRunning, err := callServiceWithinBudget(ctx, client, updateDomain, "install", data)
 	if err != nil {
 		return errorResult(fmt.Sprintf("failed to install update: %v", err)), nil
 	}
+	if stillRunning {
+		return successResult(updateStillRunningText(ctx, client, entityID)), nil
+	}
 
-	return successResult(fmt.Sprintf("Update installation started for %s", entityID)), nil
+	return successResult(fmt.Sprintf("Update installation finished for %s", entityID)), nil
+}
+
+// updateStillRunningText words the reply for an install that is still running in Home Assistant,
+// with the update entity's progress when it can be read.
+func updateStillRunningText(ctx context.Context, client homeassistant.Client, entityID string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Update installation of %s is still running. %s", entityID, stillRunningSentence)
+	if entity, err := client.GetState(ctx, entityID); err == nil && entity != nil {
+		fmt.Fprintf(&sb, "\nProgress: state: %s", entity.State)
+		if v, ok := entity.Attributes["in_progress"]; ok {
+			fmt.Fprintf(&sb, ", in_progress: %v", v)
+		}
+		if v, ok := entity.Attributes["update_percentage"]; ok && v != nil {
+			fmt.Fprintf(&sb, ", update_percentage: %v", v)
+		}
+	}
+	fmt.Fprintf(&sb, "\nWatch it with get_state or query_entities on %s.", entityID)
+	return sb.String()
 }
 
 // handleSkipUpdate skips an update version.

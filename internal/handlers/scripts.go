@@ -181,7 +181,7 @@ Actions:
 func (h *ScriptHandlers) callServiceTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "call_service",
-		Description: "Call any Home Assistant service. Pass the HA-standard 'target' (entity_id, device_id, area_id, floor_id, label_id) and put service parameters in 'data'. An entity_id inside 'data' also works; 'target' is merged into 'data' and wins on a clash.",
+		Description: "Call any Home Assistant service. Pass the HA-standard 'target' (entity_id, device_id, area_id, floor_id, label_id) and put service parameters in 'data'. An entity_id inside 'data' also works; 'target' is merged into 'data' and wins on a clash. A service that outlasts the server's time budget is not an error: the reply says the call is still running (it is not stopped) and where to watch it (target states, logbook).",
 		InputSchema: mcp.JSONSchema{
 			Type: "object",
 			Properties: map[string]mcp.JSONSchema{
@@ -1049,9 +1049,13 @@ func (h *ScriptHandlers) handleCallService(ctx context.Context, client homeassis
 		snapshots = snapshotEntities(ctx, client, targets)
 	}
 
-	_, err = client.CallService(ctx, domain, service, data)
+	stillRunning, err := callServiceWithinBudget(ctx, client, domain, service, data)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error calling service: %v", err)), nil
+	}
+	if stillRunning {
+		// The budget leaves no time to poll for state changes.
+		return serviceStillRunningResult(ctx, client, format, domain, service, targets, data)
 	}
 
 	// Wait for state changes and build diff summary

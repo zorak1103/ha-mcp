@@ -213,6 +213,14 @@ func (s *IntegrationTestSuite) CallTool(name string, args map[string]any) *mcp.T
 	return s.dispatchTool(s.ctx, name, args)
 }
 
+// CallToolWithin is CallTool under a deadline of timeout, like the server's tool-call budget:
+// a handler that waits on Home Assistant sees ctx end after timeout.
+func (s *IntegrationTestSuite) CallToolWithin(timeout time.Duration, name string, args map[string]any) *mcp.ToolsCallResult {
+	ctx, cancel := context.WithTimeout(s.ctx, timeout)
+	defer cancel()
+	return s.dispatchTool(ctx, name, args)
+}
+
 // CallToolJSON is CallTool for a raw JSON arguments object. Like the server it
 // decodes the arguments into a map, but additionally records the key order of
 // the raw document and hands it to the handler via mcp.WithArgumentOrder, so
