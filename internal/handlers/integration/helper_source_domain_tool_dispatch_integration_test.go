@@ -189,7 +189,9 @@ func (s *HelperSourceDomainToolDispatchTestSuite) TestTrendOverCounterSource() {
 		Config:   map[string]any{"name": counterName, "initial": 0.0},
 	})
 	s.Require().NoError(err, "failed to create counter")
-	_, err = s.WaitForEntity(counterEntityID, 5*time.Second)
+	// 30s, not 5s: entity creation latency on a remote production instance
+	// varies, and a missed 5s window made this test flaky.
+	_, err = s.WaitForEntity(counterEntityID, 30*time.Second)
 	s.Require().NoError(err, "counter did not appear")
 
 	trendName := GenerateTestID("trend_over_counter")
