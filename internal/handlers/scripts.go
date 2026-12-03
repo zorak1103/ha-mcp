@@ -32,6 +32,10 @@ const (
 	scriptActionPatch   = "patch"
 )
 
+// scriptNoChangesFormat is the success message of an update or patch that changes nothing (%s: the
+// target as described by describeScriptTarget).
+const scriptNoChangesFormat = "Script %s: no changes detected, skipping write (reload avoided)"
+
 // scriptReloadPendingWarning is appended to update/patch success messages when the poll of
 // script/config ended (call budget or Smart Wait bound reached) before the new config was live.
 // Nothing is known to have failed: Home Assistant reloads a script after every config write on
@@ -109,11 +113,11 @@ Actions:
 - list: List all scripts in Home Assistant
 - get: Get details of a specific script (requires script_id; accepts entity_id or alias/friendly_name)
 - create: Create a new script (requires script_id, alias, sequence)
-- update: Update an existing script (requires script_id; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script)
+- update: Update an existing script (requires script_id; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script). On a script that uses a blueprint only alias, description, mode, max, icon and the use_blueprint inputs can change (sequence, fields and variables are refused)
 - delete: Delete a script (requires script_id; entity_id or bare id only, no alias/friendly_name matching)
 - execute: Execute a script (requires script_id, optional variables; entity_id or bare id only, no alias/friendly_name matching)
 
-- patch: Apply RFC 6902 JSON Patch operations (requires script_id, operations; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script)`,
+- patch: Apply RFC 6902 JSON Patch operations (requires script_id, operations; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script). On a script that uses a blueprint the paths address its stored entry, e.g. /alias or /use_blueprint/input/<name>, not the expanded configuration`,
 		InputSchema: mcp.JSONSchema{
 			Type:        "object",
 			Description: "Script management operation",
@@ -304,11 +308,19 @@ func (h *ScriptHandlers) handleGet(ctx context.Context, client homeassistant.Cli
 		}
 	}
 
+	// The script's own entity id names its config entry; the input may be an alias.
+	_, configID := normalizeScriptID(script.EntityID)
+	if script.EntityID == "" {
+		_, configID = normalizeScriptID(scriptID)
+	}
+	filled := *script
+	filled.UseBlueprint = storedBlueprintRef(ctx, client, "script", configID)
+
 	formatStr, _ := args["format"].(string)
 	format := formatter.ParseFormat(formatStr)
 	f := formatter.NewScriptFormatter(format)
 
-	output, err := f.FormatDetail(ctx, *script)
+	output, err := f.FormatDetail(ctx, filled)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error formatting script: %v", err)), nil
 	}
@@ -652,7 +664,18 @@ func (h *ScriptHandlers) handleUpdate(ctx context.Context, client homeassistant.
 	if err != nil {
 		return errorResult(fmt.Sprintf("Error getting current script: %v", err)), nil
 	}
+	// current.EntityID reflects the entity actually resolved above (findScriptForWrite may have
+	// matched a different entity than a bare entityID guess).
+	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
 	target := describeScriptTarget(scriptID, entityID)
+
+	// The stored entry, read once: a blueprint entry is written from it (the running config is
+	// the expansion, without use_blueprint, and may be empty when Home Assistant could not expand
+	// the blueprint); for any other entry it is the write guard below.
+	entry := fetchStoredEntry(ctx, client, scriptDomain, configID)
+	if _, ok := entry.blueprintRef(); ok {
+		return handleBlueprintScriptUpdate(ctx, client, scriptID, checkEntityID, configID, current, entry, args)
+	}
 
 	if current.Config == nil || len(current.Config.Sequence) == 0 {
 		return errorResult(fmt.Sprintf("script %s has no configuration to update (missing sequence)", target)), nil
@@ -669,13 +692,13 @@ func (h *ScriptHandlers) handleUpdate(ctx context.Context, client homeassistant.
 	// Detect no-op updates on the ordered encoding: no-op writes cause a
 	// needless reload.
 	if !applyScriptUpdateOrdered(ctx, &config, args) {
-		return successResult(fmt.Sprintf("Script %s: no changes detected, skipping write (reload avoided)", target)), nil
+		return successResult(fmt.Sprintf(scriptNoChangesFormat, target)), nil
 	}
 
-	// Refuse to write a script whose id is not present in scripts.yaml: the config API
-	// silently creates a duplicate orphan entity instead of updating it.
-	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
-	if guardErr := configWriteGuardError(ctx, client, "script", "update", scriptID, checkEntityID, configID); guardErr != nil {
+	// Refuse to write a script whose id is not present in scripts.yaml (the config API silently
+	// creates a duplicate orphan entity instead of updating it), or whose stored entry could not
+	// be read.
+	if guardErr := storedEntryGuardError(ctx, client, entry, scriptDomain, scriptActionUpdate, scriptID, checkEntityID, configID); guardErr != nil {
 		return guardErr, nil
 	}
 
@@ -847,6 +870,19 @@ func (h *ScriptHandlers) handlePatch(ctx context.Context, client homeassistant.C
 		return errorResult(fmt.Sprintf("error getting script: %v", err)), nil
 	}
 
+	dryRun, _ := args["dry_run"].(bool)
+	// current.EntityID reflects the entity actually resolved above (findScriptForWrite may have
+	// matched a different entity than a bare entityID guess).
+	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
+
+	// The stored entry, read once: a blueprint entry is patched on it (it may have no running
+	// sequence when Home Assistant could not expand the blueprint); for any other entry it is the
+	// write guard of applyPatchedScriptWrite.
+	entry := fetchStoredEntry(ctx, client, scriptDomain, configID)
+	if _, ok := entry.blueprintRef(); ok {
+		return handleBlueprintScriptPatch(ctx, client, scriptID, checkEntityID, configID, current, entry, ops, dryRun)
+	}
+
 	if current.Config == nil || len(current.Config.Sequence) == 0 {
 		return errorResult(fmt.Sprintf("script %s has no configuration to patch (missing sequence)",
 			describeScriptTarget(scriptID, entityID))), nil
@@ -870,16 +906,12 @@ func (h *ScriptHandlers) handlePatch(ctx context.Context, client homeassistant.C
 		return errorResult(fmt.Sprintf("error applying patch: %v", patchErr)), nil
 	}
 
-	if dryRun, _ := args["dry_run"].(bool); dryRun {
-		return dryRunPatchResult(configMap, resolvedOps, "script", scriptID, len(ops))
+	if dryRun {
+		return dryRunPatchResult(configMap, resolvedOps, scriptDomain, scriptID, len(ops))
 	}
 
-	// current.EntityID reflects the entity actually resolved above (findScriptByID may have
-	// matched a different entity than a bare entityID guess).
-	checkEntityID := resolveWriteCheckEntityID(entityID, current.EntityID)
-
 	return applyPatchedScriptWrite(ctx, client, scriptID, checkEntityID, configID,
-		configMap, patchedMap, configOrder, patchedOrder, prev, len(ops))
+		configMap, patchedMap, configOrder, patchedOrder, prev, entry, len(ops))
 }
 
 // applyPatchedScriptWrite writes the patched config to HA and returns the success result. It
@@ -897,14 +929,17 @@ func applyPatchedScriptWrite(
 	configMap, patchedMap map[string]any,
 	configOrder, patchedOrder *jsonorder.Order,
 	prev preWriteConfig,
+	entry storedEntry,
 	numOps int,
 ) (*mcp.ToolsCallResult, error) {
 	target := describeScriptTarget(scriptID, entityID)
 	if orderedConfigEqual(configMap, configOrder, patchedMap, patchedOrder) {
-		return successResult(fmt.Sprintf("Script %s: no changes detected, skipping write (reload avoided)", target)), nil
+		return successResult(fmt.Sprintf(scriptNoChangesFormat, target)), nil
 	}
 
-	if guardErr := configWriteGuardError(ctx, client, "script", "patch", scriptID, entityID, configID); guardErr != nil {
+	// Refuse to write a script whose id is absent from scripts.yaml, or whose stored entry
+	// (entry, read by handlePatch) could not be read.
+	if guardErr := storedEntryGuardError(ctx, client, entry, scriptDomain, scriptActionPatch, scriptID, entityID, configID); guardErr != nil {
 		return guardErr, nil
 	}
 

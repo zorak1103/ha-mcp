@@ -47,10 +47,10 @@ func configFileMissingWriteError(ctx context.Context, client homeassistant.Clien
 	)
 }
 
-// configWriteGuardError checks whether configID exists in the config file Home Assistant's
-// config API manages for domain and, if it is confirmed absent, returns the refusal result to
+// configWriteGuardError reads configID from the config file Home Assistant's config API
+// manages for domain and, if it is confirmed absent, returns the refusal result to
 // short-circuit the caller's write. Returns nil when the write should proceed - either the
-// entry is confirmed present, or the probe itself failed and the write proceeds rather than
+// entry is confirmed present, or the read itself failed and the write proceeds rather than
 // blocking a legitimate edit because a check couldn't run (same convention the prior
 // unique_id-based guard used).
 func configWriteGuardError(
@@ -58,8 +58,8 @@ func configWriteGuardError(
 	client homeassistant.Client,
 	domain, action, displayID, entityID, configID string,
 ) *mcp.ToolsCallResult {
-	exists, err := client.ConfigFileEntryExists(ctx, domain, configID)
-	if err != nil || exists {
+	_, found, err := client.GetConfigFileEntry(ctx, domain, configID)
+	if err != nil || found {
 		return nil
 	}
 	return errorResult(configFileMissingWriteError(ctx, client, domain, action, displayID, entityID, configID))

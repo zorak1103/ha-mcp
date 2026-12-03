@@ -32,7 +32,7 @@ type mockScriptClient struct {
 	getStateFn                  func(ctx context.Context, entityID string) (*homeassistant.Entity, error)
 	getEntityRegistryFn         func(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
 	removeEntityRegistryEntryFn func(ctx context.Context, entityID string) error
-	configFileEntryExistsFn     func(ctx context.Context, domain, configID string) (bool, error)
+	getConfigFileEntryFn        func(ctx context.Context, domain, configID string) (json.RawMessage, bool, error)
 
 	// Track IDs and configs passed to methods for verification
 	lastGetScriptID    string
@@ -132,11 +132,11 @@ func (m *mockScriptClient) RemoveEntityRegistryEntry(ctx context.Context, entity
 	return nil
 }
 
-func (m *mockScriptClient) ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error) {
-	if m.configFileEntryExistsFn != nil {
-		return m.configFileEntryExistsFn(ctx, domain, configID)
+func (m *mockScriptClient) GetConfigFileEntry(ctx context.Context, domain, configID string) (json.RawMessage, bool, error) {
+	if m.getConfigFileEntryFn != nil {
+		return m.getConfigFileEntryFn(ctx, domain, configID)
 	}
-	return true, nil
+	return json.RawMessage("{}"), true, nil
 }
 
 // GetConfig is only consulted by the config-file write guard's refusal message (for the
@@ -665,7 +665,7 @@ func TestScriptHandlers_ManageScript_Update(t *testing.T) {
 					}, nil
 				},
 				// Vestigial: GetEntityRegistry is no longer consulted by the update/patch write
-				// guard (which now probes ConfigFileEntryExists, defaulting to "present" when unset).
+				// guard (which now reads GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("script.morning_routine"),
 				updateScriptFn: func(_ context.Context, _ string, _ homeassistant.ScriptConfig) error {
 					return tt.updateScriptErr
@@ -2792,7 +2792,7 @@ func TestScriptHandlers_IDNormalization(t *testing.T) {
 
 			client := &mockScriptClient{
 				// Vestigial: GetEntityRegistry is no longer consulted by the update/patch write
-				// guard (which now probes ConfigFileEntryExists, defaulting to "present" when unset).
+				// guard (which now reads GetConfigFileEntry, defaulting to "present" when unset).
 				getEntityRegistryFn: storageManagedRegistry("script.morning_routine"),
 				// Non-nil Config so the update action's "no configuration to update" guard doesn't
 				// refuse the write - this test only cares about ID normalization.
@@ -3177,8 +3177,8 @@ func TestScriptHandlers_Update_FallbackResolvesToYAMLDefinedScript_Refuses(t *te
 		},
 		// The resolved script's id is absent from scripts.yaml, as if it were only ever
 		// defined in YAML and never imported into storage.
-		configFileEntryExistsFn: func(context.Context, string, string) (bool, error) {
-			return false, nil
+		getConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		},
 	}
 
@@ -3209,7 +3209,7 @@ func TestScriptHandlers_Update_FallbackResolvesToYAMLDefinedScript_Refuses(t *te
 
 // TestManageScript_YAMLDefinedGuard verifies that update/patch refuse to write a script whose
 // id is not present in scripts.yaml instead of silently creating a duplicate orphan entity,
-// and that a probe failure degrades gracefully by letting the write proceed.
+// and that a failed stored-entry read refuses the write (fail closed).
 func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 	t.Parallel()
 
@@ -3245,8 +3245,8 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 			updateCalled = true
 			return nil
 		}
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, nil
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		}
 
 		result, err := h.handleManageScript(context.Background(), client, updateArgs)
@@ -3276,8 +3276,8 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 			updateCalled = true
 			return nil
 		}
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, nil
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, nil
 		}
 
 		result, err := h.handleManageScript(context.Background(), client, patchArgs)
@@ -3295,27 +3295,32 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("update proceeds when the probe fails (graceful degradation)", func(t *testing.T) {
+	t.Run("update is refused when the stored entry cannot be read (fail closed)", func(t *testing.T) {
 		t.Parallel()
+		updateCalled := false
 		client := &UniversalMockClient{}
 		client.GetScriptFn = func(context.Context, string) (*homeassistant.Script, error) {
 			cfg := *baseConfig
 			return &homeassistant.Script{EntityID: "script.example_toggle", Config: &cfg}, nil
 		}
-		client.UpdateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error { return nil }
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return false, errors.New("probe unavailable")
+		client.UpdateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error {
+			updateCalled = true
+			return nil
+		}
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return nil, false, errors.New("probe unavailable")
 		}
 
 		result, err := h.handleManageScript(context.Background(), client, updateArgs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if result.IsError {
-			t.Fatalf("expected success (a failed probe must not block the write), got error: %s", result.Content[0].Text)
+		if !result.IsError {
+			t.Fatalf("expected a refusal (the unread entry could hide a blueprint reference), got: %s", result.Content[0].Text)
 		}
-		if !strings.Contains(result.Content[0].Text, "updated successfully") {
-			t.Errorf("expected success message, got: %s", result.Content[0].Text)
+		assertContainsAll(t, result.Content[0].Text, []string{"could not read the stored script config", "probe unavailable", "nothing was written"})
+		if updateCalled {
+			t.Error("UpdateScript must NOT be called when the stored entry could not be read")
 		}
 	})
 
@@ -3327,8 +3332,8 @@ func TestManageScript_YAMLDefinedGuard(t *testing.T) {
 			return &homeassistant.Script{EntityID: "script.example_toggle", Config: &cfg}, nil
 		}
 		client.UpdateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error { return nil }
-		client.ConfigFileEntryExistsFn = func(context.Context, string, string) (bool, error) {
-			return true, nil
+		client.GetConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return json.RawMessage("{}"), true, nil
 		}
 
 		result, err := h.handleManageScript(context.Background(), client, updateArgs)
@@ -3782,4 +3787,182 @@ func TestCallService_JSONIsPure(t *testing.T) {
 			t.Errorf("warning = %q, want %q", got, want)
 		}
 	})
+}
+
+// TestManageScript_Get_StoredBlueprint pins #427 for scripts: get reads the stored entry
+// (domain script, config id = object id) and shows its blueprint reference.
+func TestManageScript_Get_StoredBlueprint(t *testing.T) {
+	t.Parallel()
+
+	var gotDomain, gotID string
+	client := &UniversalMockClient{
+		GetScriptFn: func(context.Context, string) (*homeassistant.Script, error) {
+			return &homeassistant.Script{
+				EntityID: "script.notify_me",
+				State:    "off",
+				Config: &homeassistant.ScriptConfig{
+					Alias:    "Notify me",
+					Sequence: []any{map[string]any{"action": "notify.send_message"}},
+				},
+			}, nil
+		},
+		GetConfigFileEntryFn: func(_ context.Context, domain, configID string) (json.RawMessage, bool, error) {
+			gotDomain, gotID = domain, configID
+			return json.RawMessage(`{"alias":"Notify me","use_blueprint":{"path":"homeassistant/confirmable_notification.yaml","input":{"notify_device":"d1"}}}`), true, nil
+		},
+	}
+	result, err := (&ScriptHandlers{}).handleManageScript(context.Background(), client,
+		map[string]any{"action": "get", "script_id": "script.notify_me"})
+	if err != nil {
+		t.Fatalf("handleManageScript() error = %v", err)
+	}
+	text := result.Content[0].Text
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", text)
+	}
+	if gotDomain != "script" || gotID != "notify_me" {
+		t.Errorf("GetConfigFileEntry called with (%q, %q), want (script, notify_me)", gotDomain, gotID)
+	}
+	if !strings.Contains(text, "Blueprint: homeassistant/confirmable_notification.yaml\n") || !strings.Contains(text, "Sequence (") {
+		t.Errorf("output lacks the stored blueprint or the Sequence section\n%s", text)
+	}
+}
+
+// TestManageScript_Get_StoredReadErrorIgnored pins that a failing stored-entry read never
+// fails get.
+func TestManageScript_Get_StoredReadErrorIgnored(t *testing.T) {
+	t.Parallel()
+
+	get := func(entryFn func(context.Context, string, string) (json.RawMessage, bool, error)) string {
+		client := &UniversalMockClient{
+			GetScriptFn: func(context.Context, string) (*homeassistant.Script, error) {
+				return &homeassistant.Script{
+					EntityID: "script.notify_me",
+					Config:   &homeassistant.ScriptConfig{Alias: "Notify me", Sequence: []any{map[string]any{"action": "notify.send_message"}}},
+				}, nil
+			},
+			GetConfigFileEntryFn: entryFn,
+		}
+		result, err := (&ScriptHandlers{}).handleManageScript(context.Background(), client,
+			map[string]any{"action": "get", "script_id": "notify_me"})
+		if err != nil {
+			t.Fatalf("handleManageScript() error = %v", err)
+		}
+		if result.IsError {
+			t.Fatalf("unexpected error result: %s", result.Content[0].Text)
+		}
+		return result.Content[0].Text
+	}
+
+	want := get(func(context.Context, string, string) (json.RawMessage, bool, error) { return nil, false, nil })
+	got := get(func(context.Context, string, string) (json.RawMessage, bool, error) {
+		return nil, false, errors.New("boom")
+	})
+	if got != want {
+		t.Errorf("output differs from the no-read output\n got: %s\nwant: %s", got, want)
+	}
+}
+
+// TestManageScript_Get_ByAlias_ReadsStoredEntryOfResolvedScript pins that get by alias reads the
+// stored entry under the resolved script's own object id, not under the alias the caller typed.
+func TestManageScript_Get_ByAlias_ReadsStoredEntryOfResolvedScript(t *testing.T) {
+	t.Parallel()
+
+	const alias = "Notify Me Please"
+	var gotDomain, gotID string
+	client := &UniversalMockClient{
+		GetScriptFn: func(_ context.Context, scriptID string) (*homeassistant.Script, error) {
+			if scriptID != "notify_me" {
+				return nil, errors.New("not found")
+			}
+			return &homeassistant.Script{
+				EntityID:     "script.notify_me",
+				State:        "off",
+				FriendlyName: alias,
+				Config: &homeassistant.ScriptConfig{
+					Alias:    alias,
+					Sequence: []any{map[string]any{"action": "notify.send_message"}},
+				},
+			}, nil
+		},
+		ListScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
+			return []homeassistant.Entity{{EntityID: "script.notify_me", State: "off"}}, nil
+		},
+		GetConfigFileEntryFn: func(_ context.Context, domain, configID string) (json.RawMessage, bool, error) {
+			gotDomain, gotID = domain, configID
+			return json.RawMessage(`{"alias":"Notify Me Please","use_blueprint":{"path":"homeassistant/notify.yaml"}}`), true, nil
+		},
+	}
+
+	result, err := (&ScriptHandlers{}).handleManageScript(context.Background(), client,
+		map[string]any{"action": "get", "script_id": "notify me please"})
+	if err != nil {
+		t.Fatalf("handleManageScript() error = %v", err)
+	}
+	text := result.Content[0].Text
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", text)
+	}
+	if gotDomain != "script" || gotID != "notify_me" {
+		t.Errorf("GetConfigFileEntry called with (%q, %q), want (script, notify_me)", gotDomain, gotID)
+	}
+	if !strings.Contains(text, "Blueprint: homeassistant/notify.yaml\n") {
+		t.Errorf("output lacks the stored blueprint\n%s", text)
+	}
+}
+
+// TestManageScript_Patch_PlainRemoveSequence_SendsNoSequenceKey pins the encoding of a plain
+// (non-blueprint) script whose patch removes /sequence: the written body has no "sequence" key
+// (Home Assistant answers it with a validation error) instead of "sequence":null.
+func TestManageScript_Patch_PlainRemoveSequence_SendsNoSequenceKey(t *testing.T) {
+	t.Parallel()
+
+	var written []byte
+	updateCalled := false
+	client := &UniversalMockClient{
+		GetScriptFn: func(context.Context, string) (*homeassistant.Script, error) {
+			return &homeassistant.Script{
+				EntityID: "script.example_toggle",
+				Config: &homeassistant.ScriptConfig{
+					Alias:    "Example Toggle",
+					Mode:     "single",
+					Sequence: []any{map[string]any{"action": "script.old_name"}},
+				},
+			}, nil
+		},
+		GetConfigFileEntryFn: func(context.Context, string, string) (json.RawMessage, bool, error) {
+			return json.RawMessage(`{"alias":"Example Toggle","mode":"single","sequence":[{"action":"script.old_name"}]}`), true, nil
+		},
+		UpdateScriptFn: func(_ context.Context, _ string, cfg homeassistant.ScriptConfig) error {
+			updateCalled = true
+			enc, err := json.Marshal(cfg)
+			if err != nil {
+				t.Errorf("encoding the written config: %v", err)
+			}
+			written = enc
+			return nil
+		},
+	}
+
+	_, err := (&ScriptHandlers{}).handleManageScript(fastAutomationCtx(), client, map[string]any{
+		"action":     "patch",
+		"script_id":  "example_toggle",
+		"operations": []any{map[string]any{"op": "remove", "path": "/sequence"}},
+	})
+	if err != nil {
+		t.Fatalf("handleManageScript() error = %v", err)
+	}
+	if !updateCalled {
+		t.Fatal("UpdateScript was not called")
+	}
+	var body map[string]any
+	if err := json.Unmarshal(written, &body); err != nil {
+		t.Fatalf("decoding the written config %s: %v", written, err)
+	}
+	if _, has := body["sequence"]; has {
+		t.Errorf("written config must not carry a sequence key, got: %s", written)
+	}
+	if body["alias"] != "Example Toggle" {
+		t.Errorf("the other keys must be kept, got: %s", written)
+	}
 }

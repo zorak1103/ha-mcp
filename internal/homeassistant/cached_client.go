@@ -4,6 +4,7 @@ package homeassistant
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -881,11 +882,12 @@ func (c *CachedClient) DeleteScene(ctx context.Context, sceneID string) error {
 	return c.client.DeleteScene(ctx, sceneID)
 }
 
-// ConfigFileEntryExists is intentionally never cached: a stale "exists" answer would defeat
-// the exact hazard this probe exists to catch — silently appending a duplicate orphan entity
-// instead of editing the original when a write targets an id missing from the config file.
-func (c *CachedClient) ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error) {
-	return c.client.ConfigFileEntryExists(ctx, domain, configID)
+// GetConfigFileEntry is intentionally never cached: a stale "exists" answer would defeat
+// the exact hazard this read exists to catch — silently appending a duplicate orphan entity
+// instead of editing the original when a write targets an id missing from the config file —
+// and a stale stored body would let a write be judged against an outdated entry.
+func (c *CachedClient) GetConfigFileEntry(ctx context.Context, domain, configID string) (json.RawMessage, bool, error) {
+	return c.client.GetConfigFileEntry(ctx, domain, configID)
 }
 
 // CallService delegates to the underlying client and invalidates the registry caches, since a service call (e.g. automation.reload) can create, rename or remove entities.

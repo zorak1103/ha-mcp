@@ -3,6 +3,8 @@
 package integration
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -124,4 +126,108 @@ func (s *ScriptToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {
 		s.Contains(text, w)
 	}
 	s.NotContains(text, "more)")
+}
+
+// testScriptBlueprintYAML is a minimal script blueprint with one input.
+const testScriptBlueprintYAML = `blueprint:
+  name: %s
+  domain: script
+  input:
+    message:
+      name: Message
+      default: hello
+sequence:
+  - action: persistent_notification.create
+    data:
+      message: !input message
+`
+
+// createBlueprintScript saves a test script blueprint (see testScriptBlueprintYAML) and creates
+// the stored blueprint script scriptID from it, input message "hi". It skips the test only when
+// blueprint/save is an unknown command. Cleanup deletes the script, then the blueprint (Home
+// Assistant refuses to delete a blueprint in use).
+func (s *ScriptToolDispatchTestSuite) createBlueprintScript(scriptID string) {
+	blueprintPath := testBlueprintPath(scriptID)
+	s.saveTestBlueprint("script", blueprintPath, fmt.Sprintf(testScriptBlueprintYAML, scriptID))
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteScript(s.Context(), scriptID)
+	})
+
+	// use_blueprint is not a modeled field: decoding keeps it among the verbatim extra keys.
+	raw, err := json.Marshal(map[string]any{
+		"alias": scriptID,
+		"use_blueprint": map[string]any{
+			"path":  blueprintPath,
+			"input": map[string]any{"message": "hi"},
+		},
+	})
+	s.Require().NoError(err)
+	var cfg homeassistant.ScriptConfig
+	s.Require().NoError(json.Unmarshal(raw, &cfg))
+
+	s.Require().NoError(s.Client().CreateScript(s.Context(), scriptID, cfg), "Home Assistant rejected the blueprint script")
+	_, err = s.WaitForEntity(BuildEntityID("script", scriptID), 30*time.Second)
+	s.Require().NoError(err, "Script did not appear")
+}
+
+// storedScriptEntry returns scriptID's entry as stored in scripts.yaml.
+func (s *ScriptToolDispatchTestSuite) storedScriptEntry(scriptID string) map[string]any {
+	raw, found, err := s.Client().GetConfigFileEntry(s.Context(), "script", scriptID)
+	s.Require().NoError(err)
+	s.Require().True(found, "script %s must have a stored entry", scriptID)
+	var entry map[string]any
+	s.Require().NoError(json.Unmarshal(raw, &entry))
+	return entry
+}
+
+// TestBlueprintScriptUpdateKeepsReference pins the blueprint write bug for scripts: an alias
+// update of a working blueprint script must keep its use_blueprint reference, not store the
+// expansion (a sequence).
+func (s *ScriptToolDispatchTestSuite) TestBlueprintScriptUpdateKeepsReference() {
+	scriptID := GenerateTestID("script_bp_upd")
+	s.createBlueprintScript(scriptID)
+
+	got := s.CallTool("manage_script", map[string]any{"action": "get", "script_id": scriptID})
+	s.Require().False(got.IsError, "get should succeed: %s", resultText(got))
+	s.Contains(resultText(got), "Blueprint: "+testBlueprintPath(scriptID))
+
+	result := s.CallTool("manage_script", map[string]any{
+		"action":    "update",
+		"script_id": scriptID,
+		"alias":     scriptID + "_renamed",
+	})
+	s.Require().False(result.IsError, "update should succeed: %s", resultText(result))
+
+	entry := s.storedScriptEntry(scriptID)
+	ref, ok := entry["use_blueprint"].(map[string]any)
+	s.Require().True(ok, "the stored entry lost use_blueprint: %v", entry)
+	s.Equal(testBlueprintPath(scriptID), ref["path"])
+	s.NotContains(entry, "sequence", "the expanded sequence must not be stored")
+	s.Equal(scriptID+"_renamed", entry["alias"])
+}
+
+// TestBlueprintScriptPatchInput pins that a patch on /use_blueprint/input/<name> changes the
+// blueprint input in the stored entry and keeps the reference.
+func (s *ScriptToolDispatchTestSuite) TestBlueprintScriptPatchInput() {
+	scriptID := GenerateTestID("script_bp_patch")
+	s.createBlueprintScript(scriptID)
+
+	result := s.CallTool("manage_script", map[string]any{
+		"action":    "patch",
+		"script_id": scriptID,
+		"operations": []any{
+			map[string]any{"op": "replace", "path": "/use_blueprint/input/message", "value": "bye"},
+		},
+	})
+	s.Require().False(result.IsError, "patch should succeed: %s", resultText(result))
+	s.Contains(resultText(result), "blueprint reference kept")
+
+	entry := s.storedScriptEntry(scriptID)
+	ref, ok := entry["use_blueprint"].(map[string]any)
+	s.Require().True(ok, "the stored entry lost use_blueprint: %v", entry)
+	s.Equal(testBlueprintPath(scriptID), ref["path"])
+	input, ok := ref["input"].(map[string]any)
+	s.Require().True(ok, "use_blueprint has no input: %v", ref)
+	s.Equal("bye", input["message"])
+	s.NotContains(entry, "sequence")
 }

@@ -132,6 +132,10 @@ ha-mcp/
 │   │   ├── devices_delete.go    # manage_device delete: pre-flight removal check, orphan report, dry_run plan
 │   │   ├── automations.go       # Consolidated manage_automation tool
 │   │   ├── automations_coverage.go # Automation coverage analysis
+│   │   ├── automations_blueprint.go # manage_automation update/patch on a blueprint entry (stored entry as base, keeps use_blueprint)
+│   │   ├── scripts_blueprint.go # manage_script update/patch on a blueprint entry (stored entry as base, keeps use_blueprint)
+│   │   ├── blueprint_entries.go # Stored-entry read (GetConfigFileEntry) and write guard for automations/scripts
+│   │   ├── blueprint_writes.go  # Blueprint write allowlist and refusal texts
 │   │   ├── helpers_consolidated.go  # manage_helper and helper_action tools
 │   │   ├── helpers_arg_reader.go    # Type-safe parameter parser for helper builders
 │   │   ├── helpers_config_builders.go # Config builders for standard helper types

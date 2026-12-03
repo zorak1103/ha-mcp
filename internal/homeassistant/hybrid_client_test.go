@@ -3,6 +3,7 @@ package homeassistant
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1087,7 +1088,7 @@ type mockRESTOperations struct {
 	getCalendarsFunc                     func(ctx context.Context) ([]CalendarEntry, error)
 	getCalendarEventsFunc                func(ctx context.Context, entityID, start, end string) ([]CalendarEvent, error)
 	getCameraSnapshotFunc                func(ctx context.Context, entityID string) ([]byte, string, error)
-	configFileEntryExistsFunc            func(ctx context.Context, domain, configID string) (bool, error)
+	getConfigFileEntryFunc               func(ctx context.Context, domain, configID string) (json.RawMessage, bool, error)
 }
 
 func (m *mockRESTOperations) CreateAutomation(ctx context.Context, config AutomationConfig) error {
@@ -1139,11 +1140,11 @@ func (m *mockRESTOperations) GetScene(ctx context.Context, sceneID string) (*Sce
 	return nil, nil
 }
 
-func (m *mockRESTOperations) ConfigFileEntryExists(ctx context.Context, domain, configID string) (bool, error) {
-	if m.configFileEntryExistsFunc != nil {
-		return m.configFileEntryExistsFunc(ctx, domain, configID)
+func (m *mockRESTOperations) GetConfigFileEntry(ctx context.Context, domain, configID string) (json.RawMessage, bool, error) {
+	if m.getConfigFileEntryFunc != nil {
+		return m.getConfigFileEntryFunc(ctx, domain, configID)
 	}
-	return true, nil
+	return json.RawMessage("{}"), true, nil
 }
 
 func (m *mockRESTOperations) CreateScene(ctx context.Context, sceneID string, config SceneConfig) error {
@@ -2438,23 +2439,23 @@ func TestHybridClient_RESTOperations_GetScene(t *testing.T) {
 	}
 }
 
-func TestHybridClient_ConfigFileEntryExists_DelegatesToREST(t *testing.T) {
+func TestHybridClient_GetConfigFileEntry_DelegatesToREST(t *testing.T) {
 	t.Parallel()
 	var gotDomain, gotConfigID string
 	mockREST := &mockRESTOperations{
-		configFileEntryExistsFunc: func(_ context.Context, domain, configID string) (bool, error) {
+		getConfigFileEntryFunc: func(_ context.Context, domain, configID string) (json.RawMessage, bool, error) {
 			gotDomain, gotConfigID = domain, configID
-			return false, nil
+			return json.RawMessage(`{"id":"example_toggle"}`), true, nil
 		},
 	}
 	client := NewHybridClientWithInterfaces(&mockWSOperations{}, mockREST)
 
-	exists, err := client.ConfigFileEntryExists(context.Background(), "script", "example_toggle")
+	entry, found, err := client.GetConfigFileEntry(context.Background(), "script", "example_toggle")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if exists {
-		t.Error("expected exists=false to propagate from the REST layer")
+	if !found || string(entry) != `{"id":"example_toggle"}` {
+		t.Errorf("expected the REST layer's entry to propagate, got entry=%q found=%v", entry, found)
 	}
 	if gotDomain != "script" || gotConfigID != "example_toggle" {
 		t.Errorf("expected delegation with (script, example_toggle), got (%s, %s)", gotDomain, gotConfigID)

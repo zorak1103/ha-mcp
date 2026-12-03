@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -262,6 +263,41 @@ func resultText(r *mcp.ToolsCallResult) string {
 		return ""
 	}
 	return r.Content[0].Text
+}
+
+// saveTestBlueprint saves a test blueprint of domain ("automation" or "script") under path
+// (blueprint/save appends .yaml itself; blueprint/delete needs it, so path carries it) and
+// registers its deletion as cleanup; t.Cleanup is LIFO, so register the blueprint's users after
+// calling this and they are gone before it is deleted. It skips the test only when blueprint/save
+// is an unknown command; any other rejection fails it.
+func (s *IntegrationTestSuite) saveTestBlueprint(domain, path, yaml string) {
+	_, err := s.Client().SendHACSCommand(s.Context(), "blueprint/save", map[string]any{
+		"domain": domain,
+		"path":   path,
+		"yaml":   yaml,
+	})
+	if err != nil && strings.Contains(err.Error(), "unknown_command") {
+		s.T().Skipf("blueprint/save is not available: %v", err)
+	}
+	s.Require().NoError(err, "Failed to save the test blueprint")
+	s.RegisterCleanup(func() { s.deleteTestBlueprint(domain, path) })
+}
+
+// deleteTestBlueprint removes a test blueprint, retrying for a while: Home Assistant refuses
+// while an automation or script still uses it, and the deleted one unloads asynchronously.
+func (s *IntegrationTestSuite) deleteTestBlueprint(domain, path string) {
+	var err error
+	for range 20 {
+		_, err = s.Client().SendHACSCommand(s.Context(), "blueprint/delete", map[string]any{
+			"domain": domain,
+			"path":   path,
+		})
+		if err == nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	s.T().Logf("could not delete test blueprint %s: %v", path, err)
 }
 
 // RegisterCleanup registers a cleanup function to be called after the test.

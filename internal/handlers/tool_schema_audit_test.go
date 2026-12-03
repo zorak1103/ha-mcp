@@ -32,6 +32,7 @@ var auditFileOwners = map[string][]string{
 	"areas.go":                            {"manage_area"},
 	"automation_target.go":                {"manage_automation", "manage_trace"},
 	"automations.go":                      {"manage_automation"},
+	"automations_blueprint.go":            {"manage_automation"},
 	"automations_coverage.go":             {"manage_automation"},
 	"automations_trigger.go":              {"manage_automation"},
 	"blueprints.go":                       {"manage_blueprint"},

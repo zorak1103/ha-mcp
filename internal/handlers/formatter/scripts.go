@@ -136,7 +136,7 @@ func (f *NaturalScriptFormatter) FormatDetail(
 	}
 
 	if script.Config != nil {
-		f.writeScriptConfigBody(&result, script.Config)
+		f.writeScriptConfigBody(&result, script.Config, script.UseBlueprint)
 	}
 
 	// Fields (if any)
@@ -149,14 +149,15 @@ func (f *NaturalScriptFormatter) FormatDetail(
 }
 
 // writeScriptConfigBody writes the config sections of a detail view, each preceded by a
-// blank line: Blueprint (only for a use_blueprint reference Home Assistant could not
-// expand), Variables (top-level, only when set), then Sequence - or, for a blueprint with
-// an empty sequence, msgScriptBlueprintNotExpanded in its place.
-func (f *NaturalScriptFormatter) writeScriptConfigBody(result *strings.Builder, cfg *homeassistant.ScriptConfig) {
-	ref, hasBlueprint := readBlueprintRef(cfg.SourceJSON())
+// blank line: Blueprint (a use_blueprint reference Home Assistant could not expand, else the
+// stored one of an expanded blueprint script), Variables (top-level, only when set), then
+// Sequence - or, for a blueprint with an empty sequence, msgScriptBlueprintNotExpanded in
+// its place.
+func (f *NaturalScriptFormatter) writeScriptConfigBody(result *strings.Builder, cfg *homeassistant.ScriptConfig, stored json.RawMessage) {
+	ref, refOrder, hasBlueprint := resolveBlueprintRef(cfg.SourceJSON(), cfg.KeyOrder, stored)
 	if hasBlueprint {
 		result.WriteString("\n")
-		writeBlueprintSection(result, ref, cfg.KeyOrder.Field("use_blueprint"))
+		writeBlueprintSection(result, ref, refOrder)
 	}
 
 	if len(cfg.Variables) > 0 {

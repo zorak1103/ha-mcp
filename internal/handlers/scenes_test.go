@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,11 +34,11 @@ type mockSceneClient struct {
 	entityDeleted bool
 }
 
-// ConfigFileEntryExists defaults to "present" so existing tests that never set up the
+// GetConfigFileEntry defaults to "present" so existing tests that never set up the
 // config-file write guard continue to exercise the write path unchanged; tests that need to
 // exercise the guard itself use UniversalMockClient (see TestSceneHandlers_Update_*).
-func (m *mockSceneClient) ConfigFileEntryExists(context.Context, string, string) (bool, error) {
-	return true, nil
+func (m *mockSceneClient) GetConfigFileEntry(context.Context, string, string) (json.RawMessage, bool, error) {
+	return json.RawMessage("{}"), true, nil
 }
 
 func (m *mockSceneClient) ListScenes(ctx context.Context) ([]homeassistant.Entity, error) {
@@ -753,7 +754,7 @@ func TestSceneHandlers_Update_RefusesWhenConfigFileEntryMissing(t *testing.T) {
 	}
 }
 
-func TestSceneHandlers_Update_ProceedsWhenConfigFileEntryExists(t *testing.T) {
+func TestSceneHandlers_Update_ProceedsWhenConfigFileEntryPresent(t *testing.T) {
 	t.Parallel()
 	client := &UniversalMockClient{}
 	client.GetSceneFn = func(context.Context, string) (*homeassistant.Scene, error) {

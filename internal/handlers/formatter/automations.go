@@ -199,21 +199,22 @@ func (f *NaturalAutomationFormatter) FormatDetail(
 	}
 
 	if automation.Config != nil {
-		f.writeConfigBody(&result, automation.Config)
+		f.writeConfigBody(&result, automation.Config, automation.UseBlueprint)
 	}
 
 	return strings.TrimSuffix(result.String(), "\n"), nil
 }
 
 // writeConfigBody writes the config sections of a detail view, each preceded by a blank
-// line: Blueprint (only for a use_blueprint reference Home Assistant could not expand),
-// Variables (top-level, only when set), then Triggers, Conditions and Actions - or, for a
-// blueprint with all three lists empty, msgBlueprintNotExpanded in their place.
-func (f *NaturalAutomationFormatter) writeConfigBody(result *strings.Builder, cfg *homeassistant.AutomationConfig) {
-	ref, hasBlueprint := readBlueprintRef(cfg.SourceJSON())
+// line: Blueprint (a use_blueprint reference Home Assistant could not expand, else the stored
+// one of an expanded blueprint automation), Variables (top-level, only when set), then
+// Triggers, Conditions and Actions - or, for a blueprint with all three lists empty,
+// msgBlueprintNotExpanded in their place.
+func (f *NaturalAutomationFormatter) writeConfigBody(result *strings.Builder, cfg *homeassistant.AutomationConfig, stored json.RawMessage) {
+	ref, refOrder, hasBlueprint := resolveBlueprintRef(cfg.SourceJSON(), cfg.KeyOrder, stored)
 	if hasBlueprint {
 		result.WriteString("\n")
-		writeBlueprintSection(result, ref, cfg.KeyOrder.Field("use_blueprint"))
+		writeBlueprintSection(result, ref, refOrder)
 	}
 
 	if len(cfg.Variables) > 0 {

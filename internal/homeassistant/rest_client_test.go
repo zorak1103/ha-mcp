@@ -1988,10 +1988,10 @@ func TestRESTClient_EscapesIdentifiersInURLPath(t *testing.T) {
 			wantSpaceSeg: "/api/config/script/config/movie%20night",
 		},
 		{
-			name: "ConfigFileEntryExists",
+			name: "GetConfigFileEntry",
 			call: func(t *testing.T, c *RESTClient, id string) {
 				t.Helper()
-				_, _ = c.ConfigFileEntryExists(context.Background(), "scene", id)
+				_, _, _ = c.GetConfigFileEntry(context.Background(), "scene", id)
 			},
 			wantEscaped:  "/api/config/scene/config/..%2Fautomation%2Fconfig%2F1",
 			wantSpaceSeg: "/api/config/scene/config/movie%20night",
@@ -2221,34 +2221,38 @@ func TestRESTClient_GetScene(t *testing.T) {
 	}
 }
 
-func TestRESTClient_ConfigFileEntryExists(t *testing.T) {
+func TestRESTClient_GetConfigFileEntry(t *testing.T) {
 	t.Parallel()
+
+	const storedBody = `{"id":"a1","use_blueprint":{"path":"p.yaml"}}`
 
 	tests := []struct {
 		name           string
 		domain         string
 		configID       string
 		serverResponse func(w http.ResponseWriter, r *http.Request)
-		wantExists     bool
+		wantFound      bool
+		wantBody       string
 		wantErr        bool
 		wantErrMsg     string
 	}{
 		{
-			name:     "entry present in the config file",
+			name:     "entry present returns the stored body verbatim",
 			domain:   "automation",
-			configID: "morning_routine",
+			configID: "a1",
 			serverResponse: func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet {
 					t.Errorf("method = %q, want GET", r.Method)
 				}
-				if r.URL.Path != "/api/config/automation/config/morning_routine" {
-					t.Errorf("path = %q, want /api/config/automation/config/morning_routine", r.URL.Path)
+				if r.URL.Path != "/api/config/automation/config/a1" {
+					t.Errorf("path = %q, want /api/config/automation/config/a1", r.URL.Path)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(`{"id": "morning_routine", "alias": "Morning Routine"}`))
+				_, _ = w.Write([]byte(storedBody))
 			},
-			wantExists: true,
+			wantFound: true,
+			wantBody:  storedBody,
 		},
 		{
 			name:     "entry absent from the config file",
@@ -2260,7 +2264,6 @@ func TestRESTClient_ConfigFileEntryExists(t *testing.T) {
 				}
 				w.WriteHeader(http.StatusNotFound)
 			},
-			wantExists: false,
 		},
 		{
 			name:     "unauthorized surfaces as an error, not a missing entry",
@@ -2271,6 +2274,15 @@ func TestRESTClient_ConfigFileEntryExists(t *testing.T) {
 			},
 			wantErr:    true,
 			wantErrMsg: "unauthorized: invalid or expired token",
+		},
+		{
+			name:     "server error surfaces as an error",
+			domain:   "automation",
+			configID: "a1",
+			serverResponse: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+			wantErr: true,
 		},
 	}
 
@@ -2286,10 +2298,10 @@ func TestRESTClient_ConfigFileEntryExists(t *testing.T) {
 			defer server.Close()
 
 			client := NewRESTClient(server.URL, "test-token")
-			exists, err := client.ConfigFileEntryExists(context.Background(), tt.domain, tt.configID)
+			entry, found, err := client.GetConfigFileEntry(context.Background(), tt.domain, tt.configID)
 
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("ConfigFileEntryExists() error = %v, wantErr %v", err, tt.wantErr)
+				t.Fatalf("GetConfigFileEntry() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if capturedRequest != nil {
 				if auth := capturedRequest.Header.Get("Authorization"); auth != "Bearer test-token" {
@@ -2297,6 +2309,12 @@ func TestRESTClient_ConfigFileEntryExists(t *testing.T) {
 				}
 			}
 			if tt.wantErr {
+				if found || entry != nil {
+					t.Errorf("on error got entry=%q found=%v, want nil/false", entry, found)
+				}
+				if tt.wantErrMsg == "" {
+					return
+				}
 				var apiErr *APIError
 				if errors.As(err, &apiErr) {
 					if !strings.Contains(apiErr.Message, tt.wantErrMsg) {
@@ -2307,8 +2325,11 @@ func TestRESTClient_ConfigFileEntryExists(t *testing.T) {
 				}
 				return
 			}
-			if exists != tt.wantExists {
-				t.Errorf("exists = %v, want %v", exists, tt.wantExists)
+			if found != tt.wantFound {
+				t.Errorf("found = %v, want %v", found, tt.wantFound)
+			}
+			if string(entry) != tt.wantBody {
+				t.Errorf("entry = %q, want %q", entry, tt.wantBody)
 			}
 		})
 	}

@@ -151,6 +151,11 @@ type Automation struct {
 	// ConfigID is the config id HA exposes as the state attribute "id". Only
 	// ListAutomations sets it; it stays out of JSON so list output is unchanged.
 	ConfigID string `json:"-"`
+
+	// UseBlueprint is the use_blueprint reference stored in automations.yaml, verbatim. Home
+	// Assistant returns a working blueprint automation expanded, without it, so only get sets
+	// it, from the stored entry; it is omitted when the entry is not a blueprint one.
+	UseBlueprint json.RawMessage `json:"use_blueprint,omitempty"`
 }
 
 // AutomationConfig represents the configuration of an automation.
@@ -352,10 +357,11 @@ func (c AutomationConfig) MarshalJSON() ([]byte, error) {
 
 // marshalWithOrder marshals v like json.Marshal. When order is non-nil the
 // resulting object is re-emitted with its keys in the recorded order, and the
-// unmodeled keys in extra are added to it (a key v already wrote wins). Kept
+// unmodeled keys in extra are added to it (a key v already wrote wins). The keys
+// in omit are dropped from the object before that. Kept
 // values are decoded rather than inserted raw so their nested key order follows
 // order too.
-func marshalWithOrder(v any, order *jsonorder.Order, extra map[string]json.RawMessage) ([]byte, error) {
+func marshalWithOrder(v any, order *jsonorder.Order, extra map[string]json.RawMessage, omit ...string) ([]byte, error) {
 	plain, err := json.Marshal(v)
 	if err != nil || (order == nil && len(extra) == 0) {
 		return plain, err
@@ -364,6 +370,9 @@ func marshalWithOrder(v any, order *jsonorder.Order, extra map[string]json.RawMe
 	generic, err := decodeNumbers[map[string]any](plain)
 	if err != nil {
 		return nil, fmt.Errorf("decoding config for ordered encoding: %w", err)
+	}
+	for _, k := range omit {
+		delete(generic, k)
 	}
 	for k, raw := range extra {
 		if _, written := generic[k]; written {
@@ -449,6 +458,10 @@ type Script struct {
 	FriendlyName  string        `json:"friendly_name,omitempty"`
 	LastTriggered string        `json:"last_triggered,omitempty"`
 	Config        *ScriptConfig `json:"config,omitempty"`
+
+	// UseBlueprint is the use_blueprint reference stored in scripts.yaml, verbatim; only get
+	// sets it (see Automation.UseBlueprint).
+	UseBlueprint json.RawMessage `json:"use_blueprint,omitempty"`
 }
 
 // ScriptConfig represents the configuration of a script.
@@ -514,9 +527,16 @@ func (c *ScriptConfig) UnmarshalJSON(data []byte) error {
 }
 
 // MarshalJSON implements json.Marshaler for ScriptConfig. Without a KeyOrder
-// and kept unmodeled keys the output is exactly that of the plain struct.
+// and kept unmodeled keys the output is exactly that of the plain struct. A
+// decoded config that had no sequence key (a blueprint script's stored entry,
+// which gets its sequence from the blueprint) stays without one instead of
+// gaining "sequence":null, which would override the blueprint's.
 func (c ScriptConfig) MarshalJSON() ([]byte, error) {
-	return marshalWithOrder(scriptConfigAlias(c), c.KeyOrder, c.extra)
+	var omit []string
+	if c.Sequence == nil && c.KeyOrder != nil && !slices.Contains(c.KeyOrder.Keys, "sequence") {
+		omit = append(omit, "sequence")
+	}
+	return marshalWithOrder(scriptConfigAlias(c), c.KeyOrder, c.extra, omit...)
 }
 
 // SceneConfig represents the configuration of a scene.
