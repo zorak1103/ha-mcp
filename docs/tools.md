@@ -236,10 +236,10 @@ Correlation groups need events from at least 2 distinct entities, so correlation
 
 ### Service Tools
 
-| Tool            | Description                                                                                                                                                                                                   |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `call_service`  | Call any Home Assistant service; `target` (HA-standard, e.g. `{"entity_id": "light.kitchen"}`) is merged into `data` and wins on a clash; response-type services via `return_response` (format: natural/json) |
-| `list_services` | List all available services with descriptions (optional domain filter)                                                                                                                                        |
+| Tool            | Description                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `call_service`  | Call any Home Assistant service; `target` (HA-standard, e.g. `{"entity_id": "light.kitchen"}`) is merged into `data` and wins on a clash; response-type services via `return_response` (format: natural/json); a service that outlasts the 27 s tool-call budget answers "still running" (not stopped) with the current state of the given `entity_id` targets instead of an error |
+| `list_services` | List all available services with descriptions (optional domain filter)                                                                                                                                                                                                                                                                                                             |
 
 ### System Tools
 
@@ -288,9 +288,9 @@ Correlation groups need events from at least 2 distinct entities, so correlation
 
 ### Update Tools
 
-| Tool             | Description                                                                                                                        |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `manage_update`  | Manage system and add-on updates (actions: list, release_notes, install, skip; pending_only filter; format: natural/json)          |
+| Tool            | Description                                                                                                                                                                                                                             |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `manage_update` | Manage system and add-on updates (actions: list, release_notes, install, skip; pending_only filter; format: natural/json); an install that outlasts the 27 s tool-call budget answers "still running" with the update entity's progress |
 
 ### Todo Tools
 
