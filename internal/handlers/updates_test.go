@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/mcp"
@@ -352,5 +354,104 @@ func TestManageUpdate_Skip(t *testing.T) {
 	text := result.Content[0].Text
 	if !strings.Contains(text, "skipped") {
 		t.Errorf("result does not indicate skip: %s", text)
+	}
+}
+
+// installStillRunningClient returns a mock whose update.install blocks until the call ctx ends
+// and then fails the way the WS client does for a frame that was already sent.
+func installStillRunningClient(state func(context.Context, string) (*homeassistant.Entity, error)) *UniversalMockClient {
+	return &UniversalMockClient{
+		CallServiceFn: func(ctx context.Context, _, _ string, _ map[string]any) ([]homeassistant.Entity, error) {
+			<-ctx.Done()
+			return nil, fmt.Errorf("call_service failed: %w: %w", homeassistant.ErrOutcomeUnknown, ctx.Err())
+		},
+		GetStateFn: state,
+	}
+}
+
+func installArgs() map[string]any {
+	return map[string]any{"action": "install", "entity_id": "update.hass_os"}
+}
+
+// TestManageUpdate_Install_Finished verifies a call that returns in time says finished.
+func TestManageUpdate_Install_Finished(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		CallServiceFn: func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
+			return nil, nil
+		},
+	}
+	result, err := NewUpdateHandlers().HandleManageUpdate(context.Background(), client, installArgs())
+	if err != nil || result == nil || result.IsError {
+		t.Fatalf("want success result, got %+v, err %v", result, err)
+	}
+	text := resultText(t, result)
+	if !strings.Contains(text, "finished") || !strings.Contains(text, "update.hass_os") || strings.Contains(text, "started") {
+		t.Errorf("text = %q, want 'finished' and the entity, without 'started'", text)
+	}
+}
+
+// TestManageUpdate_Install_StillRunning verifies a call cut off by the budget reports progress.
+func TestManageUpdate_Install_StillRunning(t *testing.T) {
+	t.Parallel()
+
+	client := installStillRunningClient(func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+		return &homeassistant.Entity{
+			EntityID:   entityID,
+			State:      "on",
+			Attributes: map[string]any{"in_progress": true, "update_percentage": float64(42)},
+		}, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), postWriteHeadroom+50*time.Millisecond)
+	defer cancel()
+
+	result, err := NewUpdateHandlers().HandleManageUpdate(ctx, client, installArgs())
+	if err != nil || result == nil || result.IsError {
+		t.Fatalf("want success result, got %+v, err %v", result, err)
+	}
+	text := resultText(t, result)
+	for _, want := range []string{"still running", "in_progress", "42", "update.hass_os", "get_state"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text %q does not contain %q", text, want)
+		}
+	}
+}
+
+// TestManageUpdate_Install_StillRunning_StateUnavailable verifies the reply survives a failed state read.
+func TestManageUpdate_Install_StillRunning_StateUnavailable(t *testing.T) {
+	t.Parallel()
+
+	client := installStillRunningClient(func(context.Context, string) (*homeassistant.Entity, error) {
+		return nil, errors.New("entity not found")
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), postWriteHeadroom+50*time.Millisecond)
+	defer cancel()
+
+	result, err := NewUpdateHandlers().HandleManageUpdate(ctx, client, installArgs())
+	if err != nil || result == nil || result.IsError {
+		t.Fatalf("want success result, got %+v, err %v", result, err)
+	}
+	text := resultText(t, result)
+	if !strings.Contains(text, "still running") || strings.Contains(text, "in_progress") {
+		t.Errorf("text = %q, want 'still running' without a progress line", text)
+	}
+}
+
+// TestManageUpdate_Install_Failure verifies other errors stay errors.
+func TestManageUpdate_Install_Failure(t *testing.T) {
+	t.Parallel()
+
+	client := &UniversalMockClient{
+		CallServiceFn: func(context.Context, string, string, map[string]any) ([]homeassistant.Entity, error) {
+			return nil, errors.New("boom")
+		},
+	}
+	result, err := NewUpdateHandlers().HandleManageUpdate(context.Background(), client, installArgs())
+	if err != nil || result == nil || !result.IsError {
+		t.Fatalf("want error result, got %+v, err %v", result, err)
+	}
+	if text := resultText(t, result); !strings.Contains(text, "failed to install update") {
+		t.Errorf("text = %q, want 'failed to install update'", text)
 	}
 }
