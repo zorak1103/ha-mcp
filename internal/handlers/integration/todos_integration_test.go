@@ -3,9 +3,13 @@
 package integration
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/suite"
+
+	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
 
 type TodoIntegrationTestSuite struct {
@@ -14,6 +18,70 @@ type TodoIntegrationTestSuite struct {
 
 func TestTodoIntegration(t *testing.T) {
 	suite.Run(t, new(TodoIntegrationTestSuite))
+}
+
+// todoItemWriteFeatures is the supported_features mask the item CRUD test
+// needs: CREATE_TODO_ITEM (1) | DELETE_TODO_ITEM (2) | UPDATE_TODO_ITEM (4).
+const todoItemWriteFeatures = 1 | 2 | 4
+
+// pickWritableTodoList returns the first todo list that supports adding,
+// updating and removing items, or "" if none does. Device-provided lists
+// (e.g. todo.device_sentinel_problem_list) are read-only.
+func pickWritableTodoList(states []homeassistant.Entity) string {
+	for _, state := range states {
+		if !strings.HasPrefix(state.EntityID, "todo.") {
+			continue
+		}
+		var features int
+		switch v := state.Attributes["supported_features"].(type) {
+		case float64:
+			features = int(v)
+		case int:
+			features = v
+		}
+		if features&todoItemWriteFeatures == todoItemWriteFeatures {
+			return state.EntityID
+		}
+	}
+	return ""
+}
+
+// TestPickWritableTodoList pins the list selection used by the item CRUD
+// test: device-provided lists (e.g. todo.device_sentinel_problem_list) are
+// read-only and must be skipped. It needs no Home Assistant instance.
+func TestPickWritableTodoList(t *testing.T) {
+	entity := func(id string, features any) homeassistant.Entity {
+		attrs := map[string]any{}
+		if features != nil {
+			attrs["supported_features"] = features
+		}
+		return homeassistant.Entity{EntityID: id, Attributes: attrs}
+	}
+
+	tests := []struct {
+		name   string
+		states []homeassistant.Entity
+		want   string
+	}{
+		{"no states", nil, ""},
+		{"no todo entities", []homeassistant.Entity{entity("light.kitchen", float64(7))}, ""},
+		{"read-only list only", []homeassistant.Entity{entity("todo.device_list", float64(0))}, ""},
+		{"missing supported_features", []homeassistant.Entity{entity("todo.nofeatures", nil)}, ""},
+		{"create without delete/update", []homeassistant.Entity{entity("todo.partial", float64(1))}, ""},
+		{"full CRUD list", []homeassistant.Entity{entity("todo.shopping", float64(7))}, "todo.shopping"},
+		{"extra feature bits are fine", []homeassistant.Entity{entity("todo.rich", float64(31))}, "todo.rich"},
+		{"skips read-only, takes writable", []homeassistant.Entity{
+			entity("todo.device_list", float64(0)),
+			entity("todo.shopping", float64(7)),
+		}, "todo.shopping"},
+		{"int-typed feature value", []homeassistant.Entity{entity("todo.typed", 7)}, "todo.typed"},
+		{"domain prefix must match", []homeassistant.Entity{entity("todox.list", float64(7))}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, pickWritableTodoList(tt.states))
+		})
+	}
 }
 
 // TestListTodoLists verifies that we can list all todo lists.
@@ -36,20 +104,13 @@ func (s *TodoIntegrationTestSuite) TestListTodoLists() {
 // TestTodoItemOperations verifies CRUD operations on todo items.
 // This test requires at least one todo list to exist in Home Assistant.
 func (s *TodoIntegrationTestSuite) TestTodoItemOperations() {
-	// Get all states to find a todo list
+	// Get all states to find a writable todo list
 	states, err := s.Client().GetStates(s.Context())
 	s.Require().NoError(err, "Failed to get states")
 
-	var todoEntityID string
-	for _, state := range states {
-		if len(state.EntityID) > 5 && state.EntityID[:5] == "todo." {
-			todoEntityID = state.EntityID
-			break
-		}
-	}
-
+	todoEntityID := pickWritableTodoList(states)
 	if todoEntityID == "" {
-		s.T().Skip("No todo lists found in Home Assistant - create one manually to run this test")
+		s.T().Skip("No writable todo list found in Home Assistant (device-provided lists are read-only) - create one manually to run this test")
 		return
 	}
 
