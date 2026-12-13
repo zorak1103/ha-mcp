@@ -483,6 +483,57 @@ func TestNaturalFormatter_FormatHistory_LimitTruncation(t *testing.T) {
 	}
 }
 
+func TestNaturalFormatter_FormatHistory_NegativeLimitShowsNoEntries(t *testing.T) {
+	now := time.Date(2024, 1, 15, 12, 0, 0, 0, time.UTC)
+	f := NewNaturalFormatter().WithNow(now)
+
+	entries := make([]homeassistant.HistoryEntry, 5)
+	for i := range 5 {
+		entries[i] = homeassistant.HistoryEntry{
+			State:       fmt.Sprintf("state_%d", i),
+			LastChanged: float64(now.Add(-time.Duration(i) * time.Hour).Unix()),
+		}
+	}
+
+	result, err := f.FormatHistory(context.Background(), "sensor.test", entries, HistoryOptions{Limit: -1})
+	if err != nil {
+		t.Fatalf("FormatHistory() error = %v", err)
+	}
+
+	// A negative limit shows nothing and reports every entry as omitted - not len+1.
+	if !strings.Contains(result, "…and 5 more") {
+		t.Errorf("FormatHistory() should contain '…and 5 more', got %q", result)
+	}
+	if strings.Contains(result, "state_0") {
+		t.Errorf("FormatHistory() should not show any entry for a negative limit, got %q", result)
+	}
+}
+
+func TestNaturalFormatter_FormatHistory_ZeroLimitDefaultsToTwenty(t *testing.T) {
+	now := time.Date(2024, 1, 15, 12, 0, 0, 0, time.UTC)
+	f := NewNaturalFormatter().WithNow(now)
+
+	entries := make([]homeassistant.HistoryEntry, 25)
+	for i := range entries {
+		entries[i] = homeassistant.HistoryEntry{
+			State:       fmt.Sprintf("state_%d", i),
+			LastChanged: float64(now.Add(-time.Duration(i) * time.Hour).Unix()),
+		}
+	}
+
+	result, err := f.FormatHistory(context.Background(), "sensor.test", entries, HistoryOptions{})
+	if err != nil {
+		t.Fatalf("FormatHistory() error = %v", err)
+	}
+
+	if !strings.Contains(result, "…and 5 more") {
+		t.Errorf("FormatHistory() should contain '…and 5 more', got %q", result)
+	}
+	if !strings.Contains(result, "→ state_19") || strings.Contains(result, "→ state_20") {
+		t.Errorf("FormatHistory() should show exactly the first 20 entries, got %q", result)
+	}
+}
+
 func TestNaturalFormatter_FormatServiceSuccess(t *testing.T) {
 	f := NewNaturalFormatter()
 
