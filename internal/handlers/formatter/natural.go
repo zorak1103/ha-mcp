@@ -148,9 +148,10 @@ Tips:
 	if limit == 0 {
 		limit = 20
 	}
-	showCount := min(limit, len(entries))
-	for i := range showCount {
-		entry := entries[i]
+	// Clamp to [0, len(entries)] so a negative limit shows nothing and the
+	// overflow note counts every entry, and so the slice below is always in range.
+	showCount := max(0, min(limit, len(entries)))
+	for _, entry := range entries[:showCount] {
 		ts := entry.LastChangedTime().Format("2006-01-02 15:04")
 		if opts.Verbose {
 			if attrs := formatHistoryAttributes(entry.Attributes); attrs != "" {
