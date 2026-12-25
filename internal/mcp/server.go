@@ -105,6 +105,7 @@ type Server struct {
 	ipLimitersMu  sync.Mutex
 
 	allowedOrigins map[string]struct{} // normalized browser origins accepted besides loopback
+	authTokenHash  []byte              // SHA-256 of the endpoint token; nil = endpoint auth off
 
 	toolCallBudget time.Duration // per tools/call context budget (ToolCallBudget; tests shorten it)
 
@@ -151,7 +152,7 @@ func (s *Server) HTTPServer() *http.Server {
 
 	return &http.Server{
 		Addr:              listenAddr(s.host, s.port),
-		Handler:           s.rateLimitMiddleware(s.originMiddleware(mux)),
+		Handler:           s.rateLimitMiddleware(s.originMiddleware(s.authMiddleware(mux))),
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		ReadTimeout:       httpReadTimeout,
 		WriteTimeout:      httpWriteTimeout,

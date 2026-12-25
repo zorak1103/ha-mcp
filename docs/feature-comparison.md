@@ -23,7 +23,7 @@ Three primary MCP server solutions expose Home Assistant functionality to AI ass
 | **Client Transport** | HTTP JSON-RPC (standard endpoint)          | stdio, Streamable HTTP (`ha-mcp-web`)        | Streamable HTTP (`/api/mcp`), legacy SSE    |
 | **HA Interface**     | WebSocket (primary) + REST (CRUD engine)   | REST + WebSocket (hybrid via httpx/aiohttp)  | Internal Python Assist API (`helpers.llm`)  |
 | **Tool Topology**    | 43 consolidated, action-based tools        | 88 discrete, fine-grained tools              | ~15 intent tools exposed via Assist API     |
-| **Authentication**   | Long-Lived Access Token                    | Long-Lived Token, secret path, OAuth 2.1     | OAuth 2.0 (IndieAuth) or Long-Lived Token   |
+| **Authentication**   | Long-Lived Token, optional endpoint token  | Long-Lived Token, secret path, OAuth 2.1     | OAuth 2.0 (IndieAuth) or Long-Lived Token   |
 | **Caching Layer**    | In-memory singleflight TTL cache           | Short-TTL settings/tool overrides cache      | Direct internal state access                |
 | **State Diffing**    | Smart Wait: polls post-mutation diffs      | Async operation status tracker               | None (fire-and-forget)                      |
 

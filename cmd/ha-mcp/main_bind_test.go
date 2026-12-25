@@ -50,12 +50,15 @@ func TestInitMCPServer_AppliesBindSettings(t *testing.T) {
 func TestSetupLogger_WarnsWhenDefaultTokenExposed(t *testing.T) {
 	const token = "secret-token-12345"
 	tests := []struct {
-		name     string
-		host     string
-		wantWarn bool
+		name      string
+		host      string
+		authToken string
+		wantWarn  bool
+		wantAuth  string
 	}{
-		{name: "all interfaces", host: "", wantWarn: true},
-		{name: "loopback", host: "localhost", wantWarn: false},
+		{name: "all interfaces", host: "", wantWarn: true, wantAuth: "Endpoint authentication enabled=false"},
+		{name: "loopback", host: "localhost", wantWarn: false, wantAuth: "Endpoint authentication enabled=false"},
+		{name: "all interfaces with endpoint auth", host: "", authToken: testAuthToken, wantWarn: false, wantAuth: "Endpoint authentication enabled=true"},
 	}
 
 	for _, tt := range tests {
@@ -74,7 +77,7 @@ func TestSetupLogger_WarnsWhenDefaultTokenExposed(t *testing.T) {
 
 			cfg := &config.Config{
 				HomeAssistant: config.HomeAssistantConfig{Token: token},
-				Server:        config.ServerConfig{Host: tt.host, Port: 8080},
+				Server:        config.ServerConfig{Host: tt.host, Port: 8080, AuthToken: tt.authToken},
 				Logging:       config.LoggingConfig{Level: "info"},
 			}
 			NewApp().setupLogger(cfg)
@@ -89,8 +92,11 @@ func TestSetupLogger_WarnsWhenDefaultTokenExposed(t *testing.T) {
 			if got := strings.Contains(string(out), "a default token is configured"); got != tt.wantWarn {
 				t.Errorf("warning logged = %v, want %v\n%s", got, tt.wantWarn, out)
 			}
-			if strings.Contains(string(out), token) {
-				t.Error("log output contains the token")
+			if !strings.Contains(string(out), tt.wantAuth) {
+				t.Errorf("log should contain %q, got:\n%s", tt.wantAuth, out)
+			}
+			if strings.Contains(string(out), token) || strings.Contains(string(out), testAuthToken) {
+				t.Error("log output contains a token")
 			}
 		})
 	}

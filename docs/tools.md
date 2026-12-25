@@ -10,6 +10,8 @@ Content-Type: application/json
 Authorization: Bearer <your-ha-access-token>
 ```
 
+If the server uses an [endpoint token](configuration.md#endpoint-authentication), also send `X-HA-MCP-Token: <your-endpoint-token>`.
+
 ## Available Tools
 
 ### Entity Tools

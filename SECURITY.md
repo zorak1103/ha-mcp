@@ -30,19 +30,23 @@ configuration, can read and control every entity in a home. A few things worth
 knowing before treating something as a vulnerability report vs. a deployment
 question:
 
-- The server does **not** implement its own authentication on the MCP HTTP
-  endpoint. The `Authorization: Bearer` header carries a Home Assistant
-  credential that is passed on to Home Assistant; it does not protect the
-  endpoint itself.
-- With a default token configured (`HA_TOKEN` / `--ha-token`), requests without
-  an `Authorization` header use that token. **Everyone who can reach the port can
-  then control Home Assistant.** The server logs a warning at startup when a
-  default token is combined with a non-loopback bind address.
+- Endpoint authentication is **off by default**. Set `HA_MCP_AUTH_TOKEN` to
+  require a shared token in the `X-HA-MCP-Token` header for every request except
+  `/health`. The `Authorization: Bearer` header is something else: it carries a
+  Home Assistant credential that is passed on to Home Assistant and does not
+  protect the endpoint.
+- With a default token (`HA_TOKEN` / `--ha-token`) and no endpoint token, requests
+  without an `Authorization` header use the default token. **Everyone who can
+  reach the port can then control Home Assistant.** The server logs a warning at
+  startup when this is combined with a non-loopback bind address.
+- The server speaks plain HTTP, so the endpoint token and the Home Assistant
+  token are readable on the network. Use a TLS reverse proxy or a VPN when
+  requests leave the machine or a trusted network.
 - Without a configured host the server listens on **all interfaces**. Set
   `HA_MCP_HOST=localhost` (or `--host localhost`) to accept local connections
   only. The Docker image binds `0.0.0.0` inside the container; restrict it with
-  `-p 127.0.0.1:8080:8080`. If other machines need access, use a private network
-  or a reverse proxy with authentication.
+  `-p 127.0.0.1:8080:8080`. If other machines need access, set an
+  endpoint token and use a private network or a reverse proxy.
 - Requests from web pages are rejected with HTTP 403 unless the page's origin is
   `localhost`, a loopback IP or listed in `server.allowed_origins`.
   This stops websites from sending commands to a local instance through the
@@ -52,6 +56,6 @@ question:
   [docs/access-control.md](docs/access-control.md)) exist precisely to limit
   what an MCP client — trusted or not — can do through the server. If you're
   exposing ha-mcp to a client you don't fully trust, use them.
-- The Home Assistant token itself is the highest-value secret in this system;
-  a report showing it can leak (via logs, error messages, or an API response)
-  is treated as high severity.
+- The Home Assistant token itself is the highest-value secret in this system,
+  followed by the endpoint token; a report showing that either can leak (via
+  logs, error messages, or an API response) is treated as high severity.
