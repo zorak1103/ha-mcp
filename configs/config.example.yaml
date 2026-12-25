@@ -120,7 +120,7 @@ server:
 # Logging settings (optional)
 logging:
   # Log level: trace, debug, info, warn, error
-  # TRACE: Full request/response bodies (very verbose)
+  # TRACE: Request/response summaries: method, parameter names, size; never values (very verbose)
   # DEBUG: Detailed debugging information
   # INFO:  General operational information (default)
   # WARN:  Warnings only
