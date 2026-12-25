@@ -37,6 +37,17 @@ func mustBindEnv(v *viper.Viper, key string, envVars ...string) {
 	}
 }
 
+// envKeyReplacer maps config keys to the variable names AutomaticEnv looks up. AutomaticEnv wins
+// over BindEnv, so without the explicit pairs a generic SERVER_HOST in the environment would
+// override HA_MCP_HOST and the config file, and expose a server configured for loopback.
+func envKeyReplacer() *strings.Replacer {
+	return strings.NewReplacer(
+		"SERVER.HOST", "HA_MCP_HOST",
+		"SERVER.ALLOWED_ORIGINS", "HA_MCP_ALLOWED_ORIGINS",
+		".", "_",
+	)
+}
+
 // Config holds all configuration for the ha-mcp server.
 type Config struct {
 	HomeAssistant HomeAssistantConfig `mapstructure:"homeassistant"`
@@ -115,7 +126,12 @@ type ToolFilterConfig struct {
 
 // ServerConfig holds MCP server settings.
 type ServerConfig struct {
-	Port       int              `mapstructure:"port"`
+	Port int `mapstructure:"port"`
+	// Host is the address the MCP endpoint binds to (default: "" = all interfaces).
+	Host string `mapstructure:"host"`
+	// AllowedOrigins lists the browser origins accepted besides loopback ones, e.g. "https://app.example.com".
+	AllowedOrigins []string `mapstructure:"allowed_origins"`
+
 	ReadOnly   bool             `mapstructure:"read_only"`
 	ToolFilter ToolFilterConfig `mapstructure:"tool_filter"`
 	// MaxJSONResponseBytes is the format=json response size in bytes above which unpaginated
@@ -152,6 +168,8 @@ func setupViper(configFile string) (*viper.Viper, error) {
 	v.SetDefault("homeassistant.wait.wait_timeout_ms", 5000)
 	v.SetDefault("homeassistant.wait.wait_poll_interval_ms", 100)
 	v.SetDefault("server.port", 8080)
+	v.SetDefault("server.host", "")
+	v.SetDefault("server.allowed_origins", []string{})
 	v.SetDefault("server.read_only", false)
 	v.SetDefault("server.max_json_response_bytes", 20480)
 	v.SetDefault("server.tool_filter.whitelist", []string{})
@@ -168,7 +186,7 @@ func setupViper(configFile string) (*viper.Viper, error) {
 
 	// Enable environment variable overrides
 	v.SetEnvPrefix("")
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.SetEnvKeyReplacer(envKeyReplacer())
 	v.AutomaticEnv()
 
 	// Bind specific env vars to config keys
@@ -191,6 +209,8 @@ func setupViper(configFile string) (*viper.Viper, error) {
 	mustBindEnv(v, "homeassistant.wait.wait_timeout_ms", "HA_WAIT_TIMEOUT_MS")
 	mustBindEnv(v, "homeassistant.wait.wait_poll_interval_ms", "HA_WAIT_POLL_INTERVAL_MS")
 	mustBindEnv(v, "server.port", "HA_MCP_PORT")
+	mustBindEnv(v, "server.host", "HA_MCP_HOST")
+	mustBindEnv(v, "server.allowed_origins", "HA_MCP_ALLOWED_ORIGINS")
 	mustBindEnv(v, "server.read_only", "HA_MCP_READ_ONLY")
 	mustBindEnv(v, "server.max_json_response_bytes", "HA_MCP_MAX_JSON_RESPONSE_BYTES")
 	mustBindEnv(v, "server.tool_filter.whitelist", "HA_MCP_TOOL_FILTER_WHITELIST")
@@ -264,6 +284,8 @@ func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
 	v.SetDefault("homeassistant.wait.wait_timeout_ms", 5000)
 	v.SetDefault("homeassistant.wait.wait_poll_interval_ms", 100)
 	v.SetDefault("server.port", 8080)
+	v.SetDefault("server.host", "")
+	v.SetDefault("server.allowed_origins", []string{})
 	v.SetDefault("server.read_only", false)
 	v.SetDefault("server.max_json_response_bytes", 20480)
 	v.SetDefault("server.tool_filter.whitelist", []string{})
@@ -280,7 +302,7 @@ func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
 
 	// Enable environment variable overrides
 	v.SetEnvPrefix("")
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.SetEnvKeyReplacer(envKeyReplacer())
 	v.AutomaticEnv()
 
 	// Bind specific env vars to config keys
@@ -303,6 +325,8 @@ func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
 	mustBindEnv(v, "homeassistant.wait.wait_timeout_ms", "HA_WAIT_TIMEOUT_MS")
 	mustBindEnv(v, "homeassistant.wait.wait_poll_interval_ms", "HA_WAIT_POLL_INTERVAL_MS")
 	mustBindEnv(v, "server.port", "HA_MCP_PORT")
+	mustBindEnv(v, "server.host", "HA_MCP_HOST")
+	mustBindEnv(v, "server.allowed_origins", "HA_MCP_ALLOWED_ORIGINS")
 	mustBindEnv(v, "server.read_only", "HA_MCP_READ_ONLY")
 	mustBindEnv(v, "server.max_json_response_bytes", "HA_MCP_MAX_JSON_RESPONSE_BYTES")
 	mustBindEnv(v, "server.tool_filter.whitelist", "HA_MCP_TOOL_FILTER_WHITELIST")

@@ -34,6 +34,7 @@ type App struct {
 	haURL    string
 	haToken  string
 	port     int
+	host     string
 	readOnly bool
 	rootCmd  *cobra.Command
 }
@@ -71,6 +72,7 @@ func (a *App) setupFlags() {
 	a.rootCmd.PersistentFlags().StringVar(&a.haURL, "ha-url", "", "Home Assistant URL")
 	a.rootCmd.PersistentFlags().StringVar(&a.haToken, "ha-token", "", "Home Assistant long-lived access token")
 	a.rootCmd.PersistentFlags().IntVar(&a.port, "port", 0, "MCP server port")
+	a.rootCmd.PersistentFlags().StringVar(&a.host, "host", "", "Address to bind to, e.g. localhost (default: all interfaces)")
 	a.rootCmd.PersistentFlags().BoolVar(&a.readOnly, "read-only", false, "Enable read-only mode (blocks all write operations)")
 }
 
@@ -85,6 +87,9 @@ func (a *App) applyFlagOverrides(cfg *config.Config) {
 	}
 	if a.port != 0 {
 		cfg.Server.Port = a.port
+	}
+	if a.host != "" {
+		cfg.Server.Host = a.host
 	}
 	if a.readOnly {
 		cfg.Server.ReadOnly = true
@@ -159,8 +164,8 @@ func (a *App) runInit(cmd *cobra.Command, _ []string) error {
 	cmd.Printf("Created %d configuration file(s) in current directory.\n", created)
 	cmd.Println("\nNext steps:")
 	cmd.Println("  1. Edit config.yaml or .env with your Home Assistant settings")
-	cmd.Println("     .env overrides config.yaml: change HA_URL, HA_MCP_PORT and HA_MCP_LOG_LEVEL in .env,")
-	cmd.Println("     or remove them there to use the values from config.yaml")
+	cmd.Println("     .env overrides config.yaml: change HA_URL, HA_MCP_PORT, HA_MCP_HOST and HA_MCP_LOG_LEVEL")
+	cmd.Println("     in .env, or remove them there to use the values from config.yaml")
 	cmd.Println("  2. Run 'ha-mcp --config config.yaml config' to verify your configuration")
 	cmd.Println("  3. Run 'ha-mcp --config config.yaml' to start the server")
 
@@ -220,12 +225,21 @@ func (a *App) runConfig(cmd *cobra.Command, _ []string) error {
 	cmd.Printf("    Retry Max Delay: %d ms\n", masked.HomeAssistant.WebSocket.RetryMaxDelayMs)
 	cmd.Println()
 	cmd.Println("Server:")
+	cmd.Printf("  Host:       %s\n", displayHost(masked.Server.Host))
 	cmd.Printf("  Port:       %d\n", masked.Server.Port)
 	cmd.Println()
 	cmd.Println("Logging:")
 	cmd.Printf("  Level:      %s\n", masked.Logging.Level)
 
 	return nil
+}
+
+// displayHost renders the bind address for humans; empty means all interfaces.
+func displayHost(host string) string {
+	if host == "" {
+		return "(all interfaces)"
+	}
+	return host
 }
 
 // Execute runs the CLI application.
@@ -299,9 +313,14 @@ func (a *App) setupLogger(cfg *config.Config) *logging.Logger {
 	logger := logging.New(logLevel)
 	logging.SetDefault(logger)
 
-	logger.Info("Starting ha-mcp server", "port", cfg.Server.Port)
+	logger.Info("Starting ha-mcp server", "host", displayHost(cfg.Server.Host), "port", cfg.Server.Port)
 	logger.Info("Home Assistant URL", "url", cfg.HomeAssistant.URL)
 	logger.Info("Log level", "level", logging.LevelString(logLevel))
+
+	if mcp.DefaultTokenExposed(cfg.Server.Host, cfg.HomeAssistant.Token) {
+		logger.Warn("Anyone who can reach this port can control Home Assistant: a default token is configured and the server is not bound to loopback. " +
+			"Bind to localhost (HA_MCP_HOST; in Docker publish with -p 127.0.0.1:8080:8080), remove the default token, or put an authenticating proxy in front")
+	}
 
 	if logLevel <= logging.LevelTrace {
 		logger.Warn("TRACE log level active: payload summaries only (method, keys, size); not intended for production use")
@@ -395,6 +414,8 @@ func (a *App) initMCPServer(
 	}
 
 	server := mcp.NewServer(clientPool, defaultClient, registry, cfg.Server.Port, logger)
+	server.SetHost(cfg.Server.Host)
+	server.SetAllowedOrigins(cfg.Server.AllowedOrigins)
 	server.SetToolFilter(filter)
 	server.SetWaitConfig(mcp.WaitConfig{
 		Timeout:      time.Duration(cfg.HomeAssistant.Wait.WaitTimeoutMs) * time.Millisecond,

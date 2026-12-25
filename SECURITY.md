@@ -31,9 +31,22 @@ knowing before treating something as a vulnerability report vs. a deployment
 question:
 
 - The server does **not** implement its own authentication on the MCP HTTP
-  endpoint. It is meant to run behind a trusted boundary (localhost, a
-  reverse proxy with auth, or a private network) — binding it to `0.0.0.0`
-  without a proxy in front is a deployment choice, not a bug in the server.
+  endpoint. The `Authorization: Bearer` header carries a Home Assistant
+  credential that is passed on to Home Assistant; it does not protect the
+  endpoint itself.
+- With a default token configured (`HA_TOKEN` / `--ha-token`), requests without
+  an `Authorization` header use that token. **Everyone who can reach the port can
+  then control Home Assistant.** The server logs a warning at startup when a
+  default token is combined with a non-loopback bind address.
+- Without a configured host the server listens on **all interfaces**. Set
+  `HA_MCP_HOST=localhost` (or `--host localhost`) to accept local connections
+  only. The Docker image binds `0.0.0.0` inside the container; restrict it with
+  `-p 127.0.0.1:8080:8080`. If other machines need access, use a private network
+  or a reverse proxy with authentication.
+- Requests from web pages are rejected with HTTP 403 unless the page's origin is
+  `localhost`, a loopback IP or listed in `server.allowed_origins`.
+  This stops websites from sending commands to a local instance through the
+  browser, including by DNS rebinding. It does not restrict non-browser clients.
 - `--read-only` and tool/action allow-/deny-listing
   (`HA_MCP_TOOL_FILTER_WHITELIST` / `HA_MCP_TOOL_FILTER_BLACKLIST`, see
   [docs/access-control.md](docs/access-control.md)) exist precisely to limit

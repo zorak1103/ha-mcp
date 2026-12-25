@@ -83,3 +83,5 @@
 **Detail map field collisions**: When building detail maps from state attributes, check for field name conflicts with reserved keys (`entity_id`, `state`, `friendly_name`) — rename attribute values to prevent overwriting
 
 **Device health `all_unavailable`**: `unknown` alone is not dead (buttons/events stay `unknown` until used), and an MQTT config entry stays `loaded` while the Z2M bridge or broker is offline; outages are detected by comparing devices, not entry state - per config entry and per parent device (`via_device_id`), since the Z2M bridge's `connection_state` reads `off`, not `unavailable`, and keeps the MQTT entry alive. Entities another integration attaches to the device (Battery Notes' `battery_type`) stay available when it dies, so liveness reads only entities of the device's own config entries (`stateEntities`); the in-use scan still uses all of them.
+
+**Viper `AutomaticEnv` beats `BindEnv`**: for a key `server.x` viper reads `SERVER_X` before the bound `HA_MCP_X`, so a generic variable in the environment silently wins - add security-relevant keys to `envKeyReplacer` in `internal/config/config.go`, which maps them to their documented name
