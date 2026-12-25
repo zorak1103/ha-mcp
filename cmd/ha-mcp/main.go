@@ -67,7 +67,7 @@ and helpers through the MCP protocol over HTTP.`,
 
 // setupFlags configures CLI flags and binds them to viper.
 func (a *App) setupFlags() {
-	a.rootCmd.PersistentFlags().StringVar(&a.cfgFile, "config", "", "config file (default: ./config.yaml)")
+	a.rootCmd.PersistentFlags().StringVar(&a.cfgFile, "config", "", "YAML config file, e.g. config.yaml (only read when this flag is set)")
 	a.rootCmd.PersistentFlags().StringVar(&a.haURL, "ha-url", "", "Home Assistant URL")
 	a.rootCmd.PersistentFlags().StringVar(&a.haToken, "ha-token", "", "Home Assistant long-lived access token")
 	a.rootCmd.PersistentFlags().IntVar(&a.port, "port", 0, "MCP server port")
@@ -159,8 +159,10 @@ func (a *App) runInit(cmd *cobra.Command, _ []string) error {
 	cmd.Printf("Created %d configuration file(s) in current directory.\n", created)
 	cmd.Println("\nNext steps:")
 	cmd.Println("  1. Edit config.yaml or .env with your Home Assistant settings")
-	cmd.Println("  2. Run 'ha-mcp config' to verify your configuration")
-	cmd.Println("  3. Run 'ha-mcp' to start the server")
+	cmd.Println("     .env overrides config.yaml: change HA_URL, HA_MCP_PORT and HA_MCP_LOG_LEVEL in .env,")
+	cmd.Println("     or remove them there to use the values from config.yaml")
+	cmd.Println("  2. Run 'ha-mcp --config config.yaml config' to verify your configuration")
+	cmd.Println("  3. Run 'ha-mcp --config config.yaml' to start the server")
 
 	return nil
 }
@@ -189,6 +191,10 @@ func (a *App) runConfig(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("loading configuration: %w", err)
 	}
 	a.applyFlagOverrides(cfg)
+
+	for _, file := range ignoredConfigFiles(a.cfgFile) {
+		cmd.PrintErrf("Warning: %s is not loaded, its settings have no effect. Use --config %s to load it, or delete it if you don't need it.\n", file, file)
+	}
 
 	// Get masked version for output
 	masked := cfg.MaskedConfig()
@@ -299,6 +305,10 @@ func (a *App) setupLogger(cfg *config.Config) *logging.Logger {
 
 	if logLevel <= logging.LevelTrace {
 		logger.Warn("TRACE log level active: payload summaries only (method, keys, size); not intended for production use")
+	}
+
+	for _, file := range ignoredConfigFiles(a.cfgFile) {
+		logger.Warn("Config file found but not loaded: its settings, including read_only and tool_filter, have no effect. Start with --config to load it, or delete it if you don't need it", "file", file)
 	}
 
 	return logger
