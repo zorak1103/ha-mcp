@@ -94,7 +94,7 @@ ha-mcp --ha-url https://homeassistant.example.com --ha-token your-token
 ```bash
 docker run -d \
   --name ha-mcp \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e HA_URL=https://homeassistant.example.com \
   -e HA_TOKEN=your-token \
   -e HTTP_PROXY=http://proxy.example.com:8080 \
@@ -151,6 +151,8 @@ homeassistant:
 
 server:
   port: 8080
+  host: "localhost"    # Bind address (unset = all interfaces)
+  allowed_origins: []  # Browser origins allowed besides localhost and loopback IPs
   read_only: false  # Enable read-only mode (blocks all write operations)
   max_json_response_bytes: 20480  # format=json size above which unpaginated reads fall back to natural (0 = off)
   tool_filter:
@@ -167,6 +169,8 @@ logging:
 export HA_URL=http://homeassistant.local:8123
 export HA_TOKEN=your-long-lived-access-token
 export HA_MCP_PORT=8080
+export HA_MCP_HOST=localhost       # Bind address (default: all interfaces; the Docker image sets 0.0.0.0)
+export HA_MCP_ALLOWED_ORIGINS=""   # Comma-separated browser origins allowed besides localhost and loopback IPs (default: empty)
 export HA_MCP_LOG_LEVEL=info
 
 # REST API settings (optional)
@@ -237,6 +241,7 @@ ha-mcp \
   --ha-url http://homeassistant.local:8123 \
   --ha-token your-long-lived-access-token \
   --port 8080 \
+  --host localhost \
   --read-only  # Optional: enable read-only mode
 ```
 
@@ -264,10 +269,10 @@ docker run -d \
   -e HA_URL=http://homeassistant.local:8123 \
   zorak1103/ha-mcp:latest
 
-# Or with default token for development (optional)
+# Or with default token for development (optional), reachable from this machine only
 docker run -d \
   --name ha-mcp \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e HA_URL=http://homeassistant.local:8123 \
   -e HA_TOKEN=your-long-lived-access-token \
   zorak1103/ha-mcp:latest
@@ -276,11 +281,38 @@ docker run -d \
 docker pull zorak1103/ha-mcp:v0.8.0
 ```
 
+The image sets `HA_MCP_HOST=0.0.0.0`, which overrides `server.host` in a mounted config file: a loopback bind inside the container would make the published port unreachable. To limit access to the Docker host, publish the port with `-p 127.0.0.1:8080:8080`. To bind another address inside the container (for example with `--network host`), pass `-e HA_MCP_HOST=...`. A `.env` written by `ha-mcp init` contains `HA_MCP_HOST=localhost`; remove that line before using the file with `--env-file`.
+
 Available tags:
 - `zorak1103/ha-mcp:latest` - Latest release (multi-arch)
 - `zorak1103/ha-mcp:vX.Y.Z` - Specific version (multi-arch)
 
+## Network Access
+
+The endpoint has no authentication of its own, so control who can reach it.
+
+| Setting                                             | Default        | Effect                                                       |
+| --------------------------------------------------- | -------------- | ------------------------------------------------------------ |
+| `--host` / `HA_MCP_HOST` / `server.host`            | all interfaces | Address the server binds to; `localhost` = this machine only |
+| `HA_MCP_ALLOWED_ORIGINS` / `server.allowed_origins` | empty          | Web page origins accepted besides localhost and loopback IPs |
+
+- **A default token opens Home Assistant to everyone who can reach the port.** The server logs a warning at startup when a default token is set and the bind address is not loopback. In Docker the warning also appears when the port is published on `127.0.0.1` only, because the server cannot see how the port is published.
+- The files written by `ha-mcp init` bind to `localhost`. For clients on other machines set `HA_MCP_HOST=0.0.0.0` in `.env`, which overrides `config.yaml`.
+- `localhost` usually binds `127.0.0.1` only. If a client resolves `localhost` to `::1` and is refused, use `http://127.0.0.1:8080` in the client.
+
+### Browser Origin Check
+
+Browsers send an `Origin` header; MCP clients that are not browser-based normally do not. Requests with an `Origin` other than `http(s)://localhost`, a loopback IP or an exact entry in `allowed_origins` get HTTP `403`:
+
+```json
+{"jsonrpc":"2.0","error":{"code":-32403,"message":"origin not allowed"},"id":null}
+```
+
+This keeps websites from sending commands to your instance through your browser. `/health` is exempt. If a browser-based or Electron client is rejected, the server log names the origin to add. Entries have the form `scheme://host[:port]`; others are ignored with a warning. `null` is never accepted, because any website can send it. The server sends no CORS headers, so a page that enforces CORS also needs a proxy that adds them.
+
 ## Authentication
+
+The `Authorization` header carries a Home Assistant credential. It selects which token is used towards Home Assistant and does not protect the ha-mcp endpoint; see [Network Access](#network-access).
 
 ha-mcp supports flexible authentication via HTTP Bearer tokens. The Home Assistant access token can be provided either per-request via HTTP header or as a server default.
 

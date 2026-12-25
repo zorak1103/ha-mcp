@@ -154,7 +154,7 @@ Consolidated action-based tools, label/alias array mode, JSON Patch (RFC 6902) +
 `CLI flags > ENV vars > .env file > config.yaml > defaults`
 
 Key environment variables:
-- **Connection**: `HA_URL`, `HA_TOKEN`, `HA_MCP_PORT`, `HA_MCP_LOG_LEVEL`
+- **Connection**: `HA_URL`, `HA_TOKEN`, `HA_MCP_PORT`, `HA_MCP_HOST` (default: all interfaces; Docker image: `0.0.0.0`), `HA_MCP_ALLOWED_ORIGINS`, `HA_MCP_LOG_LEVEL`
 - **Access Control**: `HA_MCP_READ_ONLY`, `HA_MCP_TOOL_FILTER_WHITELIST`, `HA_MCP_TOOL_FILTER_BLACKLIST`
 - **REST Rate Limiting**: `HA_REST_RATE_LIMIT`, `HA_REST_RATE_BURST`
 - **REST Retry**: `HA_REST_MAX_RETRIES` (default: 3), `HA_REST_RETRY_INITIAL_DELAY_MS` (default: 100), `HA_REST_RETRY_MAX_DELAY_MS` (default: 5000)

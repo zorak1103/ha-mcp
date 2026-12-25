@@ -95,6 +95,7 @@ type Server struct {
 	registry      *Registry
 	httpServer    *http.Server
 	port          int
+	host          string // Bind address; empty = all interfaces
 	logger        *logging.Logger
 	toolFilter    *ToolFilterEngine // Optional tool filter for access control
 	waitConfig    WaitConfig        // Polling config injected into handler contexts
@@ -102,6 +103,8 @@ type Server struct {
 	initialized   bool
 	ipLimiters    map[string]*ipLimiterEntry
 	ipLimitersMu  sync.Mutex
+
+	allowedOrigins map[string]struct{} // normalized browser origins accepted besides loopback
 
 	toolCallBudget time.Duration // per tools/call context budget (ToolCallBudget; tests shorten it)
 
@@ -140,22 +143,27 @@ func NewServer(
 	return s
 }
 
-// Start starts the MCP HTTP server.
-func (s *Server) Start() error {
+// HTTPServer builds the HTTP server with its bind address and middleware chain.
+func (s *Server) HTTPServer() *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleMCP)
 	mux.HandleFunc("/health", s.handleHealth)
 
-	s.httpServer = &http.Server{
-		Addr:              fmt.Sprintf(":%d", s.port),
-		Handler:           s.rateLimitMiddleware(mux),
+	return &http.Server{
+		Addr:              listenAddr(s.host, s.port),
+		Handler:           s.rateLimitMiddleware(s.originMiddleware(mux)),
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		ReadTimeout:       httpReadTimeout,
 		WriteTimeout:      httpWriteTimeout,
 		IdleTimeout:       httpIdleTimeout,
 	}
+}
 
-	s.logger.Info("MCP server starting", "port", s.port)
+// Start starts the MCP HTTP server.
+func (s *Server) Start() error {
+	s.httpServer = s.HTTPServer()
+
+	s.logger.Info("MCP server starting", "address", s.httpServer.Addr)
 	if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("server error: %w", err)
 	}
@@ -821,6 +829,28 @@ func waitForClientConnection(ctx context.Context, client homeassistant.Client) e
 // Returns nil if no default client is configured.
 func (s *Server) DefaultClient() homeassistant.Client {
 	return s.defaultClient
+}
+
+// SetHost sets the address to bind to. Empty binds all interfaces. Call it before Start.
+func (s *Server) SetHost(host string) {
+	s.host = host
+}
+
+// SetAllowedOrigins sets the browser origins accepted besides loopback ones. Entries that are not
+// scheme://host[:port] are dropped with a warning. Call it before Start.
+func (s *Server) SetAllowedOrigins(origins []string) {
+	s.allowedOrigins = make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		if strings.TrimSpace(origin) == "" {
+			continue
+		}
+		normalized, ok := normalizeOrigin(origin)
+		if !ok {
+			s.logger.Warn("Ignoring invalid server.allowed_origins entry, want scheme://host[:port]", "entry", loggedOrigin(origin))
+			continue
+		}
+		s.allowedOrigins[normalized] = struct{}{}
+	}
 }
 
 // SetToolFilter sets the tool filter for access control.

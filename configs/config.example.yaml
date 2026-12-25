@@ -71,9 +71,17 @@ server:
   # Port for the MCP HTTP server
   port: 8080
 
-  # Host to bind to (optional, default: localhost)
-  # Use "0.0.0.0" to listen on all interfaces
+  # Address to bind to. "localhost" accepts connections from this machine only.
+  # Use "0.0.0.0" to accept connections from other machines. Without this setting the server
+  # listens on all interfaces. HA_MCP_HOST (environment or .env) overrides this value; the
+  # Docker image sets it to 0.0.0.0.
+  # Anyone who can reach the port can control Home Assistant when a default token is set.
   host: "localhost"
+
+  # Browser origins allowed to call the endpoint, besides localhost and loopback IPs
+  # (exact match, e.g. "https://app.example.com"). Other web pages get HTTP 403. MCP clients
+  # that are not browser-based send no Origin header and are not affected.
+  allowed_origins: []
 
   # Read-only mode: blocks all write operations (default: false)
   # Convenience flag equivalent to: tool_filter.blacklist: ["*:write"]

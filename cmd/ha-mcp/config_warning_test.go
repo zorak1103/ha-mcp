@@ -151,7 +151,7 @@ func TestConfigHelpMatchesBehavior(t *testing.T) {
 		t.Fatalf("runInit() error = %v", err)
 	}
 	// The generated .env sets these, so editing them in config.yaml has no effect.
-	for _, want := range []string{"HA_URL, HA_MCP_PORT and HA_MCP_LOG_LEVEL", "'ha-mcp --config config.yaml config'", "'ha-mcp --config config.yaml'"} {
+	for _, want := range []string{"HA_URL, HA_MCP_PORT, HA_MCP_HOST and HA_MCP_LOG_LEVEL", "'ha-mcp --config config.yaml config'", "'ha-mcp --config config.yaml'"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("next steps should contain %s, got: %s", want, out.String())
 		}

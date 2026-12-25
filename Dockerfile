@@ -14,6 +14,10 @@ COPY ${TARGETPLATFORM}/ha-mcp /usr/local/bin/ha-mcp
 # Use non-root user for security
 USER hamcp
 
+# Bind all interfaces inside the container. Otherwise a mounted config with host "localhost"
+# makes the published port unreachable. Limit access with -p 127.0.0.1:8080:8080 instead.
+ENV HA_MCP_HOST=0.0.0.0
+
 # Expose MCP server port
 EXPOSE 8080
 

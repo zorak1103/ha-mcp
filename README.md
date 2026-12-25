@@ -82,10 +82,12 @@ sudo rpm -i ha-mcp_amd64.rpm    # RHEL/Fedora
 
 ```bash
 docker pull zorak1103/ha-mcp:latest
-docker run -d --name ha-mcp -p 8080:8080 \
+docker run -d --name ha-mcp -p 127.0.0.1:8080:8080 \
   -e HA_URL=http://homeassistant.local:8123 \
   zorak1103/ha-mcp:latest
 ```
+
+This publishes the port on the local machine only. Use `-p 8080:8080` to allow other machines, but read [Network Access](docs/configuration.md#network-access) first.
 
 See [docs/configuration.md](docs/configuration.md) for Docker options, HTTPS/WSS, proxy support, and all environment variables.
 
@@ -97,14 +99,16 @@ See [docs/configuration.md](docs/configuration.md) for Docker options, HTTPS/WSS
 
 ```bash
 # With flags
-ha-mcp --ha-url http://homeassistant.local:8123 --ha-token your-token
+ha-mcp --host localhost --ha-url http://homeassistant.local:8123 --ha-token your-token
 
 # Or initialize config files first
-ha-mcp init                   # creates config.yaml and .env
+ha-mcp init                   # creates config.yaml and .env (both bind to localhost)
 ha-mcp --config config.yaml   # start with config file
 ```
 
-`.env` is loaded automatically and overrides `config.yaml`. The generated `.env` sets `HA_URL`, `HA_MCP_PORT` and `HA_MCP_LOG_LEVEL`, so change those there or remove them.
+`.env` is loaded automatically and overrides `config.yaml`. The generated `.env` sets `HA_URL`, `HA_MCP_PORT`, `HA_MCP_HOST` and `HA_MCP_LOG_LEVEL`, so change those there or remove them.
+
+Without `--host`, `HA_MCP_HOST` or `server.host` the server listens on all interfaces. The endpoint has no authentication of its own: with a default token (`--ha-token` / `HA_TOKEN`), everyone who can reach the port can control Home Assistant.
 
 3. Connect your AI client. Example for Claude Desktop:
 
