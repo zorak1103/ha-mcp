@@ -75,13 +75,21 @@ server:
   # Use "0.0.0.0" to accept connections from other machines. Without this setting the server
   # listens on all interfaces. HA_MCP_HOST (environment or .env) overrides this value; the
   # Docker image sets it to 0.0.0.0.
-  # Anyone who can reach the port can control Home Assistant when a default token is set.
+  # Anyone who can reach the port can control Home Assistant when a default token is set, unless
+  # auth_token is set too.
   host: "localhost"
 
   # Browser origins allowed to call the endpoint, besides localhost and loopback IPs
   # (exact match, e.g. "https://app.example.com"). Other web pages get HTTP 403. MCP clients
   # that are not browser-based send no Origin header and are not affected.
   allowed_origins: []
+
+  # Endpoint token (optional, default: off). When set, every request except /health must send it
+  # in the X-HA-MCP-Token header, otherwise it gets HTTP 401. At least 16 characters; use
+  # only letters, digits, - and _, and keep the quotes.
+  # Generate one with: openssl rand -hex 32
+  # This is not the Home Assistant token. Prefer HA_MCP_AUTH_TOKEN to keep it out of this file.
+  auth_token: ""
 
   # Read-only mode: blocks all write operations (default: false)
   # Convenience flag equivalent to: tool_filter.blacklist: ["*:write"]
@@ -124,6 +132,10 @@ logging:
 # MCP clients should send the Home Assistant token in the Authorization header:
 #
 #   Authorization: Bearer <your-ha-access-token>
+#
+# If server.auth_token is set, they must also send:
+#
+#   X-HA-MCP-Token: <your-endpoint-token>
 #
 # Example MCP client configuration (Claude Desktop):
 #   {

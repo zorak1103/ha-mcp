@@ -201,6 +201,10 @@ func (a *App) runConfig(cmd *cobra.Command, _ []string) error {
 		cmd.PrintErrf("Warning: %s is not loaded, its settings have no effect. Use --config %s to load it, or delete it if you don't need it.\n", file, file)
 	}
 
+	if err := cfg.Validate(); err != nil {
+		cmd.PrintErrf("Warning: the server will not start with this configuration: %v\n", err)
+	}
+
 	// Get masked version for output
 	masked := cfg.MaskedConfig()
 
@@ -227,6 +231,7 @@ func (a *App) runConfig(cmd *cobra.Command, _ []string) error {
 	cmd.Println("Server:")
 	cmd.Printf("  Host:       %s\n", displayHost(masked.Server.Host))
 	cmd.Printf("  Port:       %d\n", masked.Server.Port)
+	cmd.Printf("  Auth Token: %s\n", displayAuthToken(masked.Server.AuthToken))
 	cmd.Println()
 	cmd.Println("Logging:")
 	cmd.Printf("  Level:      %s\n", masked.Logging.Level)
@@ -240,6 +245,14 @@ func displayHost(host string) string {
 		return "(all interfaces)"
 	}
 	return host
+}
+
+// displayAuthToken renders the already masked endpoint token.
+func displayAuthToken(masked string) string {
+	if masked == "" {
+		return "(not set)"
+	}
+	return masked
 }
 
 // Execute runs the CLI application.
@@ -317,9 +330,11 @@ func (a *App) setupLogger(cfg *config.Config) *logging.Logger {
 	logger.Info("Home Assistant URL", "url", cfg.HomeAssistant.URL)
 	logger.Info("Log level", "level", logging.LevelString(logLevel))
 
-	if mcp.DefaultTokenExposed(cfg.Server.Host, cfg.HomeAssistant.Token) {
+	authEnabled := cfg.Server.AuthToken != ""
+	logger.Info("Endpoint authentication", "enabled", authEnabled)
+	if !authEnabled && mcp.DefaultTokenExposed(cfg.Server.Host, cfg.HomeAssistant.Token) {
 		logger.Warn("Anyone who can reach this port can control Home Assistant: a default token is configured and the server is not bound to loopback. " +
-			"Bind to localhost (HA_MCP_HOST; in Docker publish with -p 127.0.0.1:8080:8080), remove the default token, or put an authenticating proxy in front")
+			"Set HA_MCP_AUTH_TOKEN, bind to localhost (HA_MCP_HOST; in Docker publish with -p 127.0.0.1:8080:8080), or remove the default token")
 	}
 
 	if logLevel <= logging.LevelTrace {
@@ -416,6 +431,7 @@ func (a *App) initMCPServer(
 	server := mcp.NewServer(clientPool, defaultClient, registry, cfg.Server.Port, logger)
 	server.SetHost(cfg.Server.Host)
 	server.SetAllowedOrigins(cfg.Server.AllowedOrigins)
+	server.SetAuthToken(cfg.Server.AuthToken)
 	server.SetToolFilter(filter)
 	server.SetWaitConfig(mcp.WaitConfig{
 		Timeout:      time.Duration(cfg.HomeAssistant.Wait.WaitTimeoutMs) * time.Millisecond,

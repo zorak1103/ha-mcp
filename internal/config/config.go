@@ -3,7 +3,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -12,21 +14,40 @@ import (
 	"github.com/spf13/viper"
 )
 
-var loadEnvOnce sync.Once
+var (
+	loadEnvOnce sync.Once
+	errDotEnv   error // result of the one-time .env load, reported by every loader
+)
 
 // loadDotEnv loads .env file if it exists (does not override existing env vars).
-// It is called once before loading configuration.
-func loadDotEnv() {
+// The file is read once; a broken file is an error, because ignoring it would drop settings such
+// as the endpoint token and the bind address and start an open server.
+func loadDotEnv() error {
 	loadEnvOnce.Do(func() {
+		errDotEnv = nil
 		dotEnvSearchPaths := []string{".env", "configs/.env"}
 		for _, f := range dotEnvSearchPaths {
-			if _, err := os.Stat(f); err == nil {
-				// Load .env but don't override existing environment variables
-				_ = godotenv.Load(f)
+			if info, err := os.Stat(f); err == nil && !info.IsDir() {
+				errDotEnv = readDotEnv(f)
 				return
 			}
 		}
 	})
+	return errDotEnv
+}
+
+// readDotEnv loads one .env file without overriding existing environment variables.
+func readDotEnv(path string) error {
+	err := godotenv.Load(path)
+	if err == nil {
+		return nil
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
+	// godotenv quotes the offending line, which can contain a token.
+	return fmt.Errorf("parsing %s: syntax error, expected KEY=value lines, comments starting with # and closed quotes", path)
 }
 
 // mustBindEnv binds an environment variable to a config key, panicking on error.
@@ -44,6 +65,7 @@ func envKeyReplacer() *strings.Replacer {
 	return strings.NewReplacer(
 		"SERVER.HOST", "HA_MCP_HOST",
 		"SERVER.ALLOWED_ORIGINS", "HA_MCP_ALLOWED_ORIGINS",
+		"SERVER.AUTH_TOKEN", "HA_MCP_AUTH_TOKEN",
 		".", "_",
 	)
 }
@@ -131,6 +153,8 @@ type ServerConfig struct {
 	Host string `mapstructure:"host"`
 	// AllowedOrigins lists the browser origins accepted besides loopback ones, e.g. "https://app.example.com".
 	AllowedOrigins []string `mapstructure:"allowed_origins"`
+	// AuthToken is the shared secret clients must send in the X-HA-MCP-Token header (default: "" = off).
+	AuthToken string `mapstructure:"auth_token"`
 
 	ReadOnly   bool             `mapstructure:"read_only"`
 	ToolFilter ToolFilterConfig `mapstructure:"tool_filter"`
@@ -144,7 +168,9 @@ type ServerConfig struct {
 //
 //nolint:funlen // Configuration setup requires many defaults and bindings.
 func setupViper(configFile string) (*viper.Viper, error) {
-	loadDotEnv()
+	if err := loadDotEnv(); err != nil {
+		return nil, err
+	}
 
 	v := viper.New()
 
@@ -170,6 +196,7 @@ func setupViper(configFile string) (*viper.Viper, error) {
 	v.SetDefault("server.port", 8080)
 	v.SetDefault("server.host", "")
 	v.SetDefault("server.allowed_origins", []string{})
+	v.SetDefault("server.auth_token", "")
 	v.SetDefault("server.read_only", false)
 	v.SetDefault("server.max_json_response_bytes", 20480)
 	v.SetDefault("server.tool_filter.whitelist", []string{})
@@ -211,6 +238,7 @@ func setupViper(configFile string) (*viper.Viper, error) {
 	mustBindEnv(v, "server.port", "HA_MCP_PORT")
 	mustBindEnv(v, "server.host", "HA_MCP_HOST")
 	mustBindEnv(v, "server.allowed_origins", "HA_MCP_ALLOWED_ORIGINS")
+	mustBindEnv(v, "server.auth_token", "HA_MCP_AUTH_TOKEN")
 	mustBindEnv(v, "server.read_only", "HA_MCP_READ_ONLY")
 	mustBindEnv(v, "server.max_json_response_bytes", "HA_MCP_MAX_JSON_RESPONSE_BYTES")
 	mustBindEnv(v, "server.tool_filter.whitelist", "HA_MCP_TOOL_FILTER_WHITELIST")
@@ -236,7 +264,7 @@ func Load(configFile string) (*Config, error) {
 	}
 
 	// Validate required fields
-	if err := cfg.validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
@@ -262,7 +290,9 @@ func BindFlags(v *viper.Viper, haURL, haToken string, port int) {
 //
 //nolint:funlen // Configuration loading requires many defaults and bindings.
 func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
-	loadDotEnv()
+	if err := loadDotEnv(); err != nil {
+		return nil, err
+	}
 
 	// Set defaults
 	v.SetDefault("homeassistant.url", "http://homeassistant.local:8123")
@@ -286,6 +316,7 @@ func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
 	v.SetDefault("server.port", 8080)
 	v.SetDefault("server.host", "")
 	v.SetDefault("server.allowed_origins", []string{})
+	v.SetDefault("server.auth_token", "")
 	v.SetDefault("server.read_only", false)
 	v.SetDefault("server.max_json_response_bytes", 20480)
 	v.SetDefault("server.tool_filter.whitelist", []string{})
@@ -327,6 +358,7 @@ func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
 	mustBindEnv(v, "server.port", "HA_MCP_PORT")
 	mustBindEnv(v, "server.host", "HA_MCP_HOST")
 	mustBindEnv(v, "server.allowed_origins", "HA_MCP_ALLOWED_ORIGINS")
+	mustBindEnv(v, "server.auth_token", "HA_MCP_AUTH_TOKEN")
 	mustBindEnv(v, "server.read_only", "HA_MCP_READ_ONLY")
 	mustBindEnv(v, "server.max_json_response_bytes", "HA_MCP_MAX_JSON_RESPONSE_BYTES")
 	mustBindEnv(v, "server.tool_filter.whitelist", "HA_MCP_TOOL_FILTER_WHITELIST")
@@ -340,7 +372,7 @@ func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
 	}
 
 	// Validate required fields
-	if err := cfg.validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
@@ -371,6 +403,10 @@ func (c *Config) MaskedConfig() Config {
 	if masked.HomeAssistant.Token != "" {
 		masked.HomeAssistant.Token = maskToken(masked.HomeAssistant.Token)
 	}
+	if masked.Server.AuthToken != "" {
+		// Fully hidden: maskToken would show half of a token of the minimum length.
+		masked.Server.AuthToken = "****"
+	}
 	return masked
 }
 
@@ -382,8 +418,29 @@ func maskToken(token string) string {
 	return token[:4] + "****" + token[len(token)-4:]
 }
 
-// validate checks that all required configuration is present.
-func (c *Config) validate() error {
+// minAuthTokenLength keeps the endpoint token out of reach of guessing.
+const minAuthTokenLength = 16
+
+// validateAuthToken rejects endpoint tokens that are too weak or that clients cannot send in an
+// HTTP header. The error never contains the token.
+func validateAuthToken(token string) error {
+	if token == "" {
+		return nil
+	}
+	if len(token) < minAuthTokenLength {
+		return fmt.Errorf("server.auth_token must have at least %d characters", minAuthTokenLength)
+	}
+	for _, r := range token {
+		if r <= ' ' || r > '~' {
+			return fmt.Errorf("server.auth_token must contain only printable ASCII characters without spaces")
+		}
+	}
+	return nil
+}
+
+// Validate checks that all required configuration is present and usable. Load calls it;
+// LoadForDisplay does not.
+func (c *Config) Validate() error {
 	if c.HomeAssistant.URL == "" {
 		return fmt.Errorf("homeassistant.url is required")
 	}
@@ -391,6 +448,9 @@ func (c *Config) validate() error {
 	// When not configured, clients must provide token in each request
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("server.port must be between 1 and 65535")
+	}
+	if err := validateAuthToken(c.Server.AuthToken); err != nil {
+		return err
 	}
 	if c.Server.MaxJSONResponseBytes < 0 {
 		return fmt.Errorf("server.max_json_response_bytes must be >= 0 (0 disables the JSON size fallback)")

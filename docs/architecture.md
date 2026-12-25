@@ -88,6 +88,7 @@ ha-mcp/
 │   │   ├── access_control.go    # Static tool/action read-write classification
 │   │   ├── arg_validation.go    # Rejection of argument names absent from a tool's input schema
 │   │   ├── argument_order.go    # Key order of a tool call's arguments, carried in the request context
+│   │   ├── auth.go              # Optional endpoint token (X-HA-MCP-Token) middleware
 │   │   ├── bind.go              # Listen address and loopback check (default-token exposure warning)
 │   │   ├── origin.go            # Origin check middleware: rejects requests from foreign web pages
 │   │   ├── registry.go          # Tool registry

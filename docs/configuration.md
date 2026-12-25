@@ -117,7 +117,7 @@ Pass the config file with `--config`; it is not discovered automatically:
 ha-mcp --config ./config.yaml
 ```
 
-A `.env` file in the working directory (or `configs/.env`) is loaded automatically and overrides the config file.
+A `.env` file in the working directory (or `configs/.env`) is loaded automatically and overrides the config file. The server refuses to start if the file cannot be parsed.
 
 If `--config` is not set but a config file exists at `./config.yaml`, `./configs/config.yaml`, `$HOME/.config/ha-mcp/config.yaml` or `/etc/ha-mcp/config.yaml`, the server logs a warning at startup (at log level `warn` or more verbose): none of its settings apply, including `read_only` and `tool_filter`. `ha-mcp config` prints the same warning.
 
@@ -153,6 +153,7 @@ server:
   port: 8080
   host: "localhost"    # Bind address (unset = all interfaces)
   allowed_origins: []  # Browser origins allowed besides localhost and loopback IPs
+  auth_token: ""       # Endpoint token clients send in X-HA-MCP-Token (empty = off)
   read_only: false  # Enable read-only mode (blocks all write operations)
   max_json_response_bytes: 20480  # format=json size above which unpaginated reads fall back to natural (0 = off)
   tool_filter:
@@ -171,6 +172,7 @@ export HA_TOKEN=your-long-lived-access-token
 export HA_MCP_PORT=8080
 export HA_MCP_HOST=localhost       # Bind address (default: all interfaces; the Docker image sets 0.0.0.0)
 export HA_MCP_ALLOWED_ORIGINS=""   # Comma-separated browser origins allowed besides localhost and loopback IPs (default: empty)
+# export HA_MCP_AUTH_TOKEN=...     # Endpoint token clients send in X-HA-MCP-Token (default: off). Do not export it empty: that hides a token set in .env
 export HA_MCP_LOG_LEVEL=info
 
 # REST API settings (optional)
@@ -289,16 +291,49 @@ Available tags:
 
 ## Network Access
 
-The endpoint has no authentication of its own, so control who can reach it.
+By default the endpoint has no authentication of its own, so control who can reach it or set an endpoint token.
 
 | Setting                                             | Default        | Effect                                                       |
 | --------------------------------------------------- | -------------- | ------------------------------------------------------------ |
 | `--host` / `HA_MCP_HOST` / `server.host`            | all interfaces | Address the server binds to; `localhost` = this machine only |
 | `HA_MCP_ALLOWED_ORIGINS` / `server.allowed_origins` | empty          | Web page origins accepted besides localhost and loopback IPs |
+| `HA_MCP_AUTH_TOKEN` / `server.auth_token`           | empty (off)    | Token that every request except `/health` must send           |
 
-- **A default token opens Home Assistant to everyone who can reach the port.** The server logs a warning at startup when a default token is set and the bind address is not loopback. In Docker the warning also appears when the port is published on `127.0.0.1` only, because the server cannot see how the port is published.
+- **A default token without an endpoint token opens Home Assistant to everyone who can reach the port.** The server logs a warning at startup when this is the case and the bind address is not loopback. In Docker the warning also appears when the port is published on `127.0.0.1` only, because the server cannot see how the port is published.
 - The files written by `ha-mcp init` bind to `localhost`. For clients on other machines set `HA_MCP_HOST=0.0.0.0` in `.env`, which overrides `config.yaml`.
 - `localhost` usually binds `127.0.0.1` only. If a client resolves `localhost` to `::1` and is refused, use `http://127.0.0.1:8080` in the client.
+
+### Endpoint Authentication
+
+Set an endpoint token to require it from every client:
+
+```bash
+export HA_MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
+ha-mcp
+```
+
+Clients send it in the `X-HA-MCP-Token` header:
+
+```bash
+curl -X POST http://localhost:8080/ \
+  -H "Content-Type: application/json" \
+  -H "X-HA-MCP-Token: your-endpoint-token" \
+  -H "Authorization: Bearer your-ha-access-token" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+- `X-HA-MCP-Token` decides who may use ha-mcp. `Authorization` still carries the Home Assistant token and can be left out when a default token is configured.
+- Every method needs the token, including `initialize` and `tools/list`. Only `/health` is exempt.
+- The token needs at least 16 characters, printable ASCII without spaces. The server refuses to start otherwise. Use only letters, digits, `-` and `_`: `.env` files and YAML treat characters such as `$` and `#` specially and can change the token without a warning. Keep the quotes in YAML.
+- There is no command-line flag, because command lines are visible in process lists. The startup log shows whether endpoint authentication is on, and `ha-mcp config` shows whether a token is set, never its value.
+- All clients share one token. To revoke access, change it and restart the server.
+- The server speaks plain HTTP, so the token is readable on the network. Use a TLS reverse proxy or a VPN outside a trusted network.
+
+A missing or wrong token gets HTTP `401`:
+
+```json
+{"jsonrpc":"2.0","error":{"code":-32401,"message":"missing or invalid X-HA-MCP-Token header"},"id":null}
+```
 
 ### Browser Origin Check
 
@@ -312,7 +347,7 @@ This keeps websites from sending commands to your instance through your browser.
 
 ## Authentication
 
-The `Authorization` header carries a Home Assistant credential. It selects which token is used towards Home Assistant and does not protect the ha-mcp endpoint; see [Network Access](#network-access).
+The `Authorization` header carries a Home Assistant credential. It selects which token is used towards Home Assistant and does not protect the ha-mcp endpoint; see [Endpoint Authentication](#endpoint-authentication).
 
 ha-mcp supports flexible authentication via HTTP Bearer tokens. The Home Assistant access token can be provided either per-request via HTTP header or as a server default.
 
@@ -410,6 +445,15 @@ curl http://localhost:8080/health
 ```
 
 ## Client Setup
+
+If the server uses an [endpoint token](#endpoint-authentication), add the `X-HA-MCP-Token` header next to `Authorization` in any of the configurations below:
+
+```json
+"headers": {
+  "X-HA-MCP-Token": "your-endpoint-token",
+  "Authorization": "Bearer your-ha-access-token"
+}
+```
 
 ### Cline
 

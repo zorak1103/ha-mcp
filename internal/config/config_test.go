@@ -641,21 +641,21 @@ func TestValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.config.validate()
+			err := tt.config.Validate()
 
 			if tt.wantErr {
 				if err == nil {
-					t.Errorf("validate() error = nil, wantErr = true")
+					t.Errorf("Validate() error = nil, wantErr = true")
 					return
 				}
 				if tt.errContain != "" && !strings.Contains(err.Error(), tt.errContain) {
-					t.Errorf("validate() error = %v, want error containing %q", err, tt.errContain)
+					t.Errorf("Validate() error = %v, want error containing %q", err, tt.errContain)
 				}
 				return
 			}
 
 			if err != nil {
-				t.Errorf("validate() unexpected error = %v", err)
+				t.Errorf("Validate() unexpected error = %v", err)
 			}
 		})
 	}
@@ -907,13 +907,13 @@ func TestMaxJSONResponseBytesNegativeRejected(t *testing.T) {
 		Server:        ServerConfig{Port: 8080, MaxJSONResponseBytes: -1},
 	}
 
-	err := cfg.validate()
+	err := cfg.Validate()
 	if err == nil {
-		t.Fatal("validate() error = nil, want error for negative max_json_response_bytes")
+		t.Fatal("Validate() error = nil, want error for negative max_json_response_bytes")
 	}
 	want := "server.max_json_response_bytes must be >= 0 (0 disables the JSON size fallback)"
 	if err.Error() != want {
-		t.Errorf("validate() error = %q, want %q", err.Error(), want)
+		t.Errorf("Validate() error = %q, want %q", err.Error(), want)
 	}
 
 	// Load() surfaces the same validation error for a negative env value.

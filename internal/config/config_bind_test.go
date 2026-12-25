@@ -19,6 +19,8 @@ func TestServerBindSettings_IgnoreGenericEnvNames(t *testing.T) {
 	t.Setenv("SERVER_ALLOWED_ORIGINS", "https://evil.example")
 	t.Setenv("HA_MCP_HOST", "")
 	t.Setenv("HA_MCP_ALLOWED_ORIGINS", "")
+	t.Setenv("SERVER_AUTH_TOKEN", "generic-token-0123456789")
+	t.Setenv("HA_MCP_AUTH_TOKEN", "")
 	if err := os.WriteFile("config.yaml", []byte("server:\n  host: localhost\n"), 0o600); err != nil {
 		t.Fatalf("writing config: %v", err)
 	}
@@ -33,6 +35,9 @@ func TestServerBindSettings_IgnoreGenericEnvNames(t *testing.T) {
 		}
 		if len(cfg.Server.AllowedOrigins) != 0 {
 			t.Errorf("AllowedOrigins = %v, want none", cfg.Server.AllowedOrigins)
+		}
+		if cfg.Server.AuthToken != "" {
+			t.Error("AuthToken was taken from the generic variable")
 		}
 	}
 

@@ -108,7 +108,7 @@ ha-mcp --config config.yaml   # start with config file
 
 `.env` is loaded automatically and overrides `config.yaml`. The generated `.env` sets `HA_URL`, `HA_MCP_PORT`, `HA_MCP_HOST` and `HA_MCP_LOG_LEVEL`, so change those there or remove them.
 
-Without `--host`, `HA_MCP_HOST` or `server.host` the server listens on all interfaces. The endpoint has no authentication of its own: with a default token (`--ha-token` / `HA_TOKEN`), everyone who can reach the port can control Home Assistant.
+Without `--host`, `HA_MCP_HOST` or `server.host` the server listens on all interfaces. With a default token (`--ha-token` / `HA_TOKEN`), everyone who can reach the port can control Home Assistant, unless you set an endpoint token (`HA_MCP_AUTH_TOKEN`). See [Endpoint Authentication](docs/configuration.md#endpoint-authentication).
 
 3. Connect your AI client. Example for Claude Desktop:
 
