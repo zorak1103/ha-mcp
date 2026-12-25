@@ -100,9 +100,11 @@ See [docs/configuration.md](docs/configuration.md) for Docker options, HTTPS/WSS
 ha-mcp --ha-url http://homeassistant.local:8123 --ha-token your-token
 
 # Or initialize config files first
-ha-mcp init   # creates config.yaml and .env
-ha-mcp        # start with config file
+ha-mcp init                   # creates config.yaml and .env
+ha-mcp --config config.yaml   # start with config file
 ```
+
+`.env` is loaded automatically and overrides `config.yaml`. The generated `.env` sets `HA_URL`, `HA_MCP_PORT` and `HA_MCP_LOG_LEVEL`, so change those there or remove them.
 
 3. Connect your AI client. Example for Claude Desktop:
 
@@ -159,7 +161,7 @@ Seven guidance topics are also available as MCP resources under `skill://ha-mcp/
 ha-mcp provides read-only mode, whitelist, and blacklist filtering at the tool and action level:
 
 ```yaml
-# config.yaml - read-only monitoring
+# config.yaml - read-only monitoring (start with: ha-mcp --config config.yaml)
 server:
   read_only: true
 

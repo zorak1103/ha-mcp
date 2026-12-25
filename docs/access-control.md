@@ -9,7 +9,7 @@ ha-mcp provides flexible access control to restrict which tools and actions are 
 The simplest form of access control is read-only mode, which blocks all write operations while allowing read operations:
 
 ```yaml
-# config.yaml
+# config.yaml (only applied with: ha-mcp --config config.yaml)
 server:
   read_only: true
 ```

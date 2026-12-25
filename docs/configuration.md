@@ -111,11 +111,15 @@ docker run -d \
 
 ## Configuration File
 
-Create a config file at one of these locations:
-- `./config.yaml`
-- `./configs/config.yaml`
-- `$HOME/.config/ha-mcp/config.yaml`
-- `/etc/ha-mcp/config.yaml`
+Pass the config file with `--config`; it is not discovered automatically:
+
+```bash
+ha-mcp --config ./config.yaml
+```
+
+A `.env` file in the working directory (or `configs/.env`) is loaded automatically and overrides the config file.
+
+If `--config` is not set but a config file exists at `./config.yaml`, `./configs/config.yaml`, `$HOME/.config/ha-mcp/config.yaml` or `/etc/ha-mcp/config.yaml`, the server logs a warning at startup (at log level `warn` or more verbose): none of its settings apply, including `read_only` and `tool_filter`. `ha-mcp config` prints the same warning.
 
 See `configs/config.example.yaml` for the full annotated example. Key options:
 
