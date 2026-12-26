@@ -42,6 +42,7 @@ func mustNotCallHA(t *testing.T, c *UniversalMockClient) {
 	c.ListScriptsFn = func(context.Context) ([]homeassistant.Entity, error) { fail(); return nil, nil }
 	c.ListScenesFn = func(context.Context) ([]homeassistant.Entity, error) { fail(); return nil, nil }
 	c.GetSystemLogFn = func(context.Context) ([]homeassistant.SystemLogEntry, error) { fail(); return nil, nil }
+	c.ListRepairIssuesFn = func(context.Context) ([]homeassistant.RepairIssue, error) { fail(); return nil, nil }
 	c.SendHACSCommandFn = func(context.Context, string, map[string]any) (any, error) { fail(); return nil, nil }
 }
 

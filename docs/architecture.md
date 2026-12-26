@@ -169,6 +169,8 @@ ha-mcp/
 │   │   ├── logbook_correlation.go # Logbook correlation analysis
 │   │   ├── display_timezone.go # Instance time zone for natural timestamps
 │   │   ├── system_log.go        # System log handler (manage_system_log: list/clear)
+│   │   ├── repairs.go           # Repair issue handler (manage_repairs: list)
+│   │   ├── repairs_text.go      # Repair issue title/description from HA translations
 │   │   ├── statistics.go        # Recorder statistics handler (manage_statistics: list/validate/clear)
 │   │   ├── config.go            # Configuration validation handler
 │   │   ├── hacs.go              # HACS (Community Store) management handler (deprecated, HA < 2026.11)

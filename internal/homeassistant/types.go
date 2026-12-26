@@ -972,6 +972,23 @@ type SystemLogEntry struct {
 	FirstOccurred float64  `json:"first_occurred"`
 }
 
+// RepairIssue is one entry of Home Assistant's repair issue registry (Settings > Repairs).
+// Placeholder values are untyped because custom integrations also send numbers and null.
+type RepairIssue struct {
+	Domain                  string         `json:"domain"`
+	IssueID                 string         `json:"issue_id"`
+	IssueDomain             string         `json:"issue_domain,omitempty"`
+	Severity                string         `json:"severity"`
+	Created                 string         `json:"created"`
+	IsFixable               bool           `json:"is_fixable"`
+	Ignored                 bool           `json:"ignored"`
+	DismissedVersion        string         `json:"dismissed_version,omitempty"`
+	BreaksInHAVersion       string         `json:"breaks_in_ha_version,omitempty"`
+	LearnMoreURL            string         `json:"learn_more_url,omitempty"`
+	TranslationKey          string         `json:"translation_key,omitempty"`
+	TranslationPlaceholders map[string]any `json:"translation_placeholders,omitempty"`
+}
+
 // ConfigCheckResult represents the result of a configuration validation check.
 type ConfigCheckResult struct {
 	Result string  `json:"result"` // "valid" or "invalid"

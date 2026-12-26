@@ -450,6 +450,12 @@ func (m *mockNonCloserClient) GetSystemLog(context.Context) ([]SystemLogEntry, e
 	return nil, nil
 }
 func (m *mockNonCloserClient) ClearSystemLog(context.Context) error { return nil }
+func (m *mockNonCloserClient) ListRepairIssues(context.Context) ([]RepairIssue, error) {
+	return nil, nil
+}
+func (m *mockNonCloserClient) GetTranslations(context.Context, string, string, []string) (map[string]string, error) {
+	return nil, nil
+}
 
 func (m *mockNonCloserClient) CheckConfig(_ context.Context) (*ConfigCheckResult, error) {
 	return &ConfigCheckResult{Result: "valid"}, nil

@@ -14,7 +14,7 @@ A Model Context Protocol (MCP) server that provides AI assistants with access to
 
 ## Features
 
-- **43 Specialized Tools**: Entity queries, automation CRUD, helper management, scripts, scenes, devices, areas, labels, floors, zones, persons, tags, traces, blueprints, updates, todos, calendars, cameras, dashboards, system log, and more
+- **44 Specialized Tools**: Entity queries, automation CRUD, helper management, scripts, scenes, devices, areas, labels, floors, zones, persons, tags, traces, blueprints, updates, todos, calendars, cameras, dashboards, system log, and more
 - **Hybrid Architecture**: WebSocket for most operations, REST API for automation/script/scene CRUD
 - **Complete CRUD**: Create, read, update, delete automations/scripts/scenes/helpers
 - **Deep System Access**: Query registries, analyze dependencies, access logbook, validate config
@@ -33,7 +33,7 @@ Choose ha-mcp if you need:
 - Helper management across 41 types, including multi-step config entry flows and template subtypes
 - Deep diagnostics (blast-radius analysis, dependency graphs, cross-configuration reference search)
 - Post-mutation state diffing (Smart Wait confirms `entity: off -> on` inline)
-- Efficient LLM context usage: 43 consolidated tools consume ~3,500 tokens of schema space, compared to 15,000+ tokens for 88 separate tools
+- Efficient LLM context usage: 44 consolidated tools consume ~3,500 tokens of schema space, compared to 15,000+ tokens for 88 separate tools
 - Single static binary with zero runtime dependencies and low memory usage
 
 Choose the official integration if you need basic device control with zero external setup, or strictly rely on Assist Voice exposure settings.
@@ -137,7 +137,7 @@ See [docs/configuration.md](docs/configuration.md) for Cline, opencode, and othe
 
 ## Available Tools
 
-43 tools organized by domain. Full reference at [docs/tools.md](docs/tools.md).
+44 tools organized by domain. Full reference at [docs/tools.md](docs/tools.md).
 
 Seven guidance topics are also available as MCP resources under `skill://ha-mcp/<slug>` URIs (format-selection, automation-patterns, template-resilience, helper-selection, dashboard-safety, entity-renaming, debugging-workflow).
 
@@ -155,6 +155,7 @@ Seven guidance topics are also available as MCP resources under `skill://ha-mcp/
 | Calendars & Todos | 2     | `manage_calendar`, `manage_todo`                                            |
 | System/Admin      | 7     | `get_system_info`, `validate_config`, `manage_update`, `manage_blueprint`   |
 | Logs              | 1     | `manage_system_log` (list WARN/ERROR entries, clear ring buffer)            |
+| Repairs           | 1     | `manage_repairs` (list repair issues from Settings > Repairs, read-only)    |
 | Statistics        | 1     | `manage_statistics` (list, validate, clear recorder long-term statistics)   |
 | Marketplace       | 1     | `manage_marketplace` (list, install, uninstall, custom repos; HA 2026.11+)  |
 | HACS              | 1     | `manage_hacs` (list, download, custom repos; deprecated, HA < 2026.11)      |

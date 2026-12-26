@@ -57,6 +57,11 @@ Test every template condition in the automation against the live HA state before
 
 The system log contains ERROR and WARNING messages from integrations. Filter by `level=error` for the most critical issues. Filter by `integration` (substring match) to narrow to a specific component.
 
+Also list the repair issues, which name broken references, deprecations and failed setups. Call it again after a fix to check that the issue is gone:
+```json
+{ "tool": "manage_repairs", "action": "list", "domain": "my_integration" }
+```
+
 ## Step 6: Check entity health
 
 ```json
@@ -73,6 +78,7 @@ Returns unavailable, unknown, disabled, orphaned, and stale entities. Stale enti
 | Automation fires but action has no effect                  | `get_logbook mode=correlation`                   | State didn't change after action; check call_service  |
 | Sensor reading is wrong / stuck                            | `query_entities mode=health`; `get_state`        | `unavailable` or `unknown` state                      |
 | Integration throwing errors                                | `manage_system_log action=list level=error`      | Look for exception traces from the integration        |
+| Broken references, deprecations or failed setups           | `manage_repairs action=list`                     | Open repair issues; call again after the fix          |
 | Entity disappeared from UI but still in automations        | `analyze_entity` + `query_entities mode=health`  | Orphaned entity; re-add the integration or delete it  |
 | Template condition always passes or always fails           | `render_template`                                | Template syntax error or None value; add `has_value`  |
 
@@ -85,6 +91,7 @@ Returns unavailable, unknown, disabled, orphaned, and stale entities. Stale enti
 | `manage_trace action=get`                       | Per-step execution trace with condition pass/fail      |
 | `render_template`                               | Whether a template evaluates correctly against live HA |
 | `manage_system_log action=list level=error`     | Integration error messages with stack traces           |
+| `manage_repairs action=list`                    | Problems HA and integrations report under Repairs      |
 | `query_entities mode=health`                    | Unavailable, stale, orphaned entities                  |
 | `analyze_entity`                                | Which automations/scripts depend on a given entity     |
 | `get_entity_dependencies`                       | Which entities an automation depends on                |

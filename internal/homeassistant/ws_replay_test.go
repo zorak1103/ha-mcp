@@ -43,6 +43,8 @@ func TestIsReplaySafeWSCommand(t *testing.T) {
 		"tag/list",
 		"lovelace/dashboards/list",
 		"system_log/list",
+		"repairs/list_issues",
+		"frontend/get_translations",
 		"hacs/repositories/list",
 		"hacs/critical/list",
 		"marketplace/info",
