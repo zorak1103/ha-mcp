@@ -85,7 +85,7 @@ func (a *App) applyFlagOverrides(cfg *config.Config) {
 	if a.haToken != "" {
 		cfg.HomeAssistant.Token = a.haToken
 	}
-	if a.port != 0 {
+	if a.port != 0 || a.portFlagSet() {
 		cfg.Server.Port = a.port
 	}
 	if a.host != "" {
@@ -94,6 +94,12 @@ func (a *App) applyFlagOverrides(cfg *config.Config) {
 	if a.readOnly {
 		cfg.Server.ReadOnly = true
 	}
+}
+
+// portFlagSet reports whether --port was given, so that an explicit 0 reaches validation instead of
+// being taken for an omitted flag.
+func (a *App) portFlagSet() bool {
+	return a.rootCmd != nil && a.rootCmd.PersistentFlags().Changed("port")
 }
 
 // loadConfig loads the effective configuration, including CLI flags, without validating it.

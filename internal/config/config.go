@@ -272,18 +272,10 @@ func setupViper(configFile string) (*viper.Viper, error) {
 // Priority: CLI flags > ENV vars > .env file > YAML file > defaults.
 // The configFile parameter is the path to the YAML config file (can be empty).
 func Load(configFile string) (*Config, error) {
-	v, err := setupViper(configFile)
+	cfg, err := LoadUnvalidated(configFile)
 	if err != nil {
 		return nil, err
 	}
-
-	// Unmarshal into struct
-	cfg := &Config{}
-	if err := v.Unmarshal(cfg); err != nil {
-		return nil, fmt.Errorf("unmarshaling config: %w", err)
-	}
-
-	// Validate required fields
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

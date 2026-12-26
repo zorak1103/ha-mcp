@@ -247,7 +247,7 @@ ha-mcp \
   --read-only  # Optional: enable read-only mode
 ```
 
-The configuration is validated after the flags are applied, so a valid flag also replaces an invalid value from the environment or the config file. `ha-mcp config` runs the same configuration checks as startup and warns if the server will not start.
+The configuration is validated after the flags are applied, so a valid flag also replaces an invalid value from the environment or the config file. `ha-mcp config` reports the same configuration validation errors as startup. It does not check whether the server can listen on the configured host and port.
 
 ## Getting a Home Assistant Token
 
