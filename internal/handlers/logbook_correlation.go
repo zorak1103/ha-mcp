@@ -59,7 +59,8 @@ func (h *LogbookHandlers) handleCorrelation(
 	}
 
 	// Parse time range
-	startTime, endTime, err := parseLogbookTimes(args)
+	loc := displayLocation(ctx, client)
+	startTime, endTime, err := parseLogbookTimes(args, loc)
 	if err != nil {
 		return errorResult(fmt.Sprintf("Invalid time format: %v", err)), nil
 	}
@@ -74,7 +75,6 @@ func (h *LogbookHandlers) handleCorrelation(
 
 	// Build and format report; partial fetch failures are reported as a second block
 	// so a format=json first block stays valid JSON.
-	loc := displayLocation(ctx, client)
 	report := buildCorrelationReport(entityIDs, formatTimeRange(startTime, endTime, loc), allEntries, correlations)
 	res := formatCorrelationOutput(report, args, loc)
 	return appendResultWarning(res, formatScanFailureWarning(failed)), nil

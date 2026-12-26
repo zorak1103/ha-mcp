@@ -213,7 +213,7 @@ Universal tool for runtime helper operations:
 | Parameter                                | Modes       | Notes                                                                                                         |
 | ---------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------- |
 | `mode`                                   | both        | `entries` (default) or `correlation`; any other value, or a non-string, is an error                           |
-| `start_time` / `end_time` / `hours`      | both        | ISO 8601 times (UTC without an offset), or `hours` to look back from now; default: last 24 hours              |
+| `start_time` / `end_time` / `hours`      | both        | ISO 8601 times (Home Assistant time zone without an offset), or `hours` to look back; default: last 24 h      |
 | `entity_id`                              | entries     | Filter by a single entity; exclusive with `entity_ids`                                                        |
 | `entity_ids`                             | both        | Entries: filter to these entities (max 100, deduplicated). Correlation: required. Exclusive with `entity_id`  |
 | `limit` / `cursor` / `offset`            | entries     | Pagination; a cursor is bound to the time range and the (order-independent) entity set it was issued for      |

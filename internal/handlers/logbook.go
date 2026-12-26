@@ -58,7 +58,7 @@ func (h *LogbookHandlers) getLogbookTool() mcp.Tool {
 				},
 				"start_time": {
 					Type:        "string",
-					Description: "Start time in ISO 8601 format with offset (e.g., '2024-01-15T10:00:00+01:00'); without an offset it is read as UTC. Default: 24 hours ago",
+					Description: "Start time in ISO 8601 format (e.g., '2024-01-15T10:00:00' or '2024-01-15T10:00:00Z'); without an offset it is read in Home Assistant's time zone. Default: 24 hours ago",
 				},
 				"end_time": {
 					Type:        "string",
@@ -112,14 +112,19 @@ type logbookCompactEntry struct {
 	Message  string `json:"message,omitempty"`
 }
 
-// parseTimeString parses a time string in RFC3339 or ISO format.
+// parseTimeString parses a time string in RFC3339 or ISO format; without an offset it is UTC.
 func parseTimeString(timeStr string) (time.Time, error) {
+	return parseTimeStringIn(timeStr, time.UTC)
+}
+
+// parseTimeStringIn parses a time string in RFC3339 or ISO format; without an offset it is
+// read in loc.
+func parseTimeStringIn(timeStr string, loc *time.Location) (time.Time, error) {
 	parsed, err := time.Parse(time.RFC3339, timeStr)
 	if err == nil {
 		return parsed, nil
 	}
-	// Try without timezone
-	return time.Parse("2006-01-02T15:04:05", timeStr)
+	return time.ParseInLocation("2006-01-02T15:04:05", timeStr, loc)
 }
 
 // getHoursFromArgs extracts hours value from args as float64.
@@ -137,8 +142,9 @@ func getHoursFromArgs(args map[string]any) float64 {
 	return 0
 }
 
-// parseLogbookTimes parses start and end times from arguments.
-func parseLogbookTimes(args map[string]any) (startTime, endTime time.Time, err error) {
+// parseLogbookTimes parses start and end times from arguments. Bounds without an offset are read
+// in loc, which must be the zone time_range is shown in, so that a shown time can be passed back.
+func parseLogbookTimes(args map[string]any, loc *time.Location) (startTime, endTime time.Time, err error) {
 	// A non-string bound is an error, never the default window.
 	var startTimeStr, endTimeStr string
 	if boundsErr := readStringFilters(args, []stringFilterField{
@@ -157,7 +163,7 @@ func parseLogbookTimes(args map[string]any) (startTime, endTime time.Time, err e
 
 	// Handle start_time parameter (overrides hours if both specified)
 	if startTimeStr != "" {
-		startTime, err = parseTimeString(startTimeStr)
+		startTime, err = parseTimeStringIn(startTimeStr, loc)
 		if err != nil {
 			return time.Time{}, time.Time{}, fmt.Errorf("invalid start_time format: %w", err)
 		}
@@ -171,7 +177,7 @@ func parseLogbookTimes(args map[string]any) (startTime, endTime time.Time, err e
 	// Handle end_time parameter
 	endTime = now
 	if endTimeStr != "" {
-		endTime, err = parseTimeString(endTimeStr)
+		endTime, err = parseTimeStringIn(endTimeStr, loc)
 		if err != nil {
 			return time.Time{}, time.Time{}, fmt.Errorf("invalid end_time format: %w", err)
 		}
@@ -207,7 +213,8 @@ func (h *LogbookHandlers) handleEntriesMode(
 	client homeassistant.Client,
 	args map[string]any,
 ) (*mcp.ToolsCallResult, error) {
-	startTime, endTime, err := parseLogbookTimes(args)
+	loc := displayLocation(ctx, client)
+	startTime, endTime, err := parseLogbookTimes(args, loc)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -246,7 +253,7 @@ func (h *LogbookHandlers) handleEntriesMode(
 		}, nil
 	}
 
-	timeRange := formatTimeRange(startTime, endTime, displayLocation(ctx, client))
+	timeRange := formatTimeRange(startTime, endTime, loc)
 	output, err := renderLogbookPage(ctx, entries, paginationParams, args, timeRange)
 	if err != nil {
 		return &mcp.ToolsCallResult{

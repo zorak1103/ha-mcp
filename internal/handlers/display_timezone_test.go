@@ -249,3 +249,70 @@ func TestNaturalTimes_RepeatedHourIsDistinguishable(t *testing.T) {
 		}
 	}
 }
+
+// TestGetLogbook_OffsetlessBoundsInInstanceZone pins that a start_time or end_time without an
+// offset is read in the zone time_range is shown in, while an explicit offset always wins (#499).
+func TestGetLogbook_OffsetlessBoundsInInstanceZone(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, start, end   string
+		cfgErr             error
+		wantStart, wantEnd string // the instants Home Assistant is asked for
+		wantRange          string
+	}{
+		{
+			name: "winter", start: "2026-12-25T13:05:00", end: "2026-12-25T14:05:00",
+			wantStart: "2026-12-25T12:05:00Z", wantEnd: "2026-12-25T13:05:00Z",
+			wantRange: "2026-12-25 13:05 to 2026-12-25 14:05 (Europe/Berlin)",
+		},
+		{
+			name: "summer", start: "2026-07-01T13:05:00", end: "2026-07-01T14:05:00",
+			wantStart: "2026-07-01T11:05:00Z", wantEnd: "2026-07-01T12:05:00Z",
+			wantRange: "2026-07-01 13:05 to 2026-07-01 14:05 (Europe/Berlin)",
+		},
+		{
+			name: "explicit offsets win", start: "2026-12-25T12:05:00Z", end: "2026-12-25T18:35:00+05:30",
+			wantStart: "2026-12-25T12:05:00Z", wantEnd: "2026-12-25T13:05:00Z",
+			wantRange: "2026-12-25 13:05 to 2026-12-25 14:05 (Europe/Berlin)",
+		},
+		{
+			name: "unreadable zone means labeled UTC", start: "2026-12-25T13:05:00", end: "2026-12-25T14:05:00",
+			cfgErr:    errors.New("connection lost"),
+			wantStart: "2026-12-25T13:05:00Z", wantEnd: "2026-12-25T14:05:00Z",
+			wantRange: "2026-12-25 13:05 to 2026-12-25 14:05 (UTC)",
+		},
+	}
+	for _, tt := range tests {
+		for _, mode := range []string{"entries", "correlation"} {
+			t.Run(tt.name+" "+mode, func(t *testing.T) {
+				t.Parallel()
+
+				client := zonedHistoryClient("Europe/Berlin", tt.cfgErr)
+				client.GetLogbookFn = func(_ context.Context, start, end string, _ []string) ([]homeassistant.LogbookEntry, error) {
+					for _, bound := range [][2]string{{start, tt.wantStart}, {end, tt.wantEnd}} {
+						got, err := time.Parse(time.RFC3339, bound[0])
+						if err != nil {
+							t.Errorf("bound %q is not RFC 3339: %v", bound[0], err)
+							continue
+						}
+						if utc := got.UTC().Format(time.RFC3339); utc != bound[1] {
+							t.Errorf("Home Assistant asked for %s, want %s", utc, bound[1])
+						}
+					}
+					return nil, nil
+				}
+				result, err := NewLogbookHandlers().handleGetLogbook(context.Background(), client, map[string]any{
+					"mode": mode, "format": "json", "entity_ids": []any{"light.a", "light.b"},
+					"start_time": tt.start, "end_time": tt.end,
+				})
+				if err != nil || result.IsError {
+					t.Fatalf("handleGetLogbook() = %+v, %v", result, err)
+				}
+				if want := "\"time_range\":\"" + tt.wantRange + "\""; !strings.Contains(result.Content[0].Text, want) {
+					t.Errorf("missing %s, got:\n%s", want, result.Content[0].Text)
+				}
+			})
+		}
+	}
+}
