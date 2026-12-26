@@ -257,7 +257,7 @@ func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_NaturalTimesInInstance
 
 	entityID := s.createToggledBoolean("qh_zone")
 
-	// Both formats are read in one iteration, once the recorder has committed the toggle.
+	// Poll the json format until the recorder has committed the toggle, then read natural once.
 	var section struct {
 		Entries []struct {
 			State       string `json:"state"`
