@@ -117,7 +117,7 @@ Pass the config file with `--config`; it is not discovered automatically:
 ha-mcp --config ./config.yaml
 ```
 
-A `.env` file in the working directory (or `configs/.env`) is loaded automatically and overrides the config file. The server refuses to start if the file cannot be parsed.
+A `.env` file in the working directory (or `configs/.env`) is loaded automatically and overrides the config file. Save it as UTF-8, with or without a byte order mark. The server refuses to start if the file cannot be parsed.
 
 If `--config` is not set but a config file exists at `./config.yaml`, `./configs/config.yaml`, `$HOME/.config/ha-mcp/config.yaml` or `/etc/ha-mcp/config.yaml`, the server logs a warning at startup (at log level `warn` or more verbose): none of its settings apply, including `read_only` and `tool_filter`. `ha-mcp config` prints the same warning.
 
