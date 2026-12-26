@@ -58,11 +58,11 @@ func (h *LogbookHandlers) getLogbookTool() mcp.Tool {
 				},
 				"start_time": {
 					Type:        "string",
-					Description: "Start time in ISO 8601 format (e.g., '2024-01-15T10:00:00'). Default: 24 hours ago",
+					Description: "Start time in ISO 8601 format (e.g., '2024-01-15T10:00:00' or '2024-01-15T10:00:00Z'); without an offset it is read in Home Assistant's time zone. Default: 24 hours ago",
 				},
 				"end_time": {
 					Type:        "string",
-					Description: "End time in ISO 8601 format. Default: now",
+					Description: "End time in ISO 8601 format, read like start_time. Default: now",
 				},
 				attrEntityID: {
 					Type:        "string",
@@ -112,13 +112,12 @@ type logbookCompactEntry struct {
 	Message  string `json:"message,omitempty"`
 }
 
-// parseTimeString parses a time string in RFC3339 or ISO format.
+// parseTimeString parses a time string in RFC3339 or ISO format; without an offset it is UTC.
 func parseTimeString(timeStr string) (time.Time, error) {
 	parsed, err := time.Parse(time.RFC3339, timeStr)
 	if err == nil {
 		return parsed, nil
 	}
-	// Try without timezone
 	return time.Parse("2006-01-02T15:04:05", timeStr)
 }
 
@@ -137,8 +136,10 @@ func getHoursFromArgs(args map[string]any) float64 {
 	return 0
 }
 
-// parseLogbookTimes parses start and end times from arguments.
-func parseLogbookTimes(args map[string]any) (startTime, endTime time.Time, err error) {
+// parseLogbookTimes parses start and end times from arguments. Bounds without an offset are read
+// in loc, which must be the zone time_range is shown in, so that a shown time can be passed back.
+// In the hour that repeats when the clocks go back, the window covers both passes.
+func parseLogbookTimes(args map[string]any, loc *time.Location) (startTime, endTime time.Time, err error) {
 	// A non-string bound is an error, never the default window.
 	var startTimeStr, endTimeStr string
 	if boundsErr := readStringFilters(args, []stringFilterField{
@@ -157,7 +158,7 @@ func parseLogbookTimes(args map[string]any) (startTime, endTime time.Time, err e
 
 	// Handle start_time parameter (overrides hours if both specified)
 	if startTimeStr != "" {
-		startTime, err = parseTimeString(startTimeStr)
+		startTime, err = parseLocalTime(startTimeStr, loc, false)
 		if err != nil {
 			return time.Time{}, time.Time{}, fmt.Errorf("invalid start_time format: %w", err)
 		}
@@ -171,7 +172,7 @@ func parseLogbookTimes(args map[string]any) (startTime, endTime time.Time, err e
 	// Handle end_time parameter
 	endTime = now
 	if endTimeStr != "" {
-		endTime, err = parseTimeString(endTimeStr)
+		endTime, err = parseLocalTime(endTimeStr, loc, true)
 		if err != nil {
 			return time.Time{}, time.Time{}, fmt.Errorf("invalid end_time format: %w", err)
 		}
@@ -207,7 +208,8 @@ func (h *LogbookHandlers) handleEntriesMode(
 	client homeassistant.Client,
 	args map[string]any,
 ) (*mcp.ToolsCallResult, error) {
-	startTime, endTime, err := parseLogbookTimes(args)
+	loc := displayLocation(ctx, client)
+	startTime, endTime, err := parseLogbookTimes(args, loc)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -246,7 +248,8 @@ func (h *LogbookHandlers) handleEntriesMode(
 		}, nil
 	}
 
-	output, err := renderLogbookPage(ctx, entries, paginationParams, args, startTime, endTime)
+	timeRange := formatTimeRange(startTime, endTime, loc)
+	output, err := renderLogbookPage(ctx, entries, paginationParams, args, timeRange)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -271,14 +274,14 @@ func renderLogbookPage(
 	entries []homeassistant.LogbookEntry,
 	params PaginationParams,
 	args map[string]any,
-	startTime, endTime time.Time,
+	timeRange string,
 ) ([]byte, error) {
 	budget := 0
 	if getString(args, "format") == formatJSON {
 		budget = mcp.JSONResponseBudgetFromContext(ctx)
 	}
 	render := func(page PaginatedResponse[homeassistant.LogbookEntry]) ([]byte, error) {
-		output, err := buildLogbookResponsePaginated(page, startTime, endTime)
+		output, err := buildLogbookResponsePaginated(page, timeRange)
 		return []byte(output), err
 	}
 	_, output, err := ApplyBudgetedPagination(entries, params, budget, render)
@@ -307,7 +310,7 @@ type paginatedLogbookResponse struct {
 }
 
 // buildLogbookResponsePaginated builds the response from paginated logbook entries.
-func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.LogbookEntry], startTime, endTime time.Time) (string, error) {
+func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.LogbookEntry], timeRange string) (string, error) {
 	compactEntries := make([]logbookCompactEntry, 0, len(paginated.Items))
 	for _, entry := range paginated.Items {
 		compactEntries = append(compactEntries, logbookCompactEntry{
@@ -326,7 +329,7 @@ func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.Log
 
 	response := paginatedLogbookResponse{
 		EntryCount: paginated.Pagination.Count,
-		TimeRange:  fmt.Sprintf("%s to %s", startTime.Format("2006-01-02 15:04"), endTime.Format("2006-01-02 15:04")),
+		TimeRange:  timeRange,
 		Entries:    compactEntries,
 		Pagination: paginationMeta,
 	}

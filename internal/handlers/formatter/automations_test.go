@@ -3,6 +3,7 @@ package formatter
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -1246,8 +1247,8 @@ func TestNaturalAutomationFormatter_FormatDetail_NameFallsBackToAlias(t *testing
 }
 
 // TestNaturalAutomationFormatter_FormatList_UnavailableNotEnabled pins that the verbose list
-// line shows an unavailable automation as such, not as "enabled" (#423). The non-verbose row
-// is a guard: its output stays byte-identical (P11, counts unchanged).
+// line shows an unavailable automation as such, not as "enabled" (#423). The non-verbose rows
+// pin the exact section layout.
 func TestNaturalAutomationFormatter_FormatList_UnavailableNotEnabled(t *testing.T) {
 	t.Parallel()
 
@@ -1286,7 +1287,7 @@ func TestNaturalAutomationFormatter_FormatList_UnavailableNotEnabled(t *testing.
 		if err != nil {
 			t.Fatalf("FormatList() error = %v", err)
 		}
-		want := "1 automations (0 enabled, 0 disabled, 1 unavailable)\n\nBy mode: single: 1\n\nUnavailable (1):\n- Broken"
+		want := "1 automations (0 enabled, 0 disabled, 1 unavailable)\n\nBy mode: single: 1\n\nUnavailable (1):\n- Broken [broken]"
 		if got != want {
 			t.Errorf("FormatList() = %q, want %q", got, want)
 		}
@@ -1307,7 +1308,7 @@ func TestNaturalAutomationFormatter_FormatList_UnavailableNotEnabled(t *testing.
 			t.Fatalf("FormatList() error = %v", err)
 		}
 		want := "4 automations (1 enabled, 1 disabled, 2 unavailable)\n\nBy mode: single: 4\n\n" +
-			"Disabled (1):\n- B\n\nUnavailable (2):\n- C\n- Dee (state unknown)"
+			"Enabled (1):\n- A [a] (enabled)\n\nDisabled (1):\n- B [b]\n\nUnavailable (2):\n- C [c]\n- Dee [d] (state unknown)"
 		if got != want {
 			t.Errorf("FormatList() = %q, want %q", got, want)
 		}
@@ -1560,4 +1561,83 @@ func TestJSONAutomationDetail_UseBlueprintField(t *testing.T) {
 	if strings.Contains(plain, "use_blueprint") {
 		t.Errorf("plain automation must not carry use_blueprint\n%s", plain)
 	}
+}
+
+// TestNaturalAutomationFormatter_FormatList_NamesEveryAutomation pins that the non-verbose list
+// names every enabled automation with its ID, also those that never ran or that fall out of the
+// five "Recently triggered" ones, up to CompactListCap (#474).
+func TestNaturalAutomationFormatter_FormatList_NamesEveryAutomation(t *testing.T) {
+	t.Parallel()
+
+	list := func(t *testing.T, automations []homeassistant.Automation) string {
+		t.Helper()
+		f := &NaturalAutomationFormatter{now: goldenNow}
+		got, err := f.FormatList(context.Background(), automations, nil, AutomationListOptions{})
+		if err != nil {
+			t.Fatalf("FormatList() error = %v", err)
+		}
+		return got
+	}
+	triggered := func(id string, minutesAgo int) homeassistant.Automation {
+		return homeassistant.Automation{
+			EntityID: "automation." + id, State: "on", FriendlyName: strings.ToUpper(id),
+			LastTriggered: goldenNow.Add(-time.Duration(minutesAgo) * time.Minute).Format(time.RFC3339),
+		}
+	}
+
+	t.Run("single never triggered", func(t *testing.T) {
+		t.Parallel()
+
+		got := list(t, []homeassistant.Automation{{EntityID: "automation.example_a", State: "on", FriendlyName: "Example A"}})
+		want := "1 automations (1 enabled, 0 disabled)\n\nBy mode: single: 1\n\nEnabled (1):\n- Example A [example_a] (enabled)"
+		if got != want {
+			t.Errorf("FormatList() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("never triggered and beyond the recent five", func(t *testing.T) {
+		t.Parallel()
+
+		automations := []homeassistant.Automation{{EntityID: "automation.new", State: "on", FriendlyName: "New"}}
+		for i, id := range []string{"a", "b", "c", "d", "e", "f"} {
+			automations = append(automations, triggered(id, i+1))
+		}
+		automations = append(automations, homeassistant.Automation{EntityID: "automation.off", State: "off", FriendlyName: "Off"})
+
+		got := list(t, automations)
+		_, tail, found := strings.Cut(got, "- E [e] (enabled)")
+		if !found {
+			t.Fatalf("E missing from the recently triggered section, got:\n%s", got)
+		}
+		_, tail, _ = strings.Cut(tail, "\n")
+		want := "\nOther enabled (2):\n- New [new] (enabled)\n- F [f] (enabled) - " + FormatTimeSince(goldenNow.Add(-6*time.Minute), goldenNow) +
+			"\n\nDisabled (1):\n- Off [off]"
+		if tail != want {
+			t.Errorf("after the recently triggered section = %q, want %q", tail, want)
+		}
+	})
+
+	t.Run("all recently triggered adds no section", func(t *testing.T) {
+		t.Parallel()
+
+		if got := list(t, []homeassistant.Automation{triggered("a", 1)}); strings.Contains(got, "nabled (1):") {
+			t.Errorf("unexpected enabled section, got:\n%s", got)
+		}
+	})
+
+	t.Run("long list says how many are left out", func(t *testing.T) {
+		t.Parallel()
+
+		automations := make([]homeassistant.Automation, 0, CompactListCap+3)
+		for i := range CompactListCap + 3 {
+			automations = append(automations, homeassistant.Automation{EntityID: fmt.Sprintf("automation.n%02d", i), State: "on"})
+		}
+		got := list(t, automations)
+		if n := strings.Count(got, "\n- "); n != CompactListCap {
+			t.Errorf("listed %d automations, want %d", n, CompactListCap)
+		}
+		if !strings.HasSuffix(got, "\n"+FormatOverflowNote(3)) {
+			t.Errorf("missing overflow note, got:\n%s", got)
+		}
+	})
 }

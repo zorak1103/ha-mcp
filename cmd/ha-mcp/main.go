@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // zone database for hosts without one, such as Windows
 
 	"github.com/spf13/cobra"
 

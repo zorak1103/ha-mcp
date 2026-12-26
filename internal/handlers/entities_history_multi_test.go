@@ -198,8 +198,8 @@ func TestHandleHistory_MultiEntity_NaturalSectionsInRequestOrder(t *testing.T) {
 	if !slices.Equal(call.ids, []string{"sensor.b", "sensor.a"}) {
 		t.Errorf("GetHistory ids = %v, want [sensor.b sensor.a]", call.ids)
 	}
-	minute := func(ts int64) string { return time.Unix(ts, 0).Format("2006-01-02 15:04") }
-	want := "History for Beta: 1 state changes.\n" + minute(multiHistTS1) + " → on" +
+	minute := func(ts int64) string { return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04") }
+	want := "Times in UTC.\n\nHistory for Beta: 1 state changes.\n" + minute(multiHistTS1) + " → on" +
 		"\n\n" +
 		"History for Alpha: 2 state changes.\n" + minute(multiHistTS1) + " → 20.5\n" + minute(multiHistTS2) + " → 21.0"
 	if text != want {

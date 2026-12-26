@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
 
@@ -243,4 +244,50 @@ func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_AttributeChanges() {
 		"mode": "history", "entity_id": entityID, "attribute": "friendly_name", "state": "50",
 	})
 	s.True(both.IsError, "state together with attribute must be rejected")
+}
+
+// TestQueryEntitiesHistory_NaturalTimesInInstanceZone verifies that natural history names the
+// time zone this Home Assistant instance is configured with and shows its rows in it, by
+// comparing them with the offset-carrying timestamps of the json format.
+func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_NaturalTimesInInstanceZone() {
+	cfg, err := s.Client().GetConfig(s.Context())
+	s.Require().NoError(err)
+	loc, err := time.LoadLocation(cfg.TimeZone)
+	s.Require().NoError(err, "the instance's time zone must be known")
+
+	entityID := s.createToggledBoolean("qh_zone")
+
+	// Poll the json format until the recorder has committed the toggle, then read natural once.
+	var section struct {
+		Entries []struct {
+			State       string `json:"state"`
+			LastChanged string `json:"last_changed"`
+		} `json:"entries"`
+	}
+	args := func(format string) map[string]any {
+		return map[string]any{"mode": "history", "entity_id": entityID, "hours": 1.0, "format": format}
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		result := s.CallTool("query_entities", args("json"))
+		s.Require().False(result.IsError, "query_entities should succeed, got: %s", resultText(result))
+		s.Require().NoError(json.Unmarshal([]byte(resultText(result)), &section))
+		if len(section.Entries) >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			s.Require().Fail("timed out waiting for history rows", resultText(result))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	natural := s.CallTool("query_entities", args("natural"))
+	s.Require().False(natural.IsError, "natural format should succeed, got: %s", resultText(natural))
+	text := resultText(natural)
+	s.True(strings.HasPrefix(text, "Times in "+cfg.TimeZone+".\n"), "the first line must name %s, got: %s", cfg.TimeZone, text)
+	for _, entry := range section.Entries {
+		at, err := time.Parse(time.RFC3339, entry.LastChanged)
+		s.Require().NoError(err)
+		s.Contains(text, "\n"+formatter.FormatLocalTime(at, loc, formatter.MinuteLayout)+" → "+entry.State)
+	}
 }

@@ -66,7 +66,7 @@ func presetRows(name string) map[string][]homeassistant.HistoryEntry {
 	}
 }
 
-func minuteAt(ts int64) string { return time.Unix(ts, 0).Format("2006-01-02 15:04") }
+func minuteAt(ts int64) string { return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04") }
 
 func TestHandleHistory_Attribute_NaturalTransitions(t *testing.T) {
 	t.Parallel()
@@ -79,7 +79,7 @@ func TestHandleHistory_Attribute_NaturalTransitions(t *testing.T) {
 		t.Fatalf("unexpected error result: %s", text)
 	}
 
-	want := "Attribute preset_mode of Office Thermostat (climate.office): 2 changes.\n" +
+	want := "Times in UTC.\n\nAttribute preset_mode of Office Thermostat (climate.office): 2 changes.\n" +
 		minuteAt(attrHistTS) + " (start) → comfort\n" +
 		minuteAt(attrHistTS+900) + " comfort → eco\n" +
 		minuteAt(attrHistTS+3600) + " eco → comfort"

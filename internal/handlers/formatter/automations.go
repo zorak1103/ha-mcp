@@ -26,6 +26,9 @@ const (
 	modeSingle       = "single"
 )
 
+// maxRecentlyTriggered caps the "Recently triggered" section of the automation list.
+const maxRecentlyTriggered = 5
+
 // Automation state labels shown in natural output.
 const (
 	automationLabelEnabled  = "enabled"
@@ -110,7 +113,7 @@ func (f *NaturalAutomationFormatter) FormatList(
 	}
 
 	// Recently triggered section (enabled automations)
-	recentlyTriggered := f.getRecentlyTriggered(automations, 5)
+	recentlyTriggered := f.getRecentlyTriggered(automations, maxRecentlyTriggered)
 	if len(recentlyTriggered) > 0 {
 		result.WriteString("Recently triggered:\n")
 		for _, auto := range recentlyTriggered {
@@ -126,10 +129,52 @@ func (f *NaturalAutomationFormatter) FormatList(
 			f.writeAutomationLine(&result, auto, configs, true)
 		}
 	} else {
+		f.writeOtherEnabled(&result, automations, recentlyTriggered, configs)
 		f.writeStateSections(&result, automations)
 	}
 
-	return strings.TrimSuffix(result.String(), "\n"), nil
+	return strings.TrimRight(result.String(), "\n"), nil
+}
+
+// writeOtherEnabled writes the enabled automations the "Recently triggered" section leaves
+// out: those that never ran and those beyond its limit. At most CompactListCap are listed,
+// followed by a note counting the rest.
+func (f *NaturalAutomationFormatter) writeOtherEnabled(
+	result *strings.Builder,
+	automations, recentlyTriggered []homeassistant.Automation,
+	configs map[string]*homeassistant.AutomationConfig,
+) {
+	shown := make(map[string]bool, len(recentlyTriggered))
+	for _, auto := range recentlyTriggered {
+		shown[auto.EntityID] = true
+	}
+	var others []homeassistant.Automation
+	for _, auto := range automations {
+		if auto.State == stateOn && !shown[auto.EntityID] {
+			others = append(others, auto)
+		}
+	}
+	if len(others) == 0 {
+		return
+	}
+
+	title := "Enabled"
+	if len(recentlyTriggered) > 0 {
+		title = "Other enabled"
+	}
+	fmt.Fprintf(result, "%s (%d):\n", title, len(others))
+	for _, auto := range others[:min(len(others), CompactListCap)] {
+		f.writeAutomationLine(result, auto, configs, false)
+	}
+	if len(others) > CompactListCap {
+		fmt.Fprintln(result, FormatOverflowNote(len(others)-CompactListCap))
+	}
+	result.WriteString("\n")
+}
+
+// nameWithID returns "Name [slug]", the form the ID for a follow-up call is read from.
+func (f *NaturalAutomationFormatter) nameWithID(auto homeassistant.Automation) string {
+	return fmt.Sprintf("%s [%s]", f.getDisplayName(auto), strings.TrimPrefix(auto.EntityID, "automation."))
 }
 
 // writeStateSections writes the non-verbose "Disabled (N):" and "Unavailable (N):"
@@ -140,7 +185,7 @@ func (f *NaturalAutomationFormatter) writeStateSections(result *strings.Builder,
 	if len(disabledAutomations) > 0 {
 		fmt.Fprintf(result, "Disabled (%d):\n", len(disabledAutomations))
 		for _, auto := range disabledAutomations {
-			fmt.Fprintf(result, "- %s\n", f.getDisplayName(auto))
+			fmt.Fprintf(result, "- %s\n", f.nameWithID(auto))
 		}
 	}
 
@@ -154,10 +199,10 @@ func (f *NaturalAutomationFormatter) writeStateSections(result *strings.Builder,
 	fmt.Fprintf(result, "Unavailable (%d):\n", len(unavailableAutomations))
 	for _, auto := range unavailableAutomations {
 		if auto.State == stateUnavailable {
-			fmt.Fprintf(result, "- %s\n", f.getDisplayName(auto))
+			fmt.Fprintf(result, "- %s\n", f.nameWithID(auto))
 			continue
 		}
-		fmt.Fprintf(result, "- %s (%s)\n", f.getDisplayName(auto), automationStateLabel(auto.State))
+		fmt.Fprintf(result, "- %s (%s)\n", f.nameWithID(auto), automationStateLabel(auto.State))
 	}
 }
 
@@ -375,10 +420,7 @@ func (f *NaturalAutomationFormatter) writeAutomationLine(
 	configs map[string]*homeassistant.AutomationConfig,
 	verbose bool,
 ) {
-	name := f.getDisplayName(auto)
-	autoID := strings.TrimPrefix(auto.EntityID, "automation.")
-
-	fmt.Fprintf(result, "- %s [%s] (%s)", name, autoID, automationStateLabel(auto.State))
+	fmt.Fprintf(result, "- %s (%s)", f.nameWithID(auto), automationStateLabel(auto.State))
 
 	// Add last triggered time
 	if auto.LastTriggered != "" {
