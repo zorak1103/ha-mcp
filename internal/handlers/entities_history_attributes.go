@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -137,7 +138,7 @@ func renderAttributeHistory(
 ) (string, error) {
 	sections := buildAttributeSections(ctx, client, history, params)
 	if params.format == formatter.FormatNatural {
-		return formatAttributeSectionsNatural(ctx, sections, params), nil
+		return formatAttributeSectionsNatural(ctx, client, sections, params), nil
 	}
 	return formatAttributeSectionsJSON(sections)
 }
@@ -207,15 +208,23 @@ func attributeValueText(v any) string {
 	return fmt.Sprint(v)
 }
 
-func formatAttributeSectionsNatural(ctx context.Context, sections []attributeSection, params *historyParams) string {
+// formatAttributeSectionsNatural renders one section per entity. Like the state view, a first
+// line names the time zone, unless no section shows a timestamp.
+func formatAttributeSectionsNatural(ctx context.Context, client homeassistant.Client, sections []attributeSection, params *historyParams) string {
+	header, loc := "", time.UTC
+	if slices.ContainsFunc(sections, func(s attributeSection) bool { return len(s.changes) > 0 }) {
+		loc = displayLocation(ctx, client)
+		header = naturalTimesHeader(loc)
+	}
+
 	parts := make([]string, 0, len(sections))
 	for _, section := range sections {
-		parts = append(parts, formatAttributeSectionNatural(ctx, section, params.attribute))
+		parts = append(parts, formatAttributeSectionNatural(ctx, section, params.attribute, loc))
 	}
-	return strings.Join(parts, "\n\n")
+	return header + strings.Join(parts, "\n\n")
 }
 
-func formatAttributeSectionNatural(ctx context.Context, section attributeSection, attr string) string {
+func formatAttributeSectionNatural(ctx context.Context, section attributeSection, attr string, loc *time.Location) string {
 	if !section.hasRows {
 		// The no-history and not-found texts are the ones the state view uses.
 		text, err := formatter.NewNaturalFormatter().FormatHistory(ctx, section.entityID, nil, formatter.HistoryOptions{EntityExists: section.exists})
@@ -231,7 +240,7 @@ func formatAttributeSectionNatural(ctx context.Context, section attributeSection
 	lines := make([]string, 0, len(section.changes)+2)
 	lines = append(lines, fmt.Sprintf("Attribute %s of %s: %d %s.", attr, section.label(), section.total, changeNoun(section.total)))
 	for _, change := range section.changes {
-		ts := change.At.Format("2006-01-02 15:04")
+		ts := change.At.In(loc).Format(displayMinuteLayout)
 		if change.Start {
 			lines = append(lines, fmt.Sprintf("%s (start) → %s", ts, attributeValueText(change.New)))
 			continue

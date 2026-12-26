@@ -4,6 +4,7 @@ package formatter
 
 import (
 	"context"
+	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
@@ -48,6 +49,9 @@ type HistoryOptions struct {
 	Verbose      bool
 	Limit        int
 	EntityExists bool // Set to true if entity exists (via GetState), used for empty history messaging
+	// Location is the zone natural timestamps are shown in; nil means UTC. The output does not
+	// name it, the caller has to.
+	Location *time.Location
 }
 
 // RegistryOptions configures registry entry formatting.

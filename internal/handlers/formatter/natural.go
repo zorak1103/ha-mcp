@@ -144,6 +144,10 @@ Tips:
 
 	parts = append(parts, fmt.Sprintf("History for %s: %d state changes.", friendlyName, len(entries)))
 
+	loc := opts.Location
+	if loc == nil {
+		loc = time.UTC
+	}
 	limit := opts.Limit
 	if limit == 0 {
 		limit = 20
@@ -152,7 +156,7 @@ Tips:
 	// overflow note counts every entry, and so the slice below is always in range.
 	showCount := max(0, min(limit, len(entries)))
 	for _, entry := range entries[:showCount] {
-		ts := entry.LastChangedTime().Format("2006-01-02 15:04")
+		ts := entry.LastChangedTime().In(loc).Format("2006-01-02 15:04")
 		if opts.Verbose {
 			if attrs := formatHistoryAttributes(entry.Attributes); attrs != "" {
 				parts = append(parts, fmt.Sprintf("%s → %s (%s)", ts, entry.State, attrs))
@@ -245,6 +249,10 @@ func (f *NaturalFormatter) formatEntityNL(entity homeassistant.Entity, includeTi
 	state := entity.State
 
 	var details string
+	if isStateMissing(state) {
+		// Never reaches the domain wording, which reads every state but "on" as off or closed.
+		domain = ""
+	}
 	switch domain {
 	case domainLight:
 		details = f.formatLightDetails(entity)
@@ -277,6 +285,11 @@ func (f *NaturalFormatter) formatEntityNL(entity homeassistant.Entity, includeTi
 	}
 
 	return result
+}
+
+// isStateMissing reports whether state means that Home Assistant has no value for the entity.
+func isStateMissing(state string) bool {
+	return state == stateUnavailable || state == stateUnknown
 }
 
 // formatLightDetails formats light-specific attributes.
@@ -450,14 +463,11 @@ func (f *NaturalFormatter) buildEntitiesSummary(entities []homeassistant.Entity)
 
 	// Count by domain
 	domains := make(map[string]int)
-	unavailable := 0
 	for _, e := range entities {
-		domain := ExtractDomain(e.EntityID)
-		domains[domain]++
-		if e.State == "unavailable" || e.State == stateUnknown {
-			unavailable++
-		}
+		domains[ExtractDomain(e.EntityID)]++
 	}
+	unavailable := countState(entities, stateUnavailable)
+	unknown := countState(entities, stateUnknown)
 
 	// Build summary
 	var parts []string
@@ -479,12 +489,43 @@ func (f *NaturalFormatter) buildEntitiesSummary(entities []homeassistant.Entity)
 		parts = append(parts, strings.Join(domainParts, ", "))
 	}
 
-	// Unavailable warning
+	// Only unavailable is a warning: unknown is normal for e.g. a new input_text or a notify entity.
 	if unavailable > 0 {
 		parts = append(parts, fmt.Sprintf("Warning: %d entities unavailable.", unavailable))
 	}
+	if unknown > 0 {
+		parts = append(parts, fmt.Sprintf("Unknown state: %d entities.", unknown))
+	}
 
 	return strings.Join(parts, " ")
+}
+
+// countState counts the entities whose state is exactly state.
+func countState(entities []homeassistant.Entity, state string) int {
+	n := 0
+	for _, e := range entities {
+		if e.State == state {
+			n++
+		}
+	}
+	return n
+}
+
+// onOffGroupHeader is the header of a light, switch or input_boolean group. The unavailable
+// and unknown counts appear only when there are any.
+func onOffGroupHeader(domain string, entities []homeassistant.Entity) string {
+	on := countState(entities, stateOn)
+	unavailable := countState(entities, stateUnavailable)
+	unknown := countState(entities, stateUnknown)
+
+	header := fmt.Sprintf("**%s** (%d on, %d off", domain, on, len(entities)-on-unavailable-unknown)
+	if unavailable > 0 {
+		header += fmt.Sprintf(", %d unavailable", unavailable)
+	}
+	if unknown > 0 {
+		header += fmt.Sprintf(", %d unknown", unknown)
+	}
+	return header + ")"
 }
 
 // formatEntitiesByDomain groups entities by domain and formats them.
@@ -521,14 +562,7 @@ func (f *NaturalFormatter) formatDomainGroup(domain string, entities []homeassis
 
 	// For lights/switches, show on/off count
 	if domain == domainLight || domain == "switch" || domain == "input_boolean" {
-		onCount := 0
-		for _, e := range entities {
-			if e.State == "on" {
-				onCount++
-			}
-		}
-		offCount := len(entities) - onCount
-		header = fmt.Sprintf("**%s** (%d on, %d off)", domain, onCount, offCount)
+		header = onOffGroupHeader(domain, entities)
 	}
 
 	parts = append(parts, header)

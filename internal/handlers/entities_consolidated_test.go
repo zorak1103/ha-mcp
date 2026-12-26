@@ -663,7 +663,7 @@ func TestHandleHistory_SingleEntityOutputPinned(t *testing.T) {
 			{EntityID: "sensor.temp", State: "21.0", LastChanged: lc2, LastUpdated: lc2},
 		},
 	}
-	minute := func(ts int64) string { return time.Unix(ts, 0).Format("2006-01-02 15:04") }
+	minute := func(ts int64) string { return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04") }
 	rfc := func(ts int64) string { return time.Unix(ts, 0).Format(time.RFC3339) }
 
 	tests := []struct {
@@ -675,14 +675,14 @@ func TestHandleHistory_SingleEntityOutputPinned(t *testing.T) {
 		{
 			name: "natural",
 			args: map[string]any{"format": "natural"},
-			want: "History for Living Room Temp: 2 state changes.\n" +
+			want: "Times in UTC.\n\nHistory for Living Room Temp: 2 state changes.\n" +
 				minute(lc1) + " → 20.5\n" +
 				minute(lc2) + " → 21.0",
 		},
 		{
 			name: "natural verbose",
 			args: map[string]any{"format": "natural", "verbose": true},
-			want: "History for Living Room Temp: 2 state changes.\n" +
+			want: "Times in UTC.\n\nHistory for Living Room Temp: 2 state changes.\n" +
 				minute(lc1) + " → 20.5 (unit_of_measurement=°C)\n" +
 				minute(lc2) + " → 21.0",
 		},

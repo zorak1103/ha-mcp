@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
@@ -71,7 +73,7 @@ func renderHistory(
 
 	sections := buildHistorySections(ctx, client, history, params)
 	if params.format == formatter.FormatNatural {
-		return formatHistorySectionsNatural(ctx, sections, params)
+		return formatHistorySectionsNatural(ctx, client, sections, params)
 	}
 	return formatHistorySectionsJSON(sections, params)
 }
@@ -97,25 +99,33 @@ func buildHistorySections(
 	return sections
 }
 
-// formatHistorySectionsNatural renders each entity with the natural formatter, separated by a blank line.
-func formatHistorySectionsNatural(ctx context.Context, sections []historySection, params *historyParams) (string, error) {
+// formatHistorySectionsNatural renders each entity with the natural formatter, separated by a
+// blank line. A first line names the time zone, unless no section shows a timestamp.
+func formatHistorySectionsNatural(ctx context.Context, client homeassistant.Client, sections []historySection, params *historyParams) (string, error) {
+	header, loc := "", time.UTC
+	if slices.ContainsFunc(sections, func(s historySection) bool { return len(s.result.entries) > 0 }) {
+		loc = displayLocation(ctx, client)
+		header = naturalTimesHeader(loc)
+	}
+
 	parts := make([]string, 0, len(sections))
 	for _, section := range sections {
-		part, err := formatHistorySectionNatural(ctx, section, params)
+		part, err := formatHistorySectionNatural(ctx, section, params, loc)
 		if err != nil {
 			return "", err
 		}
 		parts = append(parts, part)
 	}
-	return strings.Join(parts, "\n\n"), nil
+	return header + strings.Join(parts, "\n\n"), nil
 }
 
 // formatHistorySectionNatural formats one entity's history using the natural language formatter.
-func formatHistorySectionNatural(ctx context.Context, section historySection, params *historyParams) (string, error) {
+func formatHistorySectionNatural(ctx context.Context, section historySection, params *historyParams, loc *time.Location) (string, error) {
 	opts := formatter.HistoryOptions{
 		Verbose:      params.verbose,
 		Limit:        params.limit,
 		EntityExists: section.exists,
+		Location:     loc,
 	}
 	if opts.Limit == 0 {
 		opts.Limit = 20 // Default limit for natural language history output

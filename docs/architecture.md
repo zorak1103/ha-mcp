@@ -167,6 +167,7 @@ ha-mcp/
 │   │   ├── templates.go         # Template rendering handler
 │   │   ├── logbook.go           # Logbook access handler (entries/correlation modes)
 │   │   ├── logbook_correlation.go # Logbook correlation analysis
+│   │   ├── display_timezone.go # Instance time zone for natural timestamps
 │   │   ├── system_log.go        # System log handler (manage_system_log: list/clear)
 │   │   ├── statistics.go        # Recorder statistics handler (manage_statistics: list/validate/clear)
 │   │   ├── config.go            # Configuration validation handler

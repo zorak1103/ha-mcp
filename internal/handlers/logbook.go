@@ -58,11 +58,11 @@ func (h *LogbookHandlers) getLogbookTool() mcp.Tool {
 				},
 				"start_time": {
 					Type:        "string",
-					Description: "Start time in ISO 8601 format (e.g., '2024-01-15T10:00:00'). Default: 24 hours ago",
+					Description: "Start time in ISO 8601 format with offset (e.g., '2024-01-15T10:00:00+01:00'); without an offset it is read as UTC. Default: 24 hours ago",
 				},
 				"end_time": {
 					Type:        "string",
-					Description: "End time in ISO 8601 format. Default: now",
+					Description: "End time in ISO 8601 format, read like start_time. Default: now",
 				},
 				attrEntityID: {
 					Type:        "string",
@@ -246,7 +246,8 @@ func (h *LogbookHandlers) handleEntriesMode(
 		}, nil
 	}
 
-	output, err := renderLogbookPage(ctx, entries, paginationParams, args, startTime, endTime)
+	timeRange := formatTimeRange(startTime, endTime, displayLocation(ctx, client))
+	output, err := renderLogbookPage(ctx, entries, paginationParams, args, timeRange)
 	if err != nil {
 		return &mcp.ToolsCallResult{
 			Content: []mcp.ContentBlock{
@@ -271,14 +272,14 @@ func renderLogbookPage(
 	entries []homeassistant.LogbookEntry,
 	params PaginationParams,
 	args map[string]any,
-	startTime, endTime time.Time,
+	timeRange string,
 ) ([]byte, error) {
 	budget := 0
 	if getString(args, "format") == formatJSON {
 		budget = mcp.JSONResponseBudgetFromContext(ctx)
 	}
 	render := func(page PaginatedResponse[homeassistant.LogbookEntry]) ([]byte, error) {
-		output, err := buildLogbookResponsePaginated(page, startTime, endTime)
+		output, err := buildLogbookResponsePaginated(page, timeRange)
 		return []byte(output), err
 	}
 	_, output, err := ApplyBudgetedPagination(entries, params, budget, render)
@@ -307,7 +308,7 @@ type paginatedLogbookResponse struct {
 }
 
 // buildLogbookResponsePaginated builds the response from paginated logbook entries.
-func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.LogbookEntry], startTime, endTime time.Time) (string, error) {
+func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.LogbookEntry], timeRange string) (string, error) {
 	compactEntries := make([]logbookCompactEntry, 0, len(paginated.Items))
 	for _, entry := range paginated.Items {
 		compactEntries = append(compactEntries, logbookCompactEntry{
@@ -326,7 +327,7 @@ func buildLogbookResponsePaginated(paginated PaginatedResponse[homeassistant.Log
 
 	response := paginatedLogbookResponse{
 		EntryCount: paginated.Pagination.Count,
-		TimeRange:  fmt.Sprintf("%s to %s", startTime.Format("2006-01-02 15:04"), endTime.Format("2006-01-02 15:04")),
+		TimeRange:  timeRange,
 		Entries:    compactEntries,
 		Pagination: paginationMeta,
 	}

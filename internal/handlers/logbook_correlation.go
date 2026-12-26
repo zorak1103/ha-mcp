@@ -74,8 +74,9 @@ func (h *LogbookHandlers) handleCorrelation(
 
 	// Build and format report; partial fetch failures are reported as a second block
 	// so a format=json first block stays valid JSON.
-	report := buildCorrelationReport(entityIDs, startTime, endTime, allEntries, correlations)
-	res := formatCorrelationOutput(report, args)
+	loc := displayLocation(ctx, client)
+	report := buildCorrelationReport(entityIDs, formatTimeRange(startTime, endTime, loc), allEntries, correlations)
+	res := formatCorrelationOutput(report, args, loc)
 	return appendResultWarning(res, formatScanFailureWarning(failed)), nil
 }
 
@@ -125,17 +126,13 @@ func fetchLogbookEntriesForCorrelation(
 // buildCorrelationReport creates the correlation report structure.
 func buildCorrelationReport(
 	entityIDs []string,
-	startTime, endTime time.Time,
+	timeRange string,
 	allEntries []correlationEntry,
 	correlations []CorrelationGroup,
 ) CorrelationReport {
-	timeRangeStr := fmt.Sprintf("%s to %s",
-		startTime.Format("2006-01-02 15:04"),
-		endTime.Format("2006-01-02 15:04"))
-
 	report := CorrelationReport{
 		EntityIDs:    entityIDs,
-		TimeRange:    timeRangeStr,
+		TimeRange:    timeRange,
 		TotalEvents:  len(allEntries),
 		Correlations: correlations,
 	}
@@ -145,8 +142,9 @@ func buildCorrelationReport(
 	return report
 }
 
-// formatCorrelationOutput formats the correlation report based on format parameter.
-func formatCorrelationOutput(report CorrelationReport, args map[string]any) *mcp.ToolsCallResult {
+// formatCorrelationOutput formats the correlation report based on format parameter; loc is the
+// zone of the natural timestamps.
+func formatCorrelationOutput(report CorrelationReport, args map[string]any, loc *time.Location) *mcp.ToolsCallResult {
 	formatStr := getString(args, "format")
 	format := formatter.ParseFormat(formatStr)
 
@@ -158,7 +156,7 @@ func formatCorrelationOutput(report CorrelationReport, args map[string]any) *mcp
 		}
 		output = string(data)
 	} else {
-		output = formatCorrelationNatural(report)
+		output = formatCorrelationNatural(report, loc)
 	}
 
 	return successResult(output)
@@ -259,8 +257,9 @@ func buildGroup(entries []correlationEntry, groupStartTime time.Time) Correlatio
 	}
 }
 
-// formatCorrelationNatural formats correlation report in natural language.
-func formatCorrelationNatural(report CorrelationReport) string {
+// formatCorrelationNatural formats correlation report in natural language. Group times are in
+// loc, the zone the "Time Range" line names.
+func formatCorrelationNatural(report CorrelationReport, loc *time.Location) string {
 	var result strings.Builder
 
 	fmt.Fprintf(&result, "Logbook Correlation Analysis\n\n")
@@ -281,7 +280,7 @@ func formatCorrelationNatural(report CorrelationReport) string {
 	result.WriteString("Correlations (events within time window):\n\n")
 	for i, group := range report.Correlations {
 		groupTime, _ := parseTimeString(group.Timestamp)
-		fmt.Fprintf(&result, "%d. %s\n", i+1, groupTime.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(&result, "%d. %s\n", i+1, groupTime.In(loc).Format("2006-01-02 15:04:05"))
 
 		for _, event := range group.Events {
 			if event.DelayMs == 0 {

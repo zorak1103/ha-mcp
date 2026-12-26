@@ -896,3 +896,107 @@ func TestNaturalFormatter_FormatEntities_VerboseIncludesTimestamp(t *testing.T) 
 		t.Errorf("FormatEntities(CompactList=true) = %q, expected no timestamp suffix", compactResult)
 	}
 }
+
+// TestNaturalFormatter_UnavailableAndUnknownShownVerbatim pins that unavailable and unknown
+// are never reworded into a normal state such as off, closed or no motion (#479).
+func TestNaturalFormatter_UnavailableAndUnknownShownVerbatim(t *testing.T) {
+	t.Parallel()
+
+	entities := []struct {
+		id    string
+		attrs map[string]any
+	}{
+		{id: "light.a"},
+		{id: "switch.a"},
+		{id: "input_boolean.a"},
+		{id: "binary_sensor.motion", attrs: map[string]any{"device_class": "motion"}},
+		{id: "binary_sensor.door", attrs: map[string]any{"device_class": "door"}},
+		{id: "binary_sensor.window", attrs: map[string]any{"device_class": "window"}},
+		{id: "binary_sensor.occupancy", attrs: map[string]any{"device_class": "occupancy"}},
+		{id: "binary_sensor.presence", attrs: map[string]any{"device_class": "presence"}},
+		{id: "binary_sensor.connectivity", attrs: map[string]any{"device_class": "connectivity"}},
+		{id: "binary_sensor.battery", attrs: map[string]any{"device_class": "battery"}},
+		{id: "sensor.a", attrs: map[string]any{"unit_of_measurement": "°C"}},
+		{id: "climate.a", attrs: map[string]any{"temperature": 21.0}},
+		{id: "cover.a", attrs: map[string]any{"current_position": 50}},
+		{id: "media_player.a", attrs: map[string]any{"media_title": "Song"}},
+		{id: "update.a", attrs: map[string]any{"in_progress": true}},
+		{id: "fan.a"},
+	}
+
+	f := NewNaturalFormatter()
+	for _, state := range []string{"unavailable", "unknown"} {
+		for _, e := range entities {
+			t.Run(e.id+" "+state, func(t *testing.T) {
+				t.Parallel()
+
+				got, err := f.FormatEntity(context.Background(), homeassistant.Entity{EntityID: e.id, State: state, Attributes: e.attrs})
+				if err != nil {
+					t.Fatalf("FormatEntity() error = %v", err)
+				}
+				if !strings.HasSuffix(got, " is "+state) {
+					t.Errorf("FormatEntity() = %q, want suffix %q", got, " is "+state)
+				}
+			})
+		}
+	}
+}
+
+// TestNaturalFormatter_SummaryCountsUnknownSeparately pins that unknown entities are not
+// reported as unavailable in the list summary (#479).
+func TestNaturalFormatter_SummaryCountsUnknownSeparately(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		states []string
+		want   string
+	}{
+		{name: "neither", states: []string{"on"}, want: "1 entities total. light: 1"},
+		{name: "unavailable only", states: []string{"on", "unavailable"}, want: "2 entities total. light: 2 Warning: 1 entities unavailable."},
+		{name: "unknown only", states: []string{"on", "unknown"}, want: "2 entities total. light: 2 Unknown state: 1 entities."},
+		{
+			name:   "both",
+			states: []string{"unavailable", "unknown", "unknown"},
+			want:   "3 entities total. light: 3 Warning: 1 entities unavailable. Unknown state: 2 entities.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			entities := make([]homeassistant.Entity, 0, len(tt.states))
+			for _, state := range tt.states {
+				entities = append(entities, homeassistant.Entity{EntityID: "light.a", State: state})
+			}
+			got, err := NewNaturalFormatter().FormatEntities(context.Background(), entities, EntityListOptions{IncludeSummary: true})
+			if err != nil {
+				t.Fatalf("FormatEntities() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("FormatEntities() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestNaturalFormatter_DomainGroupHeaderCountsUnreachable pins that the on/off counts of a
+// domain group header do not include unavailable or unknown entities (#479).
+func TestNaturalFormatter_DomainGroupHeaderCountsUnreachable(t *testing.T) {
+	t.Parallel()
+
+	entities := []homeassistant.Entity{
+		{EntityID: "switch.a", State: "on"},
+		{EntityID: "switch.b", State: "off"},
+		{EntityID: "switch.c", State: "unavailable"},
+		{EntityID: "switch.d", State: "unavailable"},
+		{EntityID: "switch.e", State: "unknown"},
+	}
+	got, err := NewNaturalFormatter().FormatEntities(context.Background(), entities, EntityListOptions{GroupByDomain: true})
+	if err != nil {
+		t.Fatalf("FormatEntities() error = %v", err)
+	}
+	if want := "**switch** (1 on, 1 off, 2 unavailable, 1 unknown)"; !strings.Contains(got, want) {
+		t.Errorf("FormatEntities() = %q, want header %q", got, want)
+	}
+}
