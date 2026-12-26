@@ -158,7 +158,7 @@ logging:
 	}
 }
 
-func TestLoadForDisplay(t *testing.T) {
+func TestLoadUnvalidated(t *testing.T) {
 	tests := []struct {
 		name       string
 		configFile string
@@ -193,22 +193,22 @@ func TestLoadForDisplay(t *testing.T) {
 				t.Setenv(k, v)
 			}
 
-			cfg, err := LoadForDisplay(tt.configFile)
+			cfg, err := LoadUnvalidated(tt.configFile)
 
 			if tt.wantErr {
 				if err == nil {
-					t.Errorf("LoadForDisplay() error = nil, wantErr = true")
+					t.Errorf("LoadUnvalidated() error = nil, wantErr = true")
 				}
 				return
 			}
 
 			if err != nil {
-				t.Errorf("LoadForDisplay() unexpected error = %v", err)
+				t.Errorf("LoadUnvalidated() unexpected error = %v", err)
 				return
 			}
 
 			if cfg == nil {
-				t.Errorf("LoadForDisplay() returned nil config without error")
+				t.Errorf("LoadUnvalidated() returned nil config without error")
 			}
 		})
 	}

@@ -85,7 +85,7 @@ func (a *App) applyFlagOverrides(cfg *config.Config) {
 	if a.haToken != "" {
 		cfg.HomeAssistant.Token = a.haToken
 	}
-	if a.port != 0 {
+	if a.port != 0 || a.portFlagSet() {
 		cfg.Server.Port = a.port
 	}
 	if a.host != "" {
@@ -93,6 +93,39 @@ func (a *App) applyFlagOverrides(cfg *config.Config) {
 	}
 	if a.readOnly {
 		cfg.Server.ReadOnly = true
+	}
+}
+
+// portFlagSet reports whether --port was given, so that an explicit 0 reaches validation instead of
+// being taken for an omitted flag.
+func (a *App) portFlagSet() bool {
+	return a.rootCmd != nil && a.rootCmd.PersistentFlags().Changed("port")
+}
+
+// loadConfig loads the effective configuration, including CLI flags, without validating it.
+func (a *App) loadConfig() (*config.Config, error) {
+	cfg, err := config.LoadUnvalidated(a.cfgFile)
+	if err != nil {
+		return nil, fmt.Errorf("loading configuration: %w", err)
+	}
+	a.applyFlagOverrides(cfg)
+	return cfg, nil
+}
+
+// validateConfig runs every configuration check that decides whether the server starts. Startup and
+// `ha-mcp config` share it, so add new checks here. Call it after the flag overrides are applied.
+func validateConfig(cfg *config.Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	return mcp.ValidateFilterConfig(toolFilterConfig(cfg))
+}
+
+// toolFilterConfig converts the configured tool filter for the mcp package.
+func toolFilterConfig(cfg *config.Config) mcp.ToolFilterConfig {
+	return mcp.ToolFilterConfig{
+		Whitelist: cfg.Server.ToolFilter.Whitelist,
+		Blacklist: cfg.Server.ToolFilter.Blacklist,
 	}
 }
 
@@ -190,18 +223,17 @@ func (a *App) writeConfigFile(cmd *cobra.Command, filename string, content []byt
 
 // runConfig loads and displays the effective configuration with masked sensitive data.
 func (a *App) runConfig(cmd *cobra.Command, _ []string) error {
-	// Load configuration without validation (allow missing token for display)
-	cfg, err := config.LoadForDisplay(a.cfgFile)
+	cfg, err := a.loadConfig()
 	if err != nil {
-		return fmt.Errorf("loading configuration: %w", err)
+		return err
 	}
-	a.applyFlagOverrides(cfg)
 
 	for _, file := range ignoredConfigFiles(a.cfgFile) {
 		cmd.PrintErrf("Warning: %s is not loaded, its settings have no effect. Use --config %s to load it, or delete it if you don't need it.\n", file, file)
 	}
 
-	if err := cfg.Validate(); err != nil {
+	// Only a warning: an invalid configuration must still be displayed.
+	if err := validateConfig(cfg); err != nil {
 		cmd.PrintErrf("Warning: the server will not start with this configuration: %v\n", err)
 	}
 
@@ -270,11 +302,13 @@ func main() {
 
 // run executes the main server logic.
 func (a *App) run(_ *cobra.Command, _ []string) error {
-	cfg, err := config.Load(a.cfgFile)
+	cfg, err := a.loadConfig()
 	if err != nil {
-		return fmt.Errorf("loading configuration: %w", err)
+		return err
 	}
-	a.applyFlagOverrides(cfg)
+	if err = validateConfig(cfg); err != nil {
+		return fmt.Errorf("invalid configuration: %w\n\nfix your config and restart, or run 'ha-mcp config' to inspect the effective configuration", err)
+	}
 
 	logger := a.setupLogger(cfg)
 	ctx, cancel := a.setupGracefulShutdown(logger)
@@ -303,10 +337,7 @@ func (a *App) run(_ *cobra.Command, _ []string) error {
 		logger.Info("No default token configured - clients must provide Authorization header")
 	}
 
-	mcpServer, err := a.initMCPServer(clientPool, defaultClient, cfg, logger)
-	if err != nil {
-		return fmt.Errorf("initializing MCP server: %w", err)
-	}
+	mcpServer := a.initMCPServer(clientPool, defaultClient, cfg, logger)
 	a.startMCPServer(mcpServer, logger, cancel)
 
 	<-ctx.Done()
@@ -395,13 +426,13 @@ func (a *App) closeHomeAssistantClient(client homeassistant.Client, logger *logg
 }
 
 // initMCPServer creates and configures the MCP server with all registered tools.
-// Returns an error if the tool filter config references non-existent tools or actions.
+// cfg must have passed validateConfig, which rejects unknown tool filter entries.
 func (a *App) initMCPServer(
 	clientPool *homeassistant.ClientPool,
 	defaultClient homeassistant.Client,
 	cfg *config.Config,
 	logger *logging.Logger,
-) (*mcp.Server, error) {
+) *mcp.Server {
 	registry := mcp.NewRegistry()
 	handlers.RegisterAllTools(registry)
 	handlers.RegisterAllResources(registry)
@@ -410,15 +441,7 @@ func (a *App) initMCPServer(
 	logger.Info("Registered MCP resources", "count", registry.ResourceCount())
 	registry.LogRegisteredTools(logger)
 
-	filterCfg := mcp.ToolFilterConfig{
-		Whitelist: cfg.Server.ToolFilter.Whitelist,
-		Blacklist: cfg.Server.ToolFilter.Blacklist,
-	}
-	if err := mcp.ValidateFilterConfig(filterCfg); err != nil {
-		return nil, err
-	}
-
-	filter := mcp.NewToolFilterEngine(filterCfg, cfg.Server.ReadOnly)
+	filter := mcp.NewToolFilterEngine(toolFilterConfig(cfg), cfg.Server.ReadOnly)
 
 	if filter.IsEnabled() {
 		removed := filter.ApplyToRegistry(registry)
@@ -439,7 +462,7 @@ func (a *App) initMCPServer(
 	})
 	server.SetMaxJSONResponseBytes(cfg.Server.MaxJSONResponseBytes)
 
-	return server, nil
+	return server
 }
 
 // startMCPServer starts the MCP server in a goroutine.
