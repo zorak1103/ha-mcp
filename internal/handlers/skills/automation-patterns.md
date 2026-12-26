@@ -91,7 +91,7 @@ Fix: pass `automation_id` explicitly:
 
 ## Trigger shapes
 
-Legacy trigger types (`state`, `numeric_state`, `time`, ...) take flat keys; purpose-specific triggers (e.g. `power.crossed_threshold`) take `trigger`/`target`/`options`. `action=get` returns the stored shape, so write the shape that matches each trigger's type, not the neighbor you copied from. A legacy trigger with `options` or `target` fails with `not a valid option at 'options'` (or `'target'`); use flat keys instead.
+Legacy trigger types (`state`, `numeric_state`, `time`, ...) take flat keys; purpose-specific triggers (e.g. `power.crossed_threshold`) take `trigger`/`target`/`options`. `action=get` returns the stored shape, so write the shape that matches each trigger's type, not the neighbor you copied from. A legacy trigger with `options` or `target` fails with `not a valid option at 'triggers[N].options'` (or `'triggers[N].target'`; older Home Assistant versions report the bare key `'options'`/`'target'`); use flat keys instead.
 
 Legacy shape, "state to on for 15 minutes":
 

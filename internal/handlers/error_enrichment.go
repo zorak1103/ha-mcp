@@ -1,16 +1,26 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
 
-// configErrorHint maps a substring found in HA 400-error bodies to an actionable suggestion.
+// configErrorHint maps HA 400-error bodies to an actionable suggestion. A body
+// matches when it contains pattern or matches re; an unset matcher never matches.
+// Both see the lowercased primary error text.
 type configErrorHint struct {
 	pattern    string
+	re         *regexp.Regexp
 	suggestion string
+}
+
+func (h configErrorHint) matches(body string) bool {
+	return (h.pattern != "" && strings.Contains(body, h.pattern)) ||
+		(h.re != nil && h.re.MatchString(body))
 }
 
 // enrichConfigError appends an actionable hint when HA returns a 400 validation
@@ -21,13 +31,30 @@ func enrichConfigError(msg string, err error, hints []configErrorHint) string {
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != 400 {
 		return msg
 	}
-	body := strings.ToLower(apiErr.Message)
+	body := strings.ToLower(primaryErrorText(apiErr.Message))
 	for _, hint := range hints {
-		if strings.Contains(body, hint.pattern) {
+		if hint.matches(body) {
 			return msg + "\n\nHint: " + hint.suggestion
 		}
 	}
 	return msg
+}
+
+// primaryErrorText returns the "message" field of the JSON object in an HA error body.
+// HA 2026.12 also lists secondary errors in "errors", which must not pick the hint.
+// Returns the whole body when it holds no decodable message.
+func primaryErrorText(body string) string {
+	start := strings.Index(body, "{")
+	if start < 0 {
+		return body
+	}
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(body[start:]), &payload); err != nil || payload.Message == "" {
+		return body
+	}
+	return payload.Message
 }
 
 //nolint:gochecknoglobals // static lookup tables for error enrichment
@@ -43,7 +70,28 @@ const templateSyntaxErrorHint = "Jinja2 template syntax error. \"unexpected '}'\
 	"{% set empty = days in ['unknown','unavailable',''] %}{{ empty }}. " +
 	"The data[...] path shown in the error above identifies which template failed."
 
-// legacyTriggerShapeHint explains HA's "not a valid option at 'options'"/"'target'"
+// HA (seen on 2026.12) reports an unknown key as "not a valid option at '<path>'", with
+// an optional ", did you mean 'x'?" before the path; older versions say "extra keys not
+// allowed".
+var (
+	unknownKeyRe = regexp.MustCompile(`not a valid option[^"]* at '`)
+
+	// sunWhichKeyRe matches an unknown key named 'which' at any path.
+	sunWhichKeyRe = regexp.MustCompile(`not a valid option[^"]* at '(?:[^']*\.)?which'`)
+
+	// legacyTriggerShapeRe matches options/target directly on a trigger (top level or in a
+	// wait_for_trigger at any depth), or as the bare key older versions report. Other
+	// paths, such as an action's target, must not match.
+	legacyTriggerShapeRe = regexp.MustCompile(
+		`not a valid option[^"]* at '(?:(?:triggers?|(?:[^']*\.)?wait_for_trigger)(?:\[\d+\])?\.)?(?:options|target)'`)
+
+	// waitTriggerShapeRe is the script variant: scripts have triggers only in
+	// wait_for_trigger, so a bare options/target must keep the script hint.
+	waitTriggerShapeRe = regexp.MustCompile(
+		`not a valid option[^"]* at '(?:[^']*\.)?wait_for_trigger(?:\[\d+\])?\.(?:options|target)'`)
+)
+
+// legacyTriggerShapeHint explains HA's "not a valid option at 'triggers[N].options'" (or ".target'")
 // rejection of a legacy trigger written in the purpose-specific shape.
 const legacyTriggerShapeHint = "If this is a legacy trigger type (state, numeric_state, time, ...), it takes flat keys, " +
 	"not the purpose-specific shape. Move the contents of options to the trigger's top level, e.g. \"for\", " +
@@ -52,22 +100,19 @@ const legacyTriggerShapeHint = "If this is a legacy trigger type (state, numeric
 
 var automationErrorHints = []configErrorHint{
 	{
-		// Must precede "extra keys not allowed": a message may carry both, and this one names the real fix.
-		pattern:    "not a valid option at 'options'",
+		// Must precede the generic unknown-key entry, which matches the same messages.
+		re:         legacyTriggerShapeRe,
 		suggestion: legacyTriggerShapeHint,
 	},
 	{
-		// HA words a misplaced target the same way, at 'target'.
-		pattern:    "not a valid option at 'target'",
-		suggestion: legacyTriggerShapeHint,
-	},
-	{
-		// Specific match before the generic "extra keys not allowed" catch-all.
+		// Specific match before the generic unknown-key entry.
 		pattern:    "data['which']",
+		re:         sunWhichKeyRe,
 		suggestion: "'which' is not a valid key for the sun condition. Use: {\"condition\": \"state\", \"entity_id\": \"sun.sun\", \"state\": \"above_horizon\"} or \"below_horizon\" instead.",
 	},
 	{
 		pattern:    "extra keys not allowed",
+		re:         unknownKeyRe,
 		suggestion: "The config contains an unrecognized key. Common mistakes: (1) 'sun' condition does not exist — use {\"condition\": \"state\", \"entity_id\": \"sun.sun\", \"state\": \"above_horizon\"} instead. (2) Check that trigger/condition/action keys match the HA schema for that type.",
 	},
 	{
@@ -95,7 +140,13 @@ var automationErrorHints = []configErrorHint{
 
 var scriptErrorHints = []configErrorHint{
 	{
+		// Must precede the generic unknown-key entry, which matches the same messages.
+		re:         waitTriggerShapeRe,
+		suggestion: legacyTriggerShapeHint,
+	},
+	{
 		pattern:    "extra keys not allowed",
+		re:         unknownKeyRe,
 		suggestion: "The script config contains an unrecognized key. Script actions use the 'action' key (not 'service'). Check that all sequence step keys match the HA schema.",
 	},
 	{
@@ -116,6 +167,7 @@ var scriptErrorHints = []configErrorHint{
 var sceneErrorHints = []configErrorHint{
 	{
 		pattern:    "extra keys not allowed",
+		re:         unknownKeyRe,
 		suggestion: "The scene config contains an unrecognized key. Entity entries use 'state' and attribute keys only — remove any unknown fields.",
 	},
 	{

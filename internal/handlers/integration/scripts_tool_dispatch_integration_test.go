@@ -128,6 +128,34 @@ func (s *ScriptToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {
 	s.NotContains(text, "more)")
 }
 
+// TestCreateLegacyWaitTriggerWithOptionsGivesHint pins that a legacy trigger written with the
+// purpose-specific options/target wrapper in a wait_for_trigger step is rejected with the
+// flat-keys hint, as for automations.
+func (s *ScriptToolDispatchTestSuite) TestCreateLegacyWaitTriggerWithOptionsGivesHint() {
+	entityID := BuildEntityID("input_button", GenerateTestID("script_wait"))
+
+	triggers := map[string]map[string]any{
+		"options": {"trigger": "state", "entity_id": entityID, "options": map[string]any{"for": "00:15:00"}},
+		"target":  {"trigger": "state", "target": map[string]any{"entity_id": entityID}},
+	}
+	for name, trigger := range triggers {
+		scriptID := GenerateTestID("script_wait_" + name)
+		s.RegisterCleanup(func() {
+			_ = s.Client().DeleteScript(s.Context(), scriptID)
+		})
+
+		result := s.CallTool("manage_script", map[string]any{
+			"action":    "create",
+			"script_id": scriptID,
+			"alias":     scriptID,
+			"sequence":  []any{map[string]any{"wait_for_trigger": []any{trigger}}},
+		})
+		s.Require().True(result.IsError, "legacy wait_for_trigger with %s must be rejected", name)
+		s.Contains(resultText(result), "wait_for_trigger[0]."+name)
+		s.Contains(resultText(result), "flat keys")
+	}
+}
+
 // testScriptBlueprintYAML is a minimal script blueprint with one input.
 const testScriptBlueprintYAML = `blueprint:
   name: %s

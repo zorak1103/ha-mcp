@@ -186,7 +186,8 @@ Intent "fire after 15 minutes below 2 W". Copy `options` keys from an existing t
 ```
 
 Rule: match the shape of the trigger type you are writing, not the neighbor you copied from. Adding
-`options` or `target` to a legacy trigger fails with `not a valid option at 'options'` (or `'target'`).
+`options` or `target` to a legacy trigger fails with `not a valid option at 'triggers[N].options'`
+(or `'triggers[N].target'`; older Home Assistant versions report the bare key `'options'`/`'target'`).
 Fix: move the contents of `options` (e.g. `for`) and the `entity_id` from `target` to the trigger's top level.
 The tool appends a hint to this error.
 
