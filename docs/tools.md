@@ -290,11 +290,15 @@ Correlation groups need events from at least 2 distinct entities, so correlation
 | `manage_trace`     | View automation and script execution traces (actions: list, get, debug; format: natural/json). `list`, `get` and `debug` take `automation_id` (entity id, object id or config id, no alias; an unknown id is an error naming close alias matches) or `entity_id`; `list` then filters to that item, and `debug` takes only automations. `automation_id` and `entity_id` together are accepted when they name the same automation (e.g. a config id and its real entity id), otherwise refused naming what each resolved to. `get` derives `domain` from the prefix (an explicit `domain` must agree) and defaults `run_id` to the newest run — the natural output then starts with `Run ID: <id> (latest)` and json adds `selected_run_id`. Arguments an action does not read (`run_id` outside get, `hours` outside debug, `wait` outside list, `domain` on debug) are rejected. `list` supports optional `wait=true` to poll until traces appear — useful immediately after triggering an automation (HA records traces asynchronously). If `entity_id` can't be resolved to HA's internal trace key (`list`/`get`), the response carries a distinct warning instead of the generic "not available yet" message, since retrying or `wait=true` won't help in that case. |
 | `manage_blueprint` | Manage blueprints for automations and scripts (actions: list, import; format: natural/json). `import` requires an `https://` URL pointing to a public host — non-https schemes, private/loopback IPs, and link-local addresses (e.g. `169.254.x.x`) are rejected. |
 
+The logbook section of the natural `manage_trace` `debug` report shows date and time in the Home Assistant instance's time zone, which it names once (`Times in Europe/Berlin.`). `format=json` keeps the raw times.
+
 ### Update Tools
 
 | Tool            | Description                                                                                                                                                                                                                             |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `manage_update` | Manage system and add-on updates (actions: list, release_notes, install, skip; pending_only filter; format: natural/json); an install that outlasts the 27 s tool-call budget answers "still running" with the update entity's progress |
+
+Natural `list` output says `Up to date` only for an update entity in state `off`; `unavailable` and `unknown` are shown as they are. With `pending_only=true` it counts the entities in those two states in a closing note, since a pending update could be missing there; `format=json` stays the plain list.
 
 ### Todo Tools
 

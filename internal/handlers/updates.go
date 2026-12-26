@@ -115,11 +115,15 @@ func (h *UpdateHandlers) handleListUpdates(ctx context.Context, client homeassis
 
 	// Apply pending_only filter if requested
 	pendingOnly, _ := args["pending_only"].(bool)
+	notKnown := 0 // entities pending_only leaves out although they may have a pending update
 	if pendingOnly {
 		var pending []homeassistant.Entity
 		for _, update := range updates {
-			if update.State == "on" {
+			switch update.State {
+			case "on":
 				pending = append(pending, update)
+			case stateUnavailable, stateUnknown:
+				notKnown++
 			}
 		}
 		updates = pending
@@ -135,7 +139,11 @@ func (h *UpdateHandlers) handleListUpdates(ctx context.Context, client homeassis
 	}
 
 	// Natural format
-	return successResult(h.formatUpdatesNatural(updates)), nil
+	text := h.formatUpdatesNatural(updates)
+	if notKnown > 0 {
+		text += fmt.Sprintf("\n\nNot shown: %d with state unavailable or unknown, so a pending update could be missing here.", notKnown)
+	}
+	return successResult(text), nil
 }
 
 // handleReleaseNotes retrieves release notes for an update.
@@ -254,6 +262,19 @@ func (h *UpdateHandlers) handleSkipUpdate(ctx context.Context, client homeassist
 	return successResult(fmt.Sprintf("Update skipped for %s", entityID)), nil
 }
 
+// updateStatusLabel words the state of an update entity. Every state other than on and off
+// (unavailable, unknown) is shown as it is: Home Assistant does not know the update state then.
+func updateStatusLabel(state string) string {
+	switch state {
+	case "on":
+		return "Update available"
+	case "off":
+		return "Up to date"
+	default:
+		return state
+	}
+}
+
 // formatUpdatesNatural formats updates in natural language.
 func (h *UpdateHandlers) formatUpdatesNatural(updates []homeassistant.Entity) string {
 	if len(updates) == 0 {
@@ -272,13 +293,8 @@ func (h *UpdateHandlers) formatUpdatesNatural(updates []homeassistant.Entity) st
 			fmt.Sprintf("\n%d. %s", i+1, name),
 			fmt.Sprintf("   Current: %s", installedVer),
 			fmt.Sprintf("   Latest: %s", latestVer),
+			"   Status: "+updateStatusLabel(update.State),
 		)
-
-		if update.State == "on" {
-			parts = append(parts, "   Status: Update available")
-		} else {
-			parts = append(parts, "   Status: Up to date")
-		}
 
 		if summary := getMapString(update.Attributes, "release_summary", ""); summary != "" {
 			parts = append(parts, fmt.Sprintf("   Summary: %s", summary))

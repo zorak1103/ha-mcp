@@ -504,7 +504,7 @@ func parseTimeRange(args map[string]any) (start, end time.Time, err error) {
 
 	// 'hours' parameter takes precedence over 'start_time'
 	if hours, ok := args["hours"].(float64); ok && hours > 0 {
-		start = end.Add(-time.Duration(hours) * time.Hour)
+		start = end.Add(-hoursToDuration(hours))
 	} else if startStr != "" {
 		start, err = time.Parse(time.RFC3339, startStr)
 		if err != nil {
