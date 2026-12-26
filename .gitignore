@@ -87,3 +87,5 @@ tmp/
 .reports/
 
 CLAUDE.local.md
+# roborev snapshots
+/.roborev/

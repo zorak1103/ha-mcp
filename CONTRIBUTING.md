@@ -14,9 +14,13 @@ what CI and the maintainer will actually check.
 ```bash
 git clone https://github.com/zorak1103/ha-mcp.git
 cd ha-mcp
-task install-hooks   # installs the pre-commit hook (auto-fixes gofmt on commit)
+task install-hooks   # installs the git hooks (gofmt on commit, go vet + golangci-lint on push)
 task --list          # see all available tasks
 ```
+
+If you have [roborev](https://roborev.io) installed, the hooks also queue your commits for
+automatic review, send pending reviews before a push, and keep reviews attached after a rebase
+or amend. Without roborev they do nothing extra.
 
 ## Workflow
 

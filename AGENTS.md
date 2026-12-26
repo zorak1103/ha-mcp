@@ -37,7 +37,7 @@ task fmt                    # gofmt -l . (check)
 task fmt:fix                # gofmt -w . (auto-fix)
 
 # Git hooks (run once after cloning)
-task install-hooks          # git config core.hooksPath .githooks (pre-commit: auto-fix gofmt)
+task install-hooks          # git config core.hooksPath .githooks (pre-commit: auto-fix gofmt; pre-push: go vet + golangci-lint; if roborev is installed: queue commits for review)
 
 # Security & analysis
 task vulncheck              # govulncheck ./...
