@@ -51,10 +51,11 @@ func TestEnrichConfigError_ScriptTemplateSyntaxError(t *testing.T) {
 	}
 }
 
-// TestEnrichConfigError_TriggerShapeHintIsAutomationOnly pins that the legacy
-// trigger-shape hint lives in automationErrorHints only: scripts and scenes have
-// no triggers, so the same HA body gets their own unknown-key hint instead.
-func TestEnrichConfigError_TriggerShapeHintIsAutomationOnly(t *testing.T) {
+// TestEnrichConfigError_BareTriggerShapeHintIsAutomationOnly pins that a bare
+// options/target gets the legacy trigger-shape hint for automations only: scripts
+// have triggers only in wait_for_trigger and scenes have none, so the same HA body
+// gets their own unknown-key hint instead.
+func TestEnrichConfigError_BareTriggerShapeHintIsAutomationOnly(t *testing.T) {
 	const msg = "Error saving: HA error"
 	err := &homeassistant.APIError{
 		StatusCode: 400,
@@ -125,6 +126,57 @@ func TestEnrichConfigError_UnknownKeyWording(t *testing.T) {
 			err := &homeassistant.APIError{StatusCode: 400, Message: tt.body}
 			if got := enrichConfigError(msg, err, tt.hints); !strings.Contains(got, tt.wantContain) {
 				t.Errorf("expected result to contain %q, got %q", tt.wantContain, got)
+			}
+		})
+	}
+}
+
+// TestEnrichConfigError_ScriptWaitForTriggerShape pins that a script gets the legacy
+// trigger-shape hint only for options/target directly on a wait_for_trigger entry.
+func TestEnrichConfigError_ScriptWaitForTriggerShape(t *testing.T) {
+	const msg = "Error saving: HA error"
+
+	tests := []struct {
+		name           string
+		body           string
+		wantContain    string
+		wantNotContain string
+	}{
+		{
+			name:           "options on a wait_for_trigger entry",
+			body:           `invalid script config: {"message":"Message malformed: not a valid option at 'sequence[0].wait_for_trigger[0].options'","errors":[{"message":"not a valid option","path":["sequence",0,"wait_for_trigger",0,"options"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			wantContain:    "flat keys",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name:           "target on a nested wait_for_trigger without index",
+			body:           `invalid script config: {"message":"Message malformed: not a valid option at 'sequence[0].then[1].wait_for_trigger.target'","errors":[{"message":"not a valid option","path":["sequence",0,"then",1,"wait_for_trigger","target"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			wantContain:    "flat keys",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name:           "an action's target keeps the script hint",
+			body:           `invalid script config: {"message":"Message malformed: not a valid option at 'sequence[0].target'","errors":[{"message":"not a valid option","path":["sequence",0,"target"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			wantContain:    "unrecognized key",
+			wantNotContain: "flat keys",
+		},
+		{
+			name:           "options nested deeper in a wait_for_trigger entry keeps the script hint",
+			body:           `invalid script config: {"message":"Message malformed: not a valid option at 'sequence[0].wait_for_trigger[0].for.options'","errors":[{"message":"not a valid option","path":["sequence",0,"wait_for_trigger",0,"for","options"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			wantContain:    "unrecognized key",
+			wantNotContain: "flat keys",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := &homeassistant.APIError{StatusCode: 400, Message: tt.body}
+			got := enrichConfigError(msg, err, scriptErrorHints)
+			if !strings.Contains(got, tt.wantContain) {
+				t.Errorf("expected result to contain %q, got %q", tt.wantContain, got)
+			}
+			if strings.Contains(got, tt.wantNotContain) {
+				t.Errorf("expected result to NOT contain %q, got %q", tt.wantNotContain, got)
 			}
 		})
 	}

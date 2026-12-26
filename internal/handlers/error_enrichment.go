@@ -84,6 +84,11 @@ var (
 	// paths, such as an action's target, must not match.
 	legacyTriggerShapeRe = regexp.MustCompile(
 		`not a valid option[^"]* at '(?:(?:triggers?|(?:[^']*\.)?wait_for_trigger)(?:\[\d+\])?\.)?(?:options|target)'`)
+
+	// waitTriggerShapeRe is the script variant: scripts have triggers only in
+	// wait_for_trigger, so a bare options/target must keep the script hint.
+	waitTriggerShapeRe = regexp.MustCompile(
+		`not a valid option[^"]* at '(?:[^']*\.)?wait_for_trigger(?:\[\d+\])?\.(?:options|target)'`)
 )
 
 // legacyTriggerShapeHint explains HA's "not a valid option at 'triggers[N].options'" (or ".target'")
@@ -134,6 +139,11 @@ var automationErrorHints = []configErrorHint{
 }
 
 var scriptErrorHints = []configErrorHint{
+	{
+		// Must precede the generic unknown-key entry, which matches the same messages.
+		re:         waitTriggerShapeRe,
+		suggestion: legacyTriggerShapeHint,
+	},
 	{
 		pattern:    "extra keys not allowed",
 		re:         unknownKeyRe,
