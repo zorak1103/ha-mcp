@@ -3159,6 +3159,86 @@ func TestEnrichAutomationError(t *testing.T) {
 			wantNotContain: "unrecognized key",
 		},
 		{
+			name: "HA 2026.12 options path triggers trigger-shape hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'triggers[1].options'","errors":[{"message":"not a valid option","path":["triggers",1,"options"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "flat keys",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name: "HA 2026.12 target path wins over the secondary required key error",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'triggers[1].target'","errors":[{"message":"not a valid option","path":["triggers",1,"target"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}},{"message":"required key not provided","path":["triggers",1,"entity_id"],"code":"required","translation_key":"required","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "flat keys",
+			wantNotContain: "required field is missing",
+		},
+		{
+			name: "HA 2026.12 singular trigger key triggers trigger-shape hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'trigger[0].options'","errors":[{"message":"not a valid option","path":["trigger",0,"options"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "flat keys",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name: "HA 2026.12 did-you-mean suffix keeps trigger-shape hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option, did you mean 'option'? at 'triggers[0].options'"}`,
+			},
+			wantContain:    "flat keys",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name: "HA 2026.12 invalid target in an action gets the generic hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'actions[0].target'","errors":[{"message":"not a valid option","path":["actions",0,"target"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "unrecognized key",
+			wantNotContain: "flat keys",
+		},
+		{
+			name: "HA 2026.12 options nested deeper in a trigger gets the generic hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'triggers[0].for.options'","errors":[{"message":"not a valid option","path":["triggers",0,"for","options"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "unrecognized key",
+			wantNotContain: "flat keys",
+		},
+		{
+			name: "HA 2026.12 which key triggers sun condition hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'conditions[0].which'","errors":[{"message":"not a valid option","path":["conditions",0,"which"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "'which' is not a valid key for the sun condition",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name: "HA 2026.12 secondary unknown key does not override the primary error",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: required key not provided at 'triggers[0].entity_id'","errors":[{"message":"required key not provided","path":["triggers",0,"entity_id"],"code":"required","translation_key":"required","translation_domain":null,"translation_placeholders":{}},{"message":"not a valid option","path":["triggers",0,"foo"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "required field is missing",
+			wantNotContain: "unrecognized key",
+		},
+		{
 			name: "non-400 with the same text unchanged",
 			msg:  "error saving patched automation: HA error",
 			err: &homeassistant.APIError{
