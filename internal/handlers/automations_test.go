@@ -3239,6 +3239,66 @@ func TestEnrichAutomationError(t *testing.T) {
 			wantNotContain: "unrecognized key",
 		},
 		{
+			name: "HA 2026.12 template primary error wins over a secondary required key error",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: invalid template (TemplateSyntaxError: unexpected '}') at 'conditions[0].value_template'","errors":[{"message":"invalid template (TemplateSyntaxError: unexpected '}')","path":["conditions",0,"value_template"],"code":null},{"message":"required key not provided","path":["triggers",0,"entity_id"],"code":"required","translation_key":"required","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "{% set %}",
+			wantNotContain: "required field is missing",
+		},
+		{
+			name: "HA 2026.12 expected a list primary error wins over a secondary required key error",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: expected a list at 'actions'","errors":[{"message":"expected a list","path":["actions"],"code":null},{"message":"required key not provided","path":["triggers",0,"entity_id"],"code":"required","translation_key":"required","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "must be an array",
+			wantNotContain: "required field is missing",
+		},
+		{
+			name: "truncated JSON body falls back to the whole text",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: required key not provided at 'triggers[0].entity_id'","errors":[{"mess`,
+			},
+			wantContain:    "required field is missing",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name: "HA 2026.12 options in wait_for_trigger triggers trigger-shape hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'actions[0].wait_for_trigger[0].options'","errors":[{"message":"not a valid option","path":["actions",0,"wait_for_trigger",0,"options"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "flat keys",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name: "HA 2026.12 target in a nested wait_for_trigger without index triggers trigger-shape hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'actions[0].then[1].wait_for_trigger.target'","errors":[{"message":"not a valid option","path":["actions",0,"then",1,"wait_for_trigger","target"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "flat keys",
+			wantNotContain: "unrecognized key",
+		},
+		{
+			name: "HA 2026.12 options nested deeper in wait_for_trigger gets the generic hint",
+			msg:  "error saving patched automation: HA error",
+			err: &homeassistant.APIError{
+				StatusCode: 400,
+				Message:    `invalid automation config: {"message":"Message malformed: not a valid option at 'actions[0].wait_for_trigger[0].for.options'","errors":[{"message":"not a valid option","path":["actions",0,"wait_for_trigger",0,"for","options"],"code":"extra_keys_not_allowed","translation_key":"not_a_valid_option","translation_domain":null,"translation_placeholders":{}}]}`,
+			},
+			wantContain:    "unrecognized key",
+			wantNotContain: "flat keys",
+		},
+		{
 			name: "non-400 with the same text unchanged",
 			msg:  "error saving patched automation: HA error",
 			err: &homeassistant.APIError{

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -10,7 +11,7 @@ import (
 
 // configErrorHint maps HA 400-error bodies to an actionable suggestion. A body
 // matches when it contains pattern or matches re; an unset matcher never matches.
-// Both see the lowercased body.
+// Both see the lowercased primary error text.
 type configErrorHint struct {
 	pattern    string
 	re         *regexp.Regexp
@@ -30,13 +31,30 @@ func enrichConfigError(msg string, err error, hints []configErrorHint) string {
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != 400 {
 		return msg
 	}
-	body := strings.ToLower(apiErr.Message)
+	body := strings.ToLower(primaryErrorText(apiErr.Message))
 	for _, hint := range hints {
 		if hint.matches(body) {
 			return msg + "\n\nHint: " + hint.suggestion
 		}
 	}
 	return msg
+}
+
+// primaryErrorText returns the "message" field of the JSON object in an HA error body.
+// HA 2026.12 also lists secondary errors in "errors", which must not pick the hint.
+// Returns the whole body when it holds no decodable message.
+func primaryErrorText(body string) string {
+	start := strings.Index(body, "{")
+	if start < 0 {
+		return body
+	}
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(body[start:]), &payload); err != nil || payload.Message == "" {
+		return body
+	}
+	return payload.Message
 }
 
 //nolint:gochecknoglobals // static lookup tables for error enrichment
@@ -54,17 +72,18 @@ const templateSyntaxErrorHint = "Jinja2 template syntax error. \"unexpected '}'\
 
 // HA (seen on 2026.12) reports an unknown key as "not a valid option at '<path>'", with
 // an optional ", did you mean 'x'?" before the path; older versions say "extra keys not
-// allowed". The body also lists every error in "errors", but only the primary message
-// carries " at '<path>'", so requiring it keeps secondary errors from picking the hint.
+// allowed".
 var (
 	unknownKeyRe = regexp.MustCompile(`not a valid option[^"]* at '`)
 
 	// sunWhichKeyRe matches an unknown key named 'which' at any path.
 	sunWhichKeyRe = regexp.MustCompile(`not a valid option[^"]* at '(?:[^']*\.)?which'`)
 
-	// legacyTriggerShapeRe matches options/target directly on a trigger, or as the bare
-	// key older versions report. Other paths, such as an action's target, must not match.
-	legacyTriggerShapeRe = regexp.MustCompile(`not a valid option[^"]* at '(?:triggers?(?:\[\d+\])?\.)?(?:options|target)'`)
+	// legacyTriggerShapeRe matches options/target directly on a trigger (top level or in a
+	// wait_for_trigger at any depth), or as the bare key older versions report. Other
+	// paths, such as an action's target, must not match.
+	legacyTriggerShapeRe = regexp.MustCompile(
+		`not a valid option[^"]* at '(?:(?:triggers?|(?:[^']*\.)?wait_for_trigger)(?:\[\d+\])?\.)?(?:options|target)'`)
 )
 
 // legacyTriggerShapeHint explains HA's "not a valid option at 'triggers[N].options'" (or ".target'")

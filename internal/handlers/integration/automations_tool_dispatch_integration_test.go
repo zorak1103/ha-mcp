@@ -179,6 +179,25 @@ func (s *AutomationToolDispatchTestSuite) TestPatchLegacyTriggerWithOptionsGives
 	s.Contains(resultText(badTarget), "Hint:")
 	s.Contains(resultText(badTarget), "flat keys")
 
+	// Same wrong shape in a wait_for_trigger action.
+	badWait := s.CallTool("manage_automation", map[string]any{
+		"action":        "patch",
+		"automation_id": automationID,
+		"operations": []any{
+			map[string]any{"op": "add", "path": "/actions/-", "value": map[string]any{
+				"wait_for_trigger": []any{
+					map[string]any{
+						"trigger":   "state",
+						"entity_id": triggerEntityID,
+						"options":   map[string]any{"for": "00:15:00"},
+					},
+				},
+			}},
+		},
+	})
+	s.Require().True(badWait.IsError, "legacy wait_for_trigger with options must be rejected")
+	s.Contains(resultText(badWait), "flat keys")
+
 	// The hinted fix: flat keys.
 	good := patchTrigger(map[string]any{
 		"trigger":   "state",
