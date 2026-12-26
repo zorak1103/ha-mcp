@@ -23,10 +23,7 @@ func TestInitMCPServer_AppliesAuthToken(t *testing.T) {
 	defer func() { _ = pool.Close() }()
 	cfg := &config.Config{Server: config.ServerConfig{Port: 8080, AuthToken: testAuthToken}}
 
-	server, err := NewApp().initMCPServer(pool, nil, cfg, logging.New(logging.LevelOff))
-	if err != nil {
-		t.Fatalf("initMCPServer() error = %v", err)
-	}
+	server := NewApp().initMCPServer(pool, nil, cfg, logging.New(logging.LevelOff))
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/",
 		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	w := httptest.NewRecorder()

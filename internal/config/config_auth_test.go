@@ -98,9 +98,9 @@ func TestBrokenDotEnvIsAnError(t *testing.T) {
 		"unterminated quote": "HA_MCP_AUTH_TOKEN=\"" + token + "\n",
 	}
 	loaders := map[string]func() (*Config, error){
-		"Load":           func() (*Config, error) { return Load("") },
-		"LoadWithViper":  func() (*Config, error) { return LoadWithViper(viper.New(), "") },
-		"LoadForDisplay": func() (*Config, error) { return LoadForDisplay("") },
+		"Load":            func() (*Config, error) { return Load("") },
+		"LoadWithViper":   func() (*Config, error) { return LoadWithViper(viper.New(), "") },
+		"LoadUnvalidated": func() (*Config, error) { return LoadUnvalidated("") },
 	}
 
 	for contentName, content := range contents {

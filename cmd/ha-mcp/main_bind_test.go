@@ -28,10 +28,7 @@ func TestInitMCPServer_AppliesBindSettings(t *testing.T) {
 		Host: "127.0.0.1", Port: 8080, AllowedOrigins: []string{"https://app.example.com"},
 	}}
 
-	server, err := NewApp().initMCPServer(pool, nil, cfg, logging.New(logging.LevelOff))
-	if err != nil {
-		t.Fatalf("initMCPServer() error = %v", err)
-	}
+	server := NewApp().initMCPServer(pool, nil, cfg, logging.New(logging.LevelOff))
 	httpServer := server.HTTPServer()
 	if httpServer.Addr != "127.0.0.1:8080" {
 		t.Errorf("Addr = %q, want 127.0.0.1:8080", httpServer.Addr)

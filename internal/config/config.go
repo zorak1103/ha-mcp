@@ -399,9 +399,9 @@ func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
 	return cfg, nil
 }
 
-// LoadForDisplay loads configuration without validation, for display purposes.
-// This allows showing the effective configuration even if required fields are missing.
-func LoadForDisplay(configFile string) (*Config, error) {
+// LoadUnvalidated loads configuration without validation. Callers that apply CLI flags or only
+// display the configuration use it; everyone else must call Validate before using the result.
+func LoadUnvalidated(configFile string) (*Config, error) {
 	v, err := setupViper(configFile)
 	if err != nil {
 		return nil, err
@@ -413,7 +413,6 @@ func LoadForDisplay(configFile string) (*Config, error) {
 		return nil, fmt.Errorf("unmarshaling config: %w", err)
 	}
 
-	// Skip validation for display purposes
 	return cfg, nil
 }
 
@@ -459,7 +458,7 @@ func validateAuthToken(token string) error {
 }
 
 // Validate checks that all required configuration is present and usable. Load calls it;
-// LoadForDisplay does not.
+// LoadUnvalidated does not.
 func (c *Config) Validate() error {
 	if c.HomeAssistant.URL == "" {
 		return fmt.Errorf("homeassistant.url is required")

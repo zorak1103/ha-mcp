@@ -517,7 +517,7 @@ func ValidateFilterConfig(cfg ToolFilterConfig) error {
 	}
 
 	return fmt.Errorf(
-		"tool filter configuration error: invalid entries found:\n%s\n\nfix your config and restart, or run 'ha-mcp config' to inspect the effective configuration",
+		"tool filter configuration error: invalid entries found:\n%s",
 		strings.Join(errs, "\n"),
 	)
 }
