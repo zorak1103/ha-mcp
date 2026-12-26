@@ -244,7 +244,7 @@ func TestTemplateScanFields(t *testing.T) {
 		{"binary_sensor", []string{"availability", "state"}},
 		{"switch", []string{"availability", "value_template"}},
 		{"cover", []string{"availability", "position", "state"}},
-		{"light", []string{"availability", "hs", "level", "state", "temperature"}},
+		{"light", []string{"availability", "hs", "level", "state", "temperature", "temperature_kelvin"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.domain, func(t *testing.T) {

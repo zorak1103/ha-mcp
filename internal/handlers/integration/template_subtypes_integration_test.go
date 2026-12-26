@@ -306,6 +306,85 @@ func (s *TemplateSubtypesIntegrationTestSuite) TestAllTemplateSubtypesLifecycle(
 	}
 }
 
+// TestTemplateLightColorTemperature covers both color temperature arguments of template_light on
+// whichever Home Assistant version is connected: up to 2026.11 the flow takes "temperature"
+// (mireds), from 2026.12 on "temperature_kelvin". The one the version does not take must come back
+// as a warning that names the other, and the one it takes must set the light's color temperature.
+func (s *TemplateSubtypesIntegrationTestSuite) TestTemplateLightColorTemperature() {
+	entityID, createText := s.createColorTempLight("mireds", "temperature", "{{ 250 }}") // = 4000 K
+	takesKelvin := strings.Contains(createText, "WARNING")
+	if takesKelvin {
+		s.Contains(createText, "use temperature_kelvin", "the warning should name the argument to use instead")
+	} else {
+		s.requireColorTempKelvin(entityID, 4000)
+	}
+
+	updateResult := s.CallTool("manage_helper", map[string]any{
+		"action":             "update",
+		"entity_id":          entityID,
+		"temperature_kelvin": "{{ 3000 }}",
+	})
+	updateText := resultText(updateResult)
+	s.Require().False(updateResult.IsError, "update should succeed, got: %s", updateText)
+	if !takesKelvin {
+		s.Contains(updateText, "use temperature with a template in mireds")
+		return
+	}
+	s.Contains(parenListAfter(updateText, "(applied: "), "temperature_kelvin")
+	s.NotContains(updateText, "WARNING")
+	s.requireColorTempKelvin(entityID, 3000)
+
+	kelvinID, kelvinText := s.createColorTempLight("kelvin", "temperature_kelvin", "{{ 5000 }}")
+	s.NotContains(kelvinText, "WARNING")
+	s.requireColorTempKelvin(kelvinID, 5000)
+}
+
+// createColorTempLight creates a template_light that is on, with one color temperature argument,
+// and returns its entity id and the tool's message.
+func (s *TemplateSubtypesIntegrationTestSuite) createColorTempLight(suffix, arg, tpl string) (entityID, text string) {
+	s.T().Helper()
+	name := GenerateTestID("tmpl_light_" + suffix)
+	entityID = BuildEntityID("light", name)
+	// Never executed: the test does not switch the light.
+	action := toggleAction(BuildEntityID("input_boolean", name))
+
+	// Registered before the call, so that no later failure leaves the helper behind.
+	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), entityID) })
+	result := s.CallTool("manage_helper", map[string]any{
+		"action":          "create",
+		"type":            "template_light",
+		"id":              name,
+		"name":            name,
+		"state":           "{{ true }}",
+		"turn_on":         action,
+		"turn_off":        action,
+		"set_temperature": action,
+		arg:               tpl,
+	})
+	text = resultText(result)
+	s.Require().False(result.IsError, "create should succeed, got: %s", text)
+	s.Require().Contains(text, "created successfully as "+entityID)
+	_, err := s.WaitForEntity(entityID, 5*time.Second)
+	s.Require().NoError(err, "template_light did not appear")
+	return entityID, text
+}
+
+// requireColorTempKelvin waits until the light reports the given color temperature: Home Assistant
+// reloads the config entry after an options change, so the new value does not appear at once.
+func (s *TemplateSubtypesIntegrationTestSuite) requireColorTempKelvin(entityID string, want float64) {
+	s.T().Helper()
+	var got any
+	s.Require().Eventually(func() bool {
+		state, err := s.Client().GetState(s.Context(), entityID)
+		if err != nil {
+			return false
+		}
+		got = state.Attributes["color_temp_kelvin"]
+		return got == want
+	}, 10*time.Second, 250*time.Millisecond, "%s: color_temp_kelvin did not become %v", entityID, want)
+	s.T().Logf("%s: color_temp_kelvin = %v", entityID, got)
+}
+
 // parenListAfter extracts the comma-separated field list manage_helper's
 // update success message renders after prefix (e.g. "(applied: "), up to
 // the closing ")". Returns nil if prefix isn't present - the message omits

@@ -1007,7 +1007,8 @@ func renderCreateResult(helperType, name, entityID string, err error) *mcp.Tools
 		var warnings []string
 		if hasPartial {
 			warnings = append(warnings, renderPartialApplyWarning(partial)+
-				". The helper exists - do not retry create; use manage_helper update, or delete it.")
+				". The helper exists - do not retry create; use manage_helper update, or delete it."+
+				lightColorTempHint(templateSubtypes[helperType].domain, partial.Fields))
 		}
 		if hasUnresolved {
 			warnings = append(warnings, unresolved.Error())
@@ -1372,7 +1373,7 @@ func renderUpdateResultMessage(entityID, entityDomain string, args map[string]an
 		}
 	}
 	msg := updateSuccessMessage(entityID, stillApplied, ignored, skipped)
-	return fmt.Sprintf("%s\nWARNING: %s.", msg, renderPartialApplyWarning(partial))
+	return fmt.Sprintf("%s\nWARNING: %s.%s", msg, renderPartialApplyWarning(partial), lightColorTempHint(entityDomain, partial.Fields))
 }
 
 // updateSuccessMessage renders manage_helper update's success message,

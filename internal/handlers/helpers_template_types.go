@@ -57,6 +57,40 @@ type templateSubtype struct {
 	inclusivePairs [][2]string
 }
 
+// The two color temperature arguments of template_light: Home Assistant 2026.12 replaced
+// "temperature" (mireds) by "temperature_kelvin" in the light flow. template_weather's
+// "temperature" is unrelated and unchanged.
+const (
+	argTemperature       = "temperature"
+	argTemperatureKelvin = "temperature_kelvin"
+)
+
+// lightColorTempHint returns a sentence naming the color temperature argument the connected Home
+// Assistant version takes when it rejected the other one for a template light, or "". The value is
+// not sent under the other key instead: the units differ, and a Jinja template cannot be converted
+// reliably. With both rejected (not a template light) neither is a useful suggestion.
+func lightColorTempHint(entityDomain string, rejected []string) string {
+	if entityDomain != templateSubtypes["template_light"].domain {
+		return ""
+	}
+	// An update knows only the entity domain, which light groups and switch_as_x lights share.
+	const otherLights = " Other light helpers (group, switch_as_x) accept neither."
+	mireds := slices.Contains(rejected, argTemperature)
+	kelvin := slices.Contains(rejected, argTemperatureKelvin)
+	switch {
+	case mireds && !kelvin:
+		return " For a template light, Home Assistant 2026.12+ no longer accepts temperature (mireds): " +
+			"use temperature_kelvin with a template in Kelvin (Kelvin = 1000000 / mireds), " +
+			"unless this call already set it." + otherLights
+	case kelvin && !mireds:
+		return " For a template light, Home Assistant before 2026.12 does not know temperature_kelvin: " +
+			"use temperature with a template in mireds (mireds = 1000000 / Kelvin), " +
+			"unless this call already set it." + otherLights
+	default:
+		return ""
+	}
+}
+
 // templateSubtypes covers the 15 HA template domains beyond the existing
 // template_sensor/template_binary_sensor (which keep their own
 // hand-written builders - see buildTemplateSensorConfig/
@@ -147,7 +181,8 @@ var templateSubtypes = map[string]templateSubtype{
 			{arg: "set_level", kind: tplAction, desc: "Action to set brightness level (template_light)"},
 			{arg: "hs", kind: tplTemplate, desc: "Hue/saturation template (template_light; requires set_hs)"},
 			{arg: "set_hs", kind: tplAction, desc: "Action to set hue/saturation (template_light)"},
-			{arg: "temperature", kind: tplTemplate, desc: "Color temperature template (template_light; requires set_temperature) or current temperature template (template_weather)"},
+			{arg: argTemperature, kind: tplTemplate, desc: "Color temperature template in mireds (template_light up to Home Assistant 2026.11; requires set_temperature; from 2026.12 on use temperature_kelvin) or current temperature template (template_weather)"},
+			{arg: argTemperatureKelvin, kind: tplTemplate, desc: "Color temperature template in Kelvin (template_light, Home Assistant 2026.12+; requires set_temperature; replaces a stored temperature template)"},
 			{arg: "set_temperature", kind: tplAction, desc: "Action to set color temperature (template_light)"},
 		},
 	},
@@ -223,7 +258,7 @@ var templateSubtypes = map[string]templateSubtype{
 		fields: []templateField{
 			{arg: "condition", kind: tplTemplate, required: true, desc: "Weather condition template (template_weather, required)"},
 			{arg: "humidity", kind: tplTemplate, required: true, desc: "Humidity template (template_weather, required)"},
-			{arg: "temperature", kind: tplTemplate, required: true, desc: "Current temperature template (template_weather, required) - shares the same key as template_light's color temperature"},
+			{arg: argTemperature, kind: tplTemplate, required: true, desc: "Current temperature template (template_weather, required) - shares the same key as template_light's color temperature"},
 			{arg: "temperature_unit", kind: tplString, desc: "Temperature unit (template_weather)"},
 			{arg: "forecast_daily", kind: tplTemplate, desc: "Daily forecast template (template_weather)"},
 			{arg: "forecast_hourly", kind: tplTemplate, desc: "Hourly forecast template (template_weather)"},
