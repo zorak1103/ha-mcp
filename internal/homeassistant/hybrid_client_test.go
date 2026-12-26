@@ -1061,6 +1061,11 @@ func (m *mockWSOperations) ClearSystemLog(ctx context.Context) error {
 	return nil
 }
 
+func (m *mockWSOperations) ListRepairIssues(context.Context) ([]RepairIssue, error) { return nil, nil }
+func (m *mockWSOperations) GetTranslations(context.Context, string, string, []string) (map[string]string, error) {
+	return nil, nil
+}
+
 // mockRESTOperations implements RESTOperations for testing.
 type mockRESTOperations struct {
 	createAutomationFunc                 func(ctx context.Context, config AutomationConfig) error

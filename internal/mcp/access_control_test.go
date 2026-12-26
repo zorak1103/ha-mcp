@@ -52,6 +52,7 @@ func TestAccessControlMapCompleteness(t *testing.T) {
 		"manage_calendar",
 		"manage_camera",
 		"manage_system_log",
+		"manage_repairs",
 		"manage_statistics",
 
 		// Media and rendering
@@ -272,6 +273,12 @@ func TestManagedToolsActions(t *testing.T) {
 			paramName:    "action",
 			readActions:  []string{"list"},
 			writeActions: []string{"clear"},
+		},
+		{
+			tool:         "manage_repairs",
+			paramName:    "action",
+			readActions:  []string{"list"},
+			writeActions: []string{},
 		},
 	}
 

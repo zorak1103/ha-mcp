@@ -331,6 +331,20 @@ Natural `list` output says `Up to date` only for an update entity in state `off`
 | `list`  | read   | Fetch recent WARNING/ERROR entries (~50 max by default) | `level`, `integration`, `limit`, `include_exception`, `format` |
 | `clear` | write  | Empty the in-memory ring buffer                      | —                                                       |
 
+### Repair Tools
+
+| Tool             | Description                                                                                                                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `manage_repairs` | List Home Assistant repair issues (Settings > Repairs) with readable title and description in the instance's language (action: list; read-only). Uses `repairs/list_issues` WebSocket command. |
+
+**Actions:**
+
+| Action | Access | Description                                              | Key params                                                               |
+| ------ | ------ | -------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `list` | read   | List open repair issues, most severe first, newest first | `domain`, `severity`, `include_ignored`, `include_description`, `format` |
+
+`domain` matches the reporting integration or the one the issue is about. Ignored issues are only counted unless `include_ignored=true`. If the texts cannot be loaded, the issues are still listed with their translation keys and a note. Home Assistant leaves out issues whose config entry is disabled, so an issue that is no longer listed is not always fixed.
+
 ### Statistics Tools
 
 | Tool                 | Description                                                                                                                                    |
@@ -381,7 +395,7 @@ Most tools support two output formats via the `format` parameter:
 - **`json`**: Structured JSON output for programmatic access. Read and list actions return one compact JSON document (no indentation, no prose before or after it) as the first text block, so it parses as-is; a warning about a degraded success (e.g. a dashboard created without its default layout, a `call_service` state change not confirmed in time) follows as a separate `WARNING: ...` text block. Most write actions answer in text whatever the format. Every tool's `format` description names the size limit below.
   - Example: `{"entity_id":"light.living_room","state":"on","attributes":{"brightness":204,...}}`
 
-**Tools with format support**: `analyze_entity`, `analyze_target`, `call_service` (with `format=json` an ordinary call reports confirmed state changes as a `state_changes` field, `[{"entity_id", "old_state", "new_state"}]`; response-type payloads are complete in JSON; natural output is bounded with an overflow note), `find_references`, `get_entity_dependencies`, `get_logbook`, `get_registry`, `get_state`, `manage_area`, `manage_automation`, `manage_blueprint`, `manage_calendar`, `manage_camera`, `manage_config_entry`, `manage_dashboard`, `manage_device`, `manage_entity`, `manage_floor`, `manage_hacs`, `manage_helper`, `manage_label`, `manage_marketplace`, `manage_person`, `manage_scene`, `manage_script`, `manage_statistics`, `manage_system_log`, `manage_tag`, `manage_todo`, `manage_trace`, `manage_update`, `manage_zone`, `query_devices`, `query_entities`
+**Tools with format support**: `analyze_entity`, `analyze_target`, `call_service` (with `format=json` an ordinary call reports confirmed state changes as a `state_changes` field, `[{"entity_id", "old_state", "new_state"}]`; response-type payloads are complete in JSON; natural output is bounded with an overflow note), `find_references`, `get_entity_dependencies`, `get_logbook`, `get_registry`, `get_state`, `manage_area`, `manage_automation`, `manage_blueprint`, `manage_calendar`, `manage_camera`, `manage_config_entry`, `manage_dashboard`, `manage_device`, `manage_entity`, `manage_floor`, `manage_hacs`, `manage_helper`, `manage_label`, `manage_marketplace`, `manage_person`, `manage_repairs`, `manage_scene`, `manage_script`, `manage_statistics`, `manage_system_log`, `manage_tag`, `manage_todo`, `manage_trace`, `manage_update`, `manage_zone`, `query_devices`, `query_entities`
 
 ### JSON size fallback
 

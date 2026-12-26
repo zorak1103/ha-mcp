@@ -65,6 +65,7 @@ var auditFileOwners = map[string][]string{
 	"persons.go":                          {"manage_person"},
 	"registry.go":                         {"get_registry"},
 	"registry_consolidated.go":            {"get_registry"},
+	"repairs.go":                          {"manage_repairs"},
 	"scenes.go":                           {"manage_scene"},
 	"scripts.go":                          {"manage_script", "call_service"},
 	"services.go":                         {"list_services"},

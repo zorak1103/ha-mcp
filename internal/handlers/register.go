@@ -78,6 +78,12 @@ func RegisterSystemLogTools(registry *mcp.Registry) {
 	h.RegisterTools(registry)
 }
 
+// RegisterRepairsTools registers the repair issue tool with the registry.
+func RegisterRepairsTools(registry *mcp.Registry) {
+	h := NewRepairsHandlers()
+	h.RegisterTools(registry)
+}
+
 // RegisterStatisticsTools registers the recorder statistics management tool with the registry.
 func RegisterStatisticsTools(registry *mcp.Registry) {
 	h := NewStatisticsHandlers()
@@ -246,6 +252,7 @@ func registerRemainingTools(registry *mcp.Registry) {
 	RegisterTemplateTools(registry)
 	RegisterLogbookTools(registry)
 	RegisterSystemLogTools(registry)
+	RegisterRepairsTools(registry)
 	RegisterStatisticsTools(registry)
 	RegisterConfigTools(registry)
 

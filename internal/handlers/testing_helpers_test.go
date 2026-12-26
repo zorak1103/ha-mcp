@@ -226,6 +226,10 @@ type UniversalMockClient struct {
 	GetSystemLogFn   func(ctx context.Context) ([]homeassistant.SystemLogEntry, error)
 	ClearSystemLogFn func(ctx context.Context) error
 
+	// Repair issue and translation operations
+	ListRepairIssuesFn func(ctx context.Context) ([]homeassistant.RepairIssue, error)
+	GetTranslationsFn  func(ctx context.Context, language, category string, integrations []string) (map[string]string, error)
+
 	// Configuration validation operations
 	CheckConfigFn func(ctx context.Context) (*homeassistant.ConfigCheckResult, error)
 
@@ -937,6 +941,22 @@ func (m *UniversalMockClient) ClearSystemLog(ctx context.Context) error {
 		return m.ClearSystemLogFn(ctx)
 	}
 	return nil
+}
+
+// Repair issue and translation operations implementation
+
+func (m *UniversalMockClient) ListRepairIssues(ctx context.Context) ([]homeassistant.RepairIssue, error) {
+	if m.ListRepairIssuesFn != nil {
+		return m.ListRepairIssuesFn(ctx)
+	}
+	return []homeassistant.RepairIssue{}, nil
+}
+
+func (m *UniversalMockClient) GetTranslations(ctx context.Context, language, category string, integrations []string) (map[string]string, error) {
+	if m.GetTranslationsFn != nil {
+		return m.GetTranslationsFn(ctx, language, category, integrations)
+	}
+	return map[string]string{}, nil
 }
 
 // Configuration validation operations implementation

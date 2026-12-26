@@ -224,6 +224,10 @@ func addSpecialManagementTools(result map[string]ToolClassification) {
 		ParamName: "action",
 		Actions:   map[string]ActionCategory{"list": CategoryRead, "clear": CategoryWrite},
 	}
+	result["manage_repairs"] = ToolClassification{
+		ParamName: "action",
+		Actions:   map[string]ActionCategory{"list": CategoryRead},
+	}
 	result["manage_statistics"] = ToolClassification{
 		ParamName: "action",
 		Actions: map[string]ActionCategory{

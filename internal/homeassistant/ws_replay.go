@@ -35,6 +35,8 @@ var replaySafeWSCommands = map[string]struct{}{
 	"marketplace/repository/releases":   {},
 	"trace/get":                         {},
 	"update/release_notes":              {},
+	"repairs/list_issues":               {},
+	"frontend/get_translations":         {},
 }
 
 // isReplaySafeWSCommand reports whether msgType only reads state and may be

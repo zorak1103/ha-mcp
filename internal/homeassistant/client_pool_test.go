@@ -402,8 +402,12 @@ func (m *mockClientForPool) RenderTemplate(_ context.Context, _ string) (string,
 func (m *mockClientForPool) GetLogbook(_ context.Context, _, _ string, _ []string) ([]LogbookEntry, error) {
 	return nil, nil
 }
-func (m *mockClientForPool) GetSystemLog(context.Context) ([]SystemLogEntry, error) { return nil, nil }
-func (m *mockClientForPool) ClearSystemLog(context.Context) error                   { return nil }
+func (m *mockClientForPool) GetSystemLog(context.Context) ([]SystemLogEntry, error)  { return nil, nil }
+func (m *mockClientForPool) ClearSystemLog(context.Context) error                    { return nil }
+func (m *mockClientForPool) ListRepairIssues(context.Context) ([]RepairIssue, error) { return nil, nil }
+func (m *mockClientForPool) GetTranslations(context.Context, string, string, []string) (map[string]string, error) {
+	return nil, nil
+}
 func (m *mockClientForPool) CheckConfig(_ context.Context) (*ConfigCheckResult, error) {
 	return nil, nil
 }

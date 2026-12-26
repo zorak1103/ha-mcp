@@ -1500,3 +1500,13 @@ func (c *RESTClient) GetSystemLog(_ context.Context) ([]SystemLogEntry, error) {
 func (c *RESTClient) ClearSystemLog(_ context.Context) error {
 	return fmt.Errorf("clearSystemLog not supported via REST API, use WebSocket or HybridClient")
 }
+
+// ListRepairIssues is not supported via REST API.
+func (c *RESTClient) ListRepairIssues(_ context.Context) ([]RepairIssue, error) {
+	return nil, fmt.Errorf("listRepairIssues not supported via REST API, use WebSocket or HybridClient")
+}
+
+// GetTranslations is not supported via REST API.
+func (c *RESTClient) GetTranslations(_ context.Context, _, _ string, _ []string) (map[string]string, error) {
+	return nil, fmt.Errorf("getTranslations not supported via REST API, use WebSocket or HybridClient")
+}

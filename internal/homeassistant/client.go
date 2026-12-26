@@ -197,6 +197,12 @@ type Client interface {
 	// System log operations
 	GetSystemLog(ctx context.Context) ([]SystemLogEntry, error)
 	ClearSystemLog(ctx context.Context) error
+
+	// Repair issue and translation operations
+	ListRepairIssues(ctx context.Context) ([]RepairIssue, error)
+	// GetTranslations returns the backend translations of one category (e.g. "issues") for the
+	// given integrations, keyed by their full resource key.
+	GetTranslations(ctx context.Context, language, category string, integrations []string) (map[string]string, error)
 }
 
 // APIError represents an error response from the Home Assistant API.

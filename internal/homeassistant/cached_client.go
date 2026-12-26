@@ -1032,6 +1032,16 @@ func (c *CachedClient) ClearSystemLog(ctx context.Context) error {
 	return c.client.ClearSystemLog(ctx)
 }
 
+// ListRepairIssues is never cached: a check after a fix must not see stale issues.
+func (c *CachedClient) ListRepairIssues(ctx context.Context) ([]RepairIssue, error) {
+	return c.client.ListRepairIssues(ctx)
+}
+
+//nolint:revive // Delegated method
+func (c *CachedClient) GetTranslations(ctx context.Context, language, category string, integrations []string) (map[string]string, error) {
+	return c.client.GetTranslations(ctx, language, category, integrations)
+}
+
 //nolint:revive // Delegated method
 func (c *CachedClient) GetConfigEntries(ctx context.Context, domain string) ([]ConfigEntryFull, error) {
 	return c.client.GetConfigEntries(ctx, domain)

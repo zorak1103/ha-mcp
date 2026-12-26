@@ -166,6 +166,10 @@ type WSOperations interface {
 	GetSystemLog(ctx context.Context) ([]SystemLogEntry, error)
 	ClearSystemLog(ctx context.Context) error
 
+	// Repair issue and translation operations (WebSocket-native)
+	ListRepairIssues(ctx context.Context) ([]RepairIssue, error)
+	GetTranslations(ctx context.Context, language, category string, integrations []string) (map[string]string, error)
+
 	// Recorder statistics operations (WebSocket-native)
 	ListStatisticIDs(ctx context.Context, statisticType string) ([]StatisticMeta, error)
 	ValidateStatistics(ctx context.Context) (map[string][]StatisticValidationIssue, error)
@@ -1937,6 +1941,16 @@ func (c *HybridClient) GetSystemLog(ctx context.Context) ([]SystemLogEntry, erro
 // ClearSystemLog clears the Home Assistant system log ring buffer.
 func (c *HybridClient) ClearSystemLog(ctx context.Context) error {
 	return c.ws.ClearSystemLog(ctx)
+}
+
+// ListRepairIssues retrieves all repair issues, including ignored ones.
+func (c *HybridClient) ListRepairIssues(ctx context.Context) ([]RepairIssue, error) {
+	return c.ws.ListRepairIssues(ctx)
+}
+
+// GetTranslations retrieves the backend translations of one category for the given integrations.
+func (c *HybridClient) GetTranslations(ctx context.Context, language, category string, integrations []string) (map[string]string, error) {
+	return c.ws.GetTranslations(ctx, language, category, integrations)
 }
 
 // =============================================================================

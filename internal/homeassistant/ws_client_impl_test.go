@@ -1715,6 +1715,147 @@ func TestWSClientImplWithSender_ClearSystemLog_Error(t *testing.T) {
 	}
 }
 
+func TestWSClientImplWithSender_ListRepairIssues(t *testing.T) {
+	t.Parallel()
+
+	const response = `{"issues": [
+		{
+			"domain": "homeassistant", "issue_id": "id_1", "issue_domain": "mqtt", "severity": "error",
+			"created": "2026-12-20T08:14:02+00:00", "is_fixable": true, "ignored": true,
+			"dismissed_version": "2026.12.3", "breaks_in_ha_version": "2027.1",
+			"learn_more_url": "https://example.com", "translation_key": "key_1",
+			"translation_placeholders": {"entity": "sensor.x", "count": 3, "nothing": null}
+		},
+		{
+			"domain": "demo", "issue_id": "id_2", "issue_domain": null, "severity": null,
+			"created": "2026-12-21T08:14:02+00:00", "is_fixable": null, "ignored": false,
+			"dismissed_version": null, "breaks_in_ha_version": null, "learn_more_url": null,
+			"translation_key": null, "translation_placeholders": null
+		}
+	]}`
+	mock := &mockWSClientSender{
+		sendCommandFunc: func(_ context.Context, cmdType string, params map[string]any) (*WSResultMessage, error) {
+			if cmdType != "repairs/list_issues" {
+				t.Errorf("command = %q, want repairs/list_issues", cmdType)
+			}
+			if params != nil {
+				t.Errorf("params = %v, want nil", params)
+			}
+			return &WSResultMessage{Success: true, Result: json.RawMessage(response)}, nil
+		},
+	}
+
+	got, err := newWSClientImplWithSender(mock).ListRepairIssues(context.Background())
+	if err != nil {
+		t.Fatalf("ListRepairIssues() error = %v", err)
+	}
+	want := []RepairIssue{
+		{
+			Domain: "homeassistant", IssueID: "id_1", IssueDomain: "mqtt", Severity: "error",
+			Created: "2026-12-20T08:14:02+00:00", IsFixable: true, Ignored: true,
+			DismissedVersion: "2026.12.3", BreaksInHAVersion: "2027.1",
+			LearnMoreURL: "https://example.com", TranslationKey: "key_1",
+			TranslationPlaceholders: map[string]any{"entity": "sensor.x", "count": float64(3), "nothing": nil},
+		},
+		{Domain: "demo", IssueID: "id_2", Created: "2026-12-21T08:14:02+00:00"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ListRepairIssues() = %+v, want %+v", got, want)
+	}
+}
+
+// Home Assistant does not validate what an integration passes, so a wrongly typed field must cost
+// neither the issue nor the rest of the list.
+func TestWSClientImplWithSender_ListRepairIssues_WrongTypes(t *testing.T) {
+	t.Parallel()
+
+	const response = `{"issues": [
+		{"domain": "demo", "issue_id": "good", "severity": "error", "created": "2026-12-20T08:14:02+00:00"},
+		{
+			"domain": "demo", "issue_id": 12345678, "issue_domain": ["mqtt"], "severity": 5, "created": 17,
+			"is_fixable": "yes", "ignored": true, "breaks_in_ha_version": 2027.1, "learn_more_url": {},
+			"translation_key": false, "translation_placeholders": ["a"]
+		}
+	]}`
+	mock := &mockWSClientSender{
+		sendCommandFunc: func(context.Context, string, map[string]any) (*WSResultMessage, error) {
+			return &WSResultMessage{Success: true, Result: json.RawMessage(response)}, nil
+		},
+	}
+
+	got, err := newWSClientImplWithSender(mock).ListRepairIssues(context.Background())
+	if err != nil {
+		t.Fatalf("ListRepairIssues() error = %v", err)
+	}
+	want := []RepairIssue{
+		{Domain: "demo", IssueID: "good", Severity: "error", Created: "2026-12-20T08:14:02+00:00"},
+		{Domain: "demo", IssueID: "12345678", Severity: "5", Created: "17", Ignored: true, BreaksInHAVersion: "2027.1"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ListRepairIssues() = %+v, want %+v", got, want)
+	}
+}
+
+func TestWSClientImplWithSender_ListRepairIssues_Error(t *testing.T) {
+	t.Parallel()
+
+	mock := &mockWSClientSender{
+		sendCommandFunc: func(context.Context, string, map[string]any) (*WSResultMessage, error) {
+			return nil, errors.New("unknown_command")
+		},
+	}
+
+	_, err := newWSClientImplWithSender(mock).ListRepairIssues(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "list repair issues failed") {
+		t.Errorf("error = %v, want it to contain 'list repair issues failed'", err)
+	}
+}
+
+func TestWSClientImplWithSender_GetTranslations(t *testing.T) {
+	t.Parallel()
+
+	mock := &mockWSClientSender{
+		sendCommandFunc: func(_ context.Context, cmdType string, params map[string]any) (*WSResultMessage, error) {
+			if cmdType != "frontend/get_translations" {
+				t.Errorf("command = %q, want frontend/get_translations", cmdType)
+			}
+			want := map[string]any{
+				"language":    "de",
+				"category":    "issues",
+				"integration": []string{"homeassistant", "my_integration"},
+			}
+			if !reflect.DeepEqual(params, want) {
+				t.Errorf("params = %v, want %v", params, want)
+			}
+			return makeWSResultMsg(map[string]any{"resources": map[string]any{"a": "text", "b": 5, "c": nil}}), nil
+		},
+	}
+
+	got, err := newWSClientImplWithSender(mock).GetTranslations(
+		context.Background(), "de", "issues", []string{"homeassistant", "my_integration"})
+	if err != nil {
+		t.Fatalf("GetTranslations() error = %v", err)
+	}
+	if want := map[string]string{"a": "text"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("GetTranslations() = %v, want %v", got, want)
+	}
+}
+
+func TestWSClientImplWithSender_GetTranslations_Error(t *testing.T) {
+	t.Parallel()
+
+	mock := &mockWSClientSender{
+		sendCommandFunc: func(context.Context, string, map[string]any) (*WSResultMessage, error) {
+			return nil, errors.New("unknown_command")
+		},
+	}
+
+	_, err := newWSClientImplWithSender(mock).GetTranslations(context.Background(), "en", "issues", nil)
+	if err == nil || !strings.Contains(err.Error(), "get translations failed") {
+		t.Errorf("error = %v, want it to contain 'get translations failed'", err)
+	}
+}
+
 func TestWSClientImplWithSender_CallService_NilResult(t *testing.T) {
 	t.Parallel()
 

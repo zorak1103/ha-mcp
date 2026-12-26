@@ -406,6 +406,13 @@ func (m *mockHAClient) GetSystemLog(context.Context) ([]homeassistant.SystemLogE
 
 func (m *mockHAClient) ClearSystemLog(context.Context) error { return nil }
 
+func (m *mockHAClient) ListRepairIssues(context.Context) ([]homeassistant.RepairIssue, error) {
+	return nil, nil
+}
+func (m *mockHAClient) GetTranslations(context.Context, string, string, []string) (map[string]string, error) {
+	return nil, nil
+}
+
 func TestNewServer(t *testing.T) {
 	t.Parallel()
 

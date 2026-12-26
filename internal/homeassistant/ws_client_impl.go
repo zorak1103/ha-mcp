@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -1811,4 +1812,92 @@ func (c *wsClientImpl) ClearSystemLog(ctx context.Context) error {
 		return fmt.Errorf("clear system log failed: %w", err)
 	}
 	return nil
+}
+
+// =============================================================================
+// Repair Issue and Translation Operations (WebSocket-only)
+// =============================================================================
+
+// ListRepairIssues retrieves all repair issues, including ignored ones. Home Assistant offers
+// no filters here and leaves out issues whose config entry is disabled.
+func (c *wsClientImpl) ListRepairIssues(ctx context.Context) ([]RepairIssue, error) {
+	result, err := c.ws.SendCommand(ctx, "repairs/list_issues", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list repair issues failed: %w", err)
+	}
+
+	var response struct {
+		Issues []map[string]any `json:"issues"`
+	}
+	if err := json.Unmarshal(result.Result, &response); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal repair issues: %w", err)
+	}
+
+	issues := make([]RepairIssue, 0, len(response.Issues))
+	for _, raw := range response.Issues {
+		issues = append(issues, repairIssueFromRaw(raw))
+	}
+	return issues, nil
+}
+
+// repairIssueFromRaw reads an issue field by field. Home Assistant does not validate what an
+// integration passes, and decoding into the struct would fail the whole list on one wrong type.
+// A number becomes text; any other wrongly typed value counts as not set.
+func repairIssueFromRaw(raw map[string]any) RepairIssue {
+	text := func(key string) string {
+		switch v := raw[key].(type) {
+		case string:
+			return v
+		case float64:
+			return strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			return ""
+		}
+	}
+	isFixable, _ := raw["is_fixable"].(bool)
+	ignored, _ := raw["ignored"].(bool)
+	placeholders, _ := raw["translation_placeholders"].(map[string]any)
+
+	return RepairIssue{
+		Domain:                  text("domain"),
+		IssueID:                 text("issue_id"),
+		IssueDomain:             text("issue_domain"),
+		Severity:                text("severity"),
+		Created:                 text("created"),
+		IsFixable:               isFixable,
+		Ignored:                 ignored,
+		DismissedVersion:        text("dismissed_version"),
+		BreaksInHAVersion:       text("breaks_in_ha_version"),
+		LearnMoreURL:            text("learn_more_url"),
+		TranslationKey:          text("translation_key"),
+		TranslationPlaceholders: placeholders,
+	}
+}
+
+// GetTranslations retrieves the backend translations of one category for the given integrations.
+// A resource that is not a string is skipped, so one bad entry does not cost all other texts.
+func (c *wsClientImpl) GetTranslations(ctx context.Context, language, category string, integrations []string) (map[string]string, error) {
+	result, err := c.ws.SendCommand(ctx, "frontend/get_translations", map[string]any{
+		"language":    language,
+		"category":    category,
+		"integration": integrations,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get translations failed: %w", err)
+	}
+
+	var response struct {
+		Resources map[string]any `json:"resources"`
+	}
+	if err := json.Unmarshal(result.Result, &response); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal translations: %w", err)
+	}
+
+	resources := make(map[string]string, len(response.Resources))
+	for key, value := range response.Resources {
+		if text, ok := value.(string); ok {
+			resources[key] = text
+		}
+	}
+	return resources, nil
 }

@@ -15,7 +15,15 @@ import (
 // a zone the time zone database does not know. The result's String() is the label to show.
 func displayLocation(ctx context.Context, client homeassistant.Client) *time.Location {
 	cfg, err := client.GetConfig(ctx)
-	if err != nil || cfg == nil {
+	if err != nil {
+		return time.UTC
+	}
+	return locationFromConfig(cfg)
+}
+
+// locationFromConfig is displayLocation for a caller that has already read the config.
+func locationFromConfig(cfg *homeassistant.Config) *time.Location {
+	if cfg == nil {
 		return time.UTC
 	}
 	loc, err := time.LoadLocation(cfg.TimeZone)
