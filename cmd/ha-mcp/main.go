@@ -338,9 +338,14 @@ func (a *App) run(_ *cobra.Command, _ []string) error {
 	}
 
 	mcpServer := a.initMCPServer(clientPool, defaultClient, cfg, logger)
-	a.startMCPServer(mcpServer, logger, cancel)
+	serverErr := a.startMCPServer(mcpServer, logger, cancel)
 
 	<-ctx.Done()
+	select {
+	case err = <-serverErr:
+		return err
+	default: // stopped by a signal
+	}
 	logger.Info("Shutdown complete")
 
 	return nil
@@ -465,12 +470,16 @@ func (a *App) initMCPServer(
 	return server
 }
 
-// startMCPServer starts the MCP server in a goroutine.
-func (a *App) startMCPServer(server *mcp.Server, logger *logging.Logger, cancel context.CancelFunc) {
+// startMCPServer starts the MCP server in a goroutine. If the server fails, its error is on the
+// returned channel before cancel is called.
+func (a *App) startMCPServer(server *mcp.Server, logger *logging.Logger, cancel context.CancelFunc) <-chan error {
+	serverErr := make(chan error, 1)
 	go func() {
 		if err := server.Start(); err != nil {
 			logger.Error("MCP server error", "error", err)
+			serverErr <- err
 			cancel()
 		}
 	}()
+	return serverErr
 }
