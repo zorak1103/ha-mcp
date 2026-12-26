@@ -1098,3 +1098,78 @@ func TestHandleDebugTrace_UnknownAutomationHints(t *testing.T) {
 		t.Errorf("GetAutomation must not be called, got %v", gets)
 	}
 }
+
+// TestHandleDebugTrace_LogbookTimesInInstanceZone pins that the natural logbook section shows
+// date and time in the instance's zone and names it once, that the repeated hour stays
+// distinguishable, and that a section without times names no zone (#498).
+func TestHandleDebugTrace_LogbookTimesInInstanceZone(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, format string, whens ...string) string {
+		t.Helper()
+		client := &UniversalMockClient{
+			GetConfigFn: func(context.Context) (*homeassistant.Config, error) {
+				return &homeassistant.Config{TimeZone: "Europe/Berlin"}, nil
+			},
+			GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+				return &homeassistant.Automation{EntityID: "automation.example_a", Config: &homeassistant.AutomationConfig{Alias: "Example A"}}, nil
+			},
+			GetLogbookFn: func(context.Context, string, string, []string) ([]homeassistant.LogbookEntry, error) {
+				entries := make([]homeassistant.LogbookEntry, 0, len(whens))
+				for _, when := range whens {
+					entries = append(entries, homeassistant.LogbookEntry{When: when, Name: "Example A", State: "on"})
+				}
+				return entries, nil
+			},
+		}
+		result, err := NewTraceHandlers().handleDebugTrace(context.Background(), client, map[string]any{"entity_id": "automation.example_a"}, format)
+		if err != nil || result.IsError {
+			t.Fatalf("handleDebugTrace() = %+v, %v", result, err)
+		}
+		return result.Content[0].Text
+	}
+
+	tests := []struct {
+		name  string
+		whens []string
+		want  string
+	}{
+		{
+			name:  "window across midnight",
+			whens: []string{"2026-12-25T22:59:19.107356+00:00", "2026-12-25T23:00:05+00:00"},
+			want: "--- Logbook (last 6 hours) ---\nTimes in Europe/Berlin.\n" +
+				"- 2026-12-25 23:59:19 | Example A | on\n- 2026-12-26 00:00:05 | Example A | on\n(2 entries)",
+		},
+		{
+			name:  "repeated hour",
+			whens: []string{"2026-10-25T00:30:00+00:00", "2026-10-25T01:30:00+00:00"},
+			want:  "- 2026-10-25 02:30:00 CEST | Example A | on\n- 2026-10-25 02:30:00 CET | Example A | on\n",
+		},
+		{
+			name:  "unreadable time is shown as it is",
+			whens: []string{"just now"},
+			want:  "- just now | Example A | on\n",
+		},
+		{
+			name: "no entries",
+			want: "--- Logbook (last 6 hours) ---\nNo logbook entries found.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if text := run(t, "natural", tt.whens...); !strings.Contains(text, tt.want) {
+				t.Errorf("missing %q, got:\n%s", tt.want, text)
+			}
+		})
+	}
+
+	t.Run("json keeps the raw time", func(t *testing.T) {
+		t.Parallel()
+
+		if text := run(t, formatJSON, "2026-12-25T22:59:19+00:00"); !strings.Contains(text, "\"when\":\"2026-12-25T22:59:19+00:00\"") {
+			t.Errorf("json must keep the raw time, got:\n%s", text)
+		}
+	})
+}

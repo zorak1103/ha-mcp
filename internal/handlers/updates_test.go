@@ -455,3 +455,85 @@ func TestManageUpdate_Install_Failure(t *testing.T) {
 		t.Errorf("text = %q, want 'failed to install update'", text)
 	}
 }
+
+// TestManageUpdate_List_StatusNotKnown pins that an update entity Home Assistant has no value for
+// is not reported as up to date, and that pending_only says it left such entities out (#497).
+func TestManageUpdate_List_StatusNotKnown(t *testing.T) {
+	t.Parallel()
+
+	entity := func(id, state string) homeassistant.Entity {
+		return homeassistant.Entity{EntityID: "update." + id, State: state}
+	}
+	const note = "Not shown: 2 with state unavailable or unknown, so a pending update could be missing here."
+
+	tests := []struct {
+		name        string
+		states      []homeassistant.Entity
+		pendingOnly bool
+		want        []string
+		wantNot     []string
+	}{
+		{
+			name:    "status of every state",
+			states:  []homeassistant.Entity{entity("a", "on"), entity("b", "off"), entity("c", "unavailable"), entity("d", "unknown")},
+			want:    []string{"1. update.a\n", "Status: Update available\n", "Status: Up to date\n", "Status: unavailable\n", "Status: unknown"},
+			wantNot: []string{"Not shown"},
+		},
+		{
+			name:        "pending only counts the ones left out",
+			states:      []homeassistant.Entity{entity("a", "on"), entity("b", "off"), entity("c", "unavailable"), entity("d", "unknown")},
+			pendingOnly: true,
+			want:        []string{"Found 1 update(s):", "Status: Update available\n\n" + note},
+		},
+		{
+			name:        "nothing pending but some not known",
+			states:      []homeassistant.Entity{entity("c", "unavailable"), entity("d", "unknown")},
+			pendingOnly: true,
+			want:        []string{"No updates found.\n\n" + note},
+		},
+		{
+			name:        "pending only with every state known",
+			states:      []homeassistant.Entity{entity("a", "on"), entity("b", "off")},
+			pendingOnly: true,
+			want:        []string{"Found 1 update(s):"},
+			wantNot:     []string{"Not shown"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := &UniversalMockClient{
+				GetStatesFn: func(context.Context) ([]homeassistant.Entity, error) { return tt.states, nil },
+			}
+			h := NewUpdateHandlers()
+			result, err := h.handleListUpdates(context.Background(), client, map[string]any{"pending_only": tt.pendingOnly}, "natural")
+			if err != nil || result.IsError {
+				t.Fatalf("handleListUpdates() = %+v, %v", result, err)
+			}
+			text := result.Content[0].Text
+			for _, want := range tt.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("missing %q, got:\n%s", want, text)
+				}
+			}
+			for _, not := range tt.wantNot {
+				if strings.Contains(text, not) {
+					t.Errorf("unexpected %q, got:\n%s", not, text)
+				}
+			}
+			if n := strings.Count(text, "Up to date"); n > 1 {
+				t.Errorf("only the off entity is up to date, got %d:\n%s", n, text)
+			}
+
+			// The json format stays one pure array of the listed entities.
+			jsonResult, err := h.handleListUpdates(context.Background(), client, map[string]any{"pending_only": tt.pendingOnly}, formatJSON)
+			if err != nil || jsonResult.IsError {
+				t.Fatalf("handleListUpdates(json) = %+v, %v", jsonResult, err)
+			}
+			if strings.Contains(jsonResult.Content[0].Text, "Not shown") {
+				t.Errorf("json output must not carry the note, got:\n%s", jsonResult.Content[0].Text)
+			}
+		})
+	}
+}

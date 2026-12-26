@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
@@ -108,7 +109,11 @@ func (h *TraceHandlers) handleDebugTrace(ctx context.Context, client homeassista
 		return successResult(string(jsonData)), nil
 	}
 
-	return successResult(formatDebugNatural(report)), nil
+	loc := time.UTC
+	if len(report.Logbook) > 0 {
+		loc = displayLocation(ctx, client)
+	}
+	return successResult(formatDebugNatural(report, loc)), nil
 }
 
 // buildDebugReport orchestrates the 4 data fetches and assembles the debug report.
@@ -251,7 +256,7 @@ func fetchTriggerStates(ctx context.Context, client homeassistant.Client, trigge
 func fetchDebugLogbook(ctx context.Context, client homeassistant.Client, entityID string, hours float64) []DebugLogbookEntry {
 	const maxLogbookEntries = 50
 	now := time.Now()
-	startTime := now.Add(-time.Duration(hours) * time.Hour)
+	startTime := now.Add(-hoursToDuration(hours))
 
 	entries, err := client.GetLogbook(ctx, startTime.Format(time.RFC3339), now.Format(time.RFC3339), []string{entityID})
 	if err != nil {
@@ -349,14 +354,15 @@ func triggerEntityIDList(tMap map[string]any) []string {
 	return nil
 }
 
-// formatDebugNatural formats the debug report as a multi-section natural language string.
-func formatDebugNatural(report *AutomationDebugReport) string {
+// formatDebugNatural formats the debug report as a multi-section natural language string. loc is
+// the zone of the logbook times; all other timestamps carry their own offset.
+func formatDebugNatural(report *AutomationDebugReport, loc *time.Location) string {
 	parts := []string{
 		"=== Automation Debug Report ===",
 		formatDebugConfigSection(report.Config),
 		formatDebugTraceSection(report.Trace, report.TraceLookupWarning),
 		formatDebugTriggerStatesSection(report.TriggerStates),
-		formatDebugLogbookSection(report.Logbook, report.LogbookHours),
+		formatDebugLogbookSection(report.Logbook, report.LogbookHours, loc),
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -446,16 +452,17 @@ func formatDebugTriggerStatesSection(states []TriggerEntityState) string {
 	return strings.Join(lines, "\n")
 }
 
-// formatDebugLogbookSection formats the logbook section.
-func formatDebugLogbookSection(entries []DebugLogbookEntry, hours float64) string {
-	lines := []string{fmt.Sprintf("--- Logbook (last %.0f hours) ---", hours)}
+// formatDebugLogbookSection formats the logbook section with times in loc, which it names once.
+func formatDebugLogbookSection(entries []DebugLogbookEntry, hours float64, loc *time.Location) string {
+	lines := []string{fmt.Sprintf("--- Logbook (last %g hours) ---", hours)}
 	if len(entries) == 0 {
 		lines = append(lines, "No logbook entries found.")
 		return strings.Join(lines, "\n")
 	}
 
+	lines = append(lines, naturalTimesLine(loc))
 	for _, e := range entries {
-		when := formatLogbookWhen(e.When)
+		when := formatLogbookWhen(e.When, loc)
 		line := "- " + when + " | " + e.Name
 		if e.State != "" {
 			line += " | " + e.State
@@ -468,10 +475,10 @@ func formatDebugLogbookSection(entries []DebugLogbookEntry, hours float64) strin
 	return strings.Join(lines, "\n")
 }
 
-// formatLogbookWhen formats a logbook timestamp to HH:MM:SS if possible.
-func formatLogbookWhen(when string) string {
+// formatLogbookWhen formats a logbook timestamp as date and time in loc if possible.
+func formatLogbookWhen(when string, loc *time.Location) string {
 	if t, err := time.Parse(time.RFC3339, when); err == nil {
-		return t.Format("15:04:05")
+		return formatter.FormatLocalTime(t, loc, time.DateTime)
 	}
 	return when
 }

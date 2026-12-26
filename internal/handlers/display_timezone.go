@@ -25,9 +25,14 @@ func displayLocation(ctx context.Context, client homeassistant.Client) *time.Loc
 	return loc
 }
 
-// naturalTimesHeader is the line that names the zone of all timestamps below it.
+// naturalTimesLine names the zone of the timestamps below it.
+func naturalTimesLine(loc *time.Location) string {
+	return fmt.Sprintf("Times in %s.", loc)
+}
+
+// naturalTimesHeader is naturalTimesLine as the first paragraph of an output.
 func naturalTimesHeader(loc *time.Location) string {
-	return fmt.Sprintf("Times in %s.\n\n", loc)
+	return naturalTimesLine(loc) + "\n\n"
 }
 
 // formatTimeRange renders a query window in loc, naming the zone once at the end.

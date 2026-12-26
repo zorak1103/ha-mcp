@@ -136,6 +136,11 @@ func getHoursFromArgs(args map[string]any) float64 {
 	return 0
 }
 
+// hoursToDuration converts an hours argument, which may have a fraction (0.5 is 30 minutes).
+func hoursToDuration(hours float64) time.Duration {
+	return time.Duration(hours * float64(time.Hour))
+}
+
 // parseLogbookTimes parses start and end times from arguments. Bounds without an offset are read
 // in loc, which must be the zone time_range is shown in, so that a shown time can be passed back.
 // In the hour that repeats when the clocks go back, the window covers both passes.
@@ -153,7 +158,7 @@ func parseLogbookTimes(args map[string]any, loc *time.Location) (startTime, endT
 
 	// Handle hours parameter
 	if hoursFloat := getHoursFromArgs(args); hoursFloat > 0 {
-		startTime = now.Add(-time.Duration(hoursFloat) * time.Hour)
+		startTime = now.Add(-hoursToDuration(hoursFloat))
 	}
 
 	// Handle start_time parameter (overrides hours if both specified)
