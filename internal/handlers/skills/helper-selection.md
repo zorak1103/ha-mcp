@@ -45,7 +45,7 @@ Non-ASCII characters in `name` are stripped during slugification. Use ASCII name
 | Humidistat from switch + sensor                | `generic_hygrostat`      | Switch must be `switch.*`, sensor `sensor.*`   |
 | Expose a switch as a cover/fan/light/etc.      | `switch_as_x`            | Switch must be `switch.*`                      |
 | Templated switch with turn_on/turn_off actions | `template_switch`        | `turn_on`/`turn_off` action fields, both optional |
-| Templated light with brightness/color control  | `template_light`         | `turn_on`/`turn_off` required; optional `level`, `hs`, `temperature`, each with its `set_*` action |
+| Templated light with brightness/color control  | `template_light`         | `turn_on`/`turn_off` required; optional `level`, `hs`, `temperature_kelvin` (HA 2026.12+; before: `temperature` in mireds), each with its `set_*` action (`set_temperature` for both) |
 | Templated button that runs an action on press  | `template_button`        | `press` action field                           |
 | Templated number input with a set_value action | `template_number`        | `set_value` action required; `min`/`max`/`step` |
 | Templated dropdown with a select_option action | `template_select`        | `options_template` (Jinja list) required       |

@@ -349,15 +349,108 @@ func TestTemplateHelperProperties_NameRequiredCompanionFields(t *testing.T) {
 
 	props := templateHelperProperties()
 	for arg, companion := range map[string]string{
-		"level":          "set_level",
-		"hs":             "set_hs",
-		"temperature":    "set_temperature",
-		"fan_speed":      "fan_speed_list",
-		"fan_speed_list": "set_fan_speed",
-		"set_fan_speed":  "fan_speed_list",
+		"level":              "set_level",
+		"hs":                 "set_hs",
+		"temperature":        "set_temperature",
+		"temperature_kelvin": "set_temperature",
+		"fan_speed":          "fan_speed_list",
+		"fan_speed_list":     "set_fan_speed",
+		"set_fan_speed":      "fan_speed_list",
 	} {
 		if want := "requires " + companion; !strings.Contains(props[arg].Description, want) {
 			t.Errorf("description of %q = %q, want it to contain %q", arg, props[arg].Description, want)
 		}
+	}
+}
+
+// TestTemplateLight_ColorTemperatureReachesHomeAssistantUnderItsOwnKey pins that neither color
+// temperature argument is sent under the other's key: "temperature" is in mireds and
+// "temperature_kelvin" in Kelvin, so a renamed template would yield a wrong color temperature.
+func TestTemplateLight_ColorTemperatureReachesHomeAssistantUnderItsOwnKey(t *testing.T) {
+	t.Parallel()
+
+	for arg, other := range map[string]string{
+		"temperature":        "temperature_kelvin",
+		"temperature_kelvin": "temperature",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			t.Parallel()
+
+			const tpl = "{{ 300 }}"
+			action := map[string]any{"action": "input_boolean.toggle"}
+			created, err := buildHelperConfig("template_light", "Lamp", map[string]any{
+				"state": "{{ true }}", "turn_on": action, "turn_off": action, "set_temperature": action, arg: tpl,
+			})
+			if err != nil {
+				t.Fatalf("buildHelperConfig() error = %v", err)
+			}
+			updated, err := buildConfigEntryUpdateConfig(configEntryUpdateContext{entityDomain: "light"}, map[string]any{arg: tpl})
+			if err != nil {
+				t.Fatalf("buildConfigEntryUpdateConfig() error = %v", err)
+			}
+			for op, cfg := range map[string]map[string]any{"create": created, "update": updated} {
+				if cfg[arg] != tpl {
+					t.Errorf("%s: config[%q] = %v, want %q", op, arg, cfg[arg], tpl)
+				}
+				if v, ok := cfg[other]; ok {
+					t.Errorf("%s: config[%q] = %v, want it absent", op, other, v)
+				}
+			}
+		})
+	}
+}
+
+// TestManageHelper_TemplateLight_RejectedColorTemperatureNamesTheOtherArgument pins the hint that
+// tells a caller which argument the connected Home Assistant version takes instead: 2026.12
+// replaced "temperature" by "temperature_kelvin" in the template light flow.
+func TestManageHelper_TemplateLight_RejectedColorTemperatureNamesTheOtherArgument(t *testing.T) {
+	t.Parallel()
+
+	const (
+		useKelvin = "use temperature_kelvin"
+		useMireds = "use temperature with a template in mireds"
+	)
+	tests := []struct {
+		name     string
+		domain   string
+		rejected []string
+		want     string
+	}{
+		{"mireds rejected by new version", "light", []string{"temperature"}, useKelvin},
+		{"kelvin rejected by old version", "light", []string{"temperature_kelvin"}, useMireds},
+		{"both rejected", "light", []string{"temperature", "temperature_kelvin"}, ""},
+		{"unrelated field rejected", "light", []string{"level"}, ""},
+		{"other domain", "weather", []string{"temperature"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			args := make(map[string]any, len(tt.rejected))
+			applied := make(map[string]bool, len(tt.rejected))
+			for _, f := range tt.rejected {
+				args[f] = "{{ 300 }}"
+				applied[f] = true
+			}
+			createErr := &homeassistant.PartialApplyError{Op: homeassistant.PartialApplyCreate, Platform: platformTemplate, Fields: tt.rejected}
+			updateErr := &homeassistant.PartialApplyError{Op: homeassistant.PartialApplyUpdate, Fields: tt.rejected}
+			entityID := tt.domain + ".lamp"
+			for op, text := range map[string]string{
+				"create": renderCreateResult("template_"+tt.domain, "Lamp", entityID, createErr).Content[0].Text,
+				"update": renderUpdateResultMessage(entityID, tt.domain, args, applied, updateErr),
+			} {
+				if !strings.Contains(text, "WARNING") {
+					t.Errorf("%s: message = %q, want a WARNING", op, text)
+				}
+				if got := strings.Contains(text, "accept neither"); got != (tt.want != "") {
+					t.Errorf("%s: message = %q, names the lights that take neither = %v, want %v", op, text, got, tt.want != "")
+				}
+				for _, hint := range []string{useKelvin, useMireds} {
+					if got, want := strings.Contains(text, hint), hint == tt.want; got != want {
+						t.Errorf("%s: message = %q, contains %q = %v, want %v", op, text, hint, got, want)
+					}
+				}
+			}
+		})
 	}
 }

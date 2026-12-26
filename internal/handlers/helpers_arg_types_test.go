@@ -201,6 +201,9 @@ var helperArgKinds = map[string]helperArgKind{
 	"forecast_hourly":   kindString,
 	"availability":      kindString,
 	"device_id":         kindString,
+
+	// Home Assistant 2026.12+ (issue #501)
+	"temperature_kelvin": kindString,
 }
 
 // nonBuilderSchemaFields are manage_helper schema properties consumed by
