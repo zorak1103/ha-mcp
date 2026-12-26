@@ -3,9 +3,8 @@
 package config
 
 import (
-	"errors"
+	"bytes"
 	"fmt"
-	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -17,6 +16,13 @@ import (
 var (
 	loadEnvOnce sync.Once
 	errDotEnv   error // result of the one-time .env load, reported by every loader
+)
+
+// Byte order marks a text editor or shell can write at the start of a file.
+const (
+	bomUTF8    = "\xef\xbb\xbf"
+	bomUTF16LE = "\xff\xfe"
+	bomUTF16BE = "\xfe\xff"
 )
 
 // loadDotEnv loads .env file if it exists (does not override existing env vars).
@@ -37,17 +43,31 @@ func loadDotEnv() error {
 }
 
 // readDotEnv loads one .env file without overriding existing environment variables.
+// Errors never quote file content, which can contain a token.
 func readDotEnv(path string) error {
-	err := godotenv.Load(path)
-	if err == nil {
-		return nil
-	}
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
+	content, err := os.ReadFile(path) //nolint:gosec // path comes from the fixed search list in loadDotEnv
+	if err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
-	// godotenv quotes the offending line, which can contain a token.
-	return fmt.Errorf("parsing %s: syntax error, expected KEY=value lines, comments starting with # and closed quotes", path)
+	if bytes.HasPrefix(content, []byte(bomUTF16LE)) || bytes.HasPrefix(content, []byte(bomUTF16BE)) {
+		return fmt.Errorf("parsing %s: file is encoded as UTF-16, save it as UTF-8", path)
+	}
+
+	// godotenv does not skip a byte order mark, which Windows PowerShell 5.1 writes for UTF-8.
+	vars, err := godotenv.UnmarshalBytes(bytes.TrimPrefix(content, []byte(bomUTF8)))
+	if err != nil {
+		// Not wrapped: godotenv quotes the offending line.
+		return fmt.Errorf("parsing %s: syntax error, expected KEY=value lines, comments starting with # and closed quotes", path)
+	}
+	for key, value := range vars {
+		if _, exists := os.LookupEnv(key); exists {
+			continue
+		}
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("applying %s: a variable has an invalid name or value: %w", path, err)
+		}
+	}
+	return nil
 }
 
 // mustBindEnv binds an environment variable to a config key, panicking on error.
