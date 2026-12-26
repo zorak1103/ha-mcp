@@ -220,7 +220,7 @@ Universal tool for runtime helper operations:
 | `max_time_delta_seconds`                 | correlation | Maximum gap in seconds for grouping correlated events (default 60)                                            |
 | `format`                                 | correlation | `natural` (default) or `json` for the correlation report; entries output is always JSON (value is ignored)    |
 
-`time_range` (both modes) and the group times of the natural correlation report are in the Home Assistant instance's time zone, which `time_range` names: `2026-12-25 13:05 to 2026-12-25 14:05 (Europe/Berlin)`.
+`time_range` (both modes) and the group times of the natural correlation report are in the Home Assistant instance's time zone, which `time_range` names: `2026-12-25 13:05 to 2026-12-25 14:05 (Europe/Berlin)`. A time in this form can be passed back as `start_time` or `end_time`. In the hour that repeats when the clocks go back, a time without an offset or abbreviation means the first pass for `start_time` and the second for `end_time`, so the window covers both.
 
 In correlation mode a failed logbook fetch for one entity is reported in a trailing `WARNING` block while the other entities are still analyzed; if every fetch fails the call is an error.
 

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -257,6 +258,7 @@ func TestGetLogbook_OffsetlessBoundsInInstanceZone(t *testing.T) {
 
 	tests := []struct {
 		name, start, end   string
+		zone               string // default Europe/Berlin
 		cfgErr             error
 		wantStart, wantEnd string // the instants Home Assistant is asked for
 		wantRange          string
@@ -282,13 +284,38 @@ func TestGetLogbook_OffsetlessBoundsInInstanceZone(t *testing.T) {
 			wantStart: "2026-12-25T13:05:00Z", wantEnd: "2026-12-25T14:05:00Z",
 			wantRange: "2026-12-25 13:05 to 2026-12-25 14:05 (UTC)",
 		},
+		{
+			name: "copied from the output", start: "2026-12-25 13:05", end: "2026-12-25 14:05:00",
+			wantStart: "2026-12-25T12:05:00Z", wantEnd: "2026-12-25T13:05:00Z",
+			wantRange: "2026-12-25 13:05 to 2026-12-25 14:05 (Europe/Berlin)",
+		},
+		{
+			name: "repeated hour covers both passes", start: "2026-10-25T02:00:00", end: "2026-10-25T02:30:00",
+			wantStart: "2026-10-25T00:00:00Z", wantEnd: "2026-10-25T01:30:00Z",
+			wantRange: "2026-10-25 02:00 CEST to 2026-10-25 02:30 CET (Europe/Berlin)",
+		},
+		{
+			name: "repeated hour west of UTC", zone: "America/New_York", start: "2026-11-01T01:00:00", end: "2026-11-01T01:30:00",
+			wantStart: "2026-11-01T05:00:00Z", wantEnd: "2026-11-01T06:30:00Z",
+			wantRange: "2026-11-01 01:00 EDT to 2026-11-01 01:30 EST (America/New_York)",
+		},
+		{
+			name: "copied abbreviation picks the second pass", start: "2026-10-25 02:15 CET", end: "2026-10-25 02:30:00 CET",
+			wantStart: "2026-10-25T01:15:00Z", wantEnd: "2026-10-25T01:30:00Z",
+			wantRange: "2026-10-25 02:15 CET to 2026-10-25 02:30 CET (Europe/Berlin)",
+		},
+		{
+			name: "copied abbreviation picks the first pass", start: "2026-10-25 02:15 CEST", end: "2026-10-25 02:30 CEST",
+			wantStart: "2026-10-25T00:15:00Z", wantEnd: "2026-10-25T00:30:00Z",
+			wantRange: "2026-10-25 02:15 CEST to 2026-10-25 02:30 CEST (Europe/Berlin)",
+		},
 	}
 	for _, tt := range tests {
 		for _, mode := range []string{"entries", "correlation"} {
 			t.Run(tt.name+" "+mode, func(t *testing.T) {
 				t.Parallel()
 
-				client := zonedHistoryClient("Europe/Berlin", tt.cfgErr)
+				client := zonedHistoryClient(cmp.Or(tt.zone, "Europe/Berlin"), tt.cfgErr)
 				client.GetLogbookFn = func(_ context.Context, start, end string, _ []string) ([]homeassistant.LogbookEntry, error) {
 					for _, bound := range [][2]string{{start, tt.wantStart}, {end, tt.wantEnd}} {
 						got, err := time.Parse(time.RFC3339, bound[0])
@@ -311,6 +338,28 @@ func TestGetLogbook_OffsetlessBoundsInInstanceZone(t *testing.T) {
 				}
 				if want := "\"time_range\":\"" + tt.wantRange + "\""; !strings.Contains(result.Content[0].Text, want) {
 					t.Errorf("missing %s, got:\n%s", want, result.Content[0].Text)
+				}
+			})
+		}
+	}
+}
+
+// TestGetLogbook_RejectsUnreadableBounds pins that a bound that cannot be read, or whose zone
+// abbreviation does not apply at that time, is an error instead of a guess.
+func TestGetLogbook_RejectsUnreadableBounds(t *testing.T) {
+	t.Parallel()
+
+	for _, bound := range []string{"yesterday", "2026-12-25", "2026-12-25 13:05 CEST", "2026-10-25 02:30 PST", "2026-12-25 13:05 (Europe/Berlin)"} {
+		for _, arg := range []string{"start_time", "end_time"} {
+			t.Run(arg+" "+bound, func(t *testing.T) {
+				t.Parallel()
+
+				result, err := NewLogbookHandlers().handleGetLogbook(context.Background(), zonedLogbookClient(), map[string]any{arg: bound})
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !result.IsError || !strings.Contains(result.Content[0].Text, "invalid "+arg+" format") {
+					t.Errorf("want an invalid %s error, got %+v", arg, result)
 				}
 			})
 		}

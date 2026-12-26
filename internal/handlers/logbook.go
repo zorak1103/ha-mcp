@@ -114,17 +114,11 @@ type logbookCompactEntry struct {
 
 // parseTimeString parses a time string in RFC3339 or ISO format; without an offset it is UTC.
 func parseTimeString(timeStr string) (time.Time, error) {
-	return parseTimeStringIn(timeStr, time.UTC)
-}
-
-// parseTimeStringIn parses a time string in RFC3339 or ISO format; without an offset it is
-// read in loc.
-func parseTimeStringIn(timeStr string, loc *time.Location) (time.Time, error) {
 	parsed, err := time.Parse(time.RFC3339, timeStr)
 	if err == nil {
 		return parsed, nil
 	}
-	return time.ParseInLocation("2006-01-02T15:04:05", timeStr, loc)
+	return time.Parse("2006-01-02T15:04:05", timeStr)
 }
 
 // getHoursFromArgs extracts hours value from args as float64.
@@ -144,6 +138,7 @@ func getHoursFromArgs(args map[string]any) float64 {
 
 // parseLogbookTimes parses start and end times from arguments. Bounds without an offset are read
 // in loc, which must be the zone time_range is shown in, so that a shown time can be passed back.
+// In the hour that repeats when the clocks go back, the window covers both passes.
 func parseLogbookTimes(args map[string]any, loc *time.Location) (startTime, endTime time.Time, err error) {
 	// A non-string bound is an error, never the default window.
 	var startTimeStr, endTimeStr string
@@ -163,7 +158,7 @@ func parseLogbookTimes(args map[string]any, loc *time.Location) (startTime, endT
 
 	// Handle start_time parameter (overrides hours if both specified)
 	if startTimeStr != "" {
-		startTime, err = parseTimeStringIn(startTimeStr, loc)
+		startTime, err = parseLocalTime(startTimeStr, loc, false)
 		if err != nil {
 			return time.Time{}, time.Time{}, fmt.Errorf("invalid start_time format: %w", err)
 		}
@@ -177,7 +172,7 @@ func parseLogbookTimes(args map[string]any, loc *time.Location) (startTime, endT
 	// Handle end_time parameter
 	endTime = now
 	if endTimeStr != "" {
-		endTime, err = parseTimeStringIn(endTimeStr, loc)
+		endTime, err = parseLocalTime(endTimeStr, loc, true)
 		if err != nil {
 			return time.Time{}, time.Time{}, fmt.Errorf("invalid end_time format: %w", err)
 		}

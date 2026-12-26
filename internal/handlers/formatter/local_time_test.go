@@ -43,3 +43,34 @@ func TestFormatLocalTime(t *testing.T) {
 		})
 	}
 }
+
+func TestRepeatedWallClock(t *testing.T) {
+	t.Parallel()
+
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatalf("LoadLocation() error = %v", err)
+	}
+	firstPass := time.Date(2026, 10, 25, 0, 30, 0, 0, time.UTC)
+	secondPass := firstPass.Add(time.Hour)
+	unique := firstPass.Add(-time.Hour)
+
+	tests := []struct {
+		name                string
+		at, wantFirst, last time.Time
+	}{
+		{"first pass", firstPass, firstPass, secondPass},
+		{"second pass", secondPass, firstPass, secondPass},
+		{"unique time", unique, unique, unique},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			first, last := RepeatedWallClock(tt.at.In(loc))
+			if !first.Equal(tt.wantFirst) || !last.Equal(tt.last) {
+				t.Errorf("RepeatedWallClock() = %s, %s, want %s, %s", first, last, tt.wantFirst, tt.last)
+			}
+		})
+	}
+}
