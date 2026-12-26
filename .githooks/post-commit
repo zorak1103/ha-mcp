@@ -1,0 +1,8 @@
+#!/bin/sh
+# roborev post-commit hook v6 - auto-reviews every commit
+ROBOREV="C:\\Users\\zorak\\.roborev\\bin\\roborev.exe"
+if [ ! -x "$ROBOREV" ]; then
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
+    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
+fi
+"$ROBOREV" post-commit

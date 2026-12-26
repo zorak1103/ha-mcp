@@ -1,4 +1,19 @@
 #!/usr/bin/env bash
+# roborev pre-push hook v4 - flushes pending post-commit batches before push
+_roborev_flush() {
+ROBOREV="C:\\Users\\zorak\\.roborev\\bin\\roborev.exe"
+if [ ! -x "$ROBOREV" ]; then
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
+    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
+fi
+_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-pre-push.XXXXXX") || return 0
+cat > "$_roborev_input"
+"$ROBOREV" post-commit --flush-push < "$_roborev_input" 2>/dev/null || true
+exec 0< "$_roborev_input"
+rm -f "$_roborev_input"
+}
+_roborev_flush
+# roborev hook end
 # Mirrors CI lint job: go vet + golangci-lint on the whole module.
 # Bypass with: git push --no-verify
 set -e
