@@ -21,7 +21,7 @@ task build                  # go build -o ha-mcp[.exe] ./cmd/ha-mcp
 task test                   # go test ./... (no race detector, Windows-safe)
 task test:race              # go test -race ./... (CGO_ENABLED=1 + C compiler, e.g. Linux/CI or Windows with MinGW gcc)
 task test:coverage          # race + coverprofile + per-file 80% enforcement
-task test:integration       # go test -tags=integration -v ./internal/handlers/integration/...
+task test:integration       # go test -timeout=60m -tags=integration -v ./internal/handlers/integration/...
 
 # Run specific test directly (not wrapped in a task)
 go test -v ./internal/handlers -run TestSpecificName
@@ -210,7 +210,7 @@ The entries live in `docs/agents/gotchas.md` (WS/REST clients, MCP argument hand
 **Coverage Verification**:
 ```bash
 go test -cover ./internal/handlers
-go test -tags=integration ./internal/handlers/integration
+go test -timeout=60m -tags=integration ./internal/handlers/integration
 ```
 
 ### Unit Test Rules
@@ -231,8 +231,8 @@ Integration tests in `internal/handlers/integration/` verify both write and read
 ```bash
 export HA_INTEGRATION_TEST_URL=http://homeassistant.local:8123
 export HA_INTEGRATION_TEST_TOKEN=<your-token>
-go test -tags=integration -v ./internal/handlers/integration/...
-set -a && source .env.integration && set +a && go test -tags=integration -v ./internal/handlers/integration/...
+go test -timeout=60m -tags=integration -v ./internal/handlers/integration/...
+set -a && source .env.integration && set +a && go test -timeout=60m -tags=integration -v ./internal/handlers/integration/...
 ```
 
 **Scope integration test runs to what changed**: the full suite runs against a real, network-reachable HA instance and is extremely slow. When verifying a change, run only the affected test(s) via `-run 'TestSuite/TestCase1|TestSuite/TestCase2|...'` (or the equivalent across suites) rather than the whole package. When in doubt about what counts as "affected," include more test names rather than fewer - a broader `-run` filter is cheap, a missed regression is not. Only run the complete, untargeted integration suite in exceptional cases (e.g. a change that plausibly touches many unrelated handlers/clients, or a final pre-release check) - and say so explicitly when doing it, since it is a deliberate exception to this default.

@@ -41,7 +41,7 @@ func (s *GenericThermostatIntegrationTestSuite) createThermostatSources(prefix s
 	s.Require().NoError(err, "Failed to create input_number")
 	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), inputEntityID) })
 
-	_, err = s.WaitForEntity(inputEntityID, 5*time.Second)
+	_, err = s.WaitForEntity(inputEntityID, 30*time.Second)
 	s.Require().NoError(err, "Input_number did not appear")
 
 	// Create template sensor that wraps the input_number
@@ -89,7 +89,7 @@ func (s *GenericThermostatIntegrationTestSuite) createThermostatHeater(prefix st
 	s.Require().NoError(err, "Failed to create input_boolean")
 	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), boolEntityID) })
 
-	_, err = s.WaitForEntity(boolEntityID, 5*time.Second)
+	_, err = s.WaitForEntity(boolEntityID, 30*time.Second)
 	s.Require().NoError(err, "Input_boolean did not appear")
 
 	// Create template switch that wraps the input_boolean
@@ -268,7 +268,7 @@ func (s *GenericThermostatIntegrationTestSuite) TestGenericThermostatPresetsViaT
 	})
 	s.Require().NoError(err, "Failed to create input_number")
 	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), inputEntityID) })
-	_, err = s.WaitForEntity(inputEntityID, 5*time.Second)
+	_, err = s.WaitForEntity(inputEntityID, 30*time.Second)
 	s.Require().NoError(err)
 
 	sensorName := GenerateTestID("thermo_td_sensor")

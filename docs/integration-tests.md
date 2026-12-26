@@ -29,7 +29,7 @@ Set the following environment variables:
 ```bash
 export HA_INTEGRATION_TEST_URL=http://homeassistant.local:8123
 export HA_INTEGRATION_TEST_TOKEN=<your-long-lived-access-token>
-export HA_INTEGRATION_TEST_TIMEOUT=5m  # optional, default 5 minutes
+export HA_INTEGRATION_TEST_TIMEOUT=15m  # optional, per suite, default 15 minutes
 ```
 
 Alternatively, create a `.env.integration` file:
@@ -37,7 +37,7 @@ Alternatively, create a `.env.integration` file:
 ```env
 HA_INTEGRATION_TEST_URL=http://homeassistant.local:8123
 HA_INTEGRATION_TEST_TOKEN=<your-long-lived-access-token>
-HA_INTEGRATION_TEST_TIMEOUT=5m
+HA_INTEGRATION_TEST_TIMEOUT=15m
 ```
 
 ### Creating a Long-Lived Access Token
@@ -54,7 +54,10 @@ HA_INTEGRATION_TEST_TIMEOUT=5m
 ### Run All Integration Tests
 
 ```bash
-go test -tags=integration -v ./internal/handlers/integration/...
+task test:integration
+
+# or directly; go test's default -timeout of 10 minutes is too short for all suites
+go test -timeout=60m -tags=integration -v ./internal/handlers/integration/...
 ```
 
 ### Run Specific Test Suites
@@ -73,7 +76,7 @@ go test -tags=integration -v ./internal/handlers/integration/... -run TestCounte
 ### Run with Verbose Output
 
 ```bash
-go test -tags=integration -v ./internal/handlers/integration/... 2>&1 | tee test-output.log
+go test -timeout=60m -tags=integration -v ./internal/handlers/integration/... 2>&1 | tee test-output.log
 ```
 
 ## Test Categories
@@ -245,10 +248,16 @@ echo $HA_INTEGRATION_TEST_TOKEN
 
 ### Timeout errors
 
-Increase the timeout:
+Two limits apply:
+
+- **Per suite**: `HA_INTEGRATION_TEST_TIMEOUT` (default 15 minutes). When it is used up, the remaining tests of that suite fail with `context deadline exceeded`.
+- **Whole run**: `go test -timeout` (60 minutes in `task test:integration`, 10 minutes if not given). Each suite stops one minute before this limit, so its cleanup can still remove the test entities. Suites that would start later fail with `no time left before the go test -timeout`.
+
+Increase the limit that was hit:
 
 ```bash
-export HA_INTEGRATION_TEST_TIMEOUT=10m
+export HA_INTEGRATION_TEST_TIMEOUT=30m
+go test -timeout=90m -tags=integration -v ./internal/handlers/integration/...
 ```
 
 ### Entity creation failures
@@ -275,7 +284,7 @@ integration-tests:
       env:
         HA_INTEGRATION_TEST_URL: ${{ secrets.HA_TEST_URL }}
         HA_INTEGRATION_TEST_TOKEN: ${{ secrets.HA_TEST_TOKEN }}
-      run: go test -tags=integration -v ./internal/handlers/integration/...
+      run: go test -timeout=60m -tags=integration -v ./internal/handlers/integration/...
 ```
 
 **Important:** Integration tests should not run on every commit. Use manual triggers or schedule them for off-peak hours to avoid overwhelming your Home Assistant instance.
