@@ -1,8 +1,9 @@
 #!/bin/sh
 # roborev post-rewrite hook v3 - remaps reviews after rebase/amend
-ROBOREV="C:\\Users\\zorak\\.roborev\\bin\\roborev.exe"
+ROBOREV=$(command -v roborev 2>/dev/null) || true
 if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null) || true
-    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
+    # Git GUIs may start hooks without the user's PATH.
+    ROBOREV="$HOME/.roborev/bin/roborev.exe"
+    [ -x "$ROBOREV" ] || exit 0
 fi
 "$ROBOREV" remap --quiet 2>/dev/null

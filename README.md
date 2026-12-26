@@ -64,7 +64,7 @@ Requires Go 1.27 or later.
 ```bash
 git clone https://github.com/zorak1103/ha-mcp.git
 cd ha-mcp
-task install-hooks  # install git pre-commit hook (auto-fixes gofmt on every commit)
+task install-hooks  # install git hooks (gofmt on commit, go vet + golangci-lint on push; see CONTRIBUTING.md)
 task lint:install   # install golangci-lint built with your local Go toolchain
 go build -o ha-mcp ./cmd/ha-mcp
 ```

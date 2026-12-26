@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # roborev pre-push hook v4 - flushes pending post-commit batches before push
 _roborev_flush() {
-ROBOREV="C:\\Users\\zorak\\.roborev\\bin\\roborev.exe"
+ROBOREV=$(command -v roborev 2>/dev/null) || true
 if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null) || true
-    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
+    # Git GUIs may start hooks without the user's PATH.
+    ROBOREV="$HOME/.roborev/bin/roborev.exe"
+    [ -x "$ROBOREV" ] || return 0
 fi
 _roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-pre-push.XXXXXX") || return 0
 cat > "$_roborev_input"
