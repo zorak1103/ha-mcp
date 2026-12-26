@@ -511,7 +511,7 @@ Natural output of `get_state` and `query_entities` shows `unavailable` and `unkn
 }
 ```
 
-Natural history output shows times in the Home Assistant instance's time zone and names it once in the first line (`Times in Europe/Berlin.`); if the zone cannot be read, times are in UTC and labeled so. `format=json` timestamps carry their offset (`verbose=true` returns raw rows with Unix seconds in `lc`/`lu`).
+Natural history output shows times in the Home Assistant instance's time zone and names it once in the first line (`Times in Europe/Berlin.`); if the zone cannot be read, times are in UTC and labeled so. A time in the hour that repeats when the clocks go back carries its abbreviation (`02:30 CEST`, `02:30 CET`), also in `get_logbook`. `format=json` timestamps carry their offset (`verbose=true` returns raw rows with Unix seconds in `lc`/`lu`).
 
 ### Get Attribute Changes
 

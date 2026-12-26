@@ -240,7 +240,7 @@ func formatAttributeSectionNatural(ctx context.Context, section attributeSection
 	lines := make([]string, 0, len(section.changes)+2)
 	lines = append(lines, fmt.Sprintf("Attribute %s of %s: %d %s.", attr, section.label(), section.total, changeNoun(section.total)))
 	for _, change := range section.changes {
-		ts := change.At.In(loc).Format(displayMinuteLayout)
+		ts := formatter.FormatLocalTime(change.At, loc, formatter.MinuteLayout)
 		if change.Start {
 			lines = append(lines, fmt.Sprintf("%s (start) → %s", ts, attributeValueText(change.New)))
 			continue

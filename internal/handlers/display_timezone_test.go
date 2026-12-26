@@ -182,3 +182,70 @@ func TestGetLogbook_TimeRangeInInstanceZone(t *testing.T) {
 		}
 	})
 }
+
+// TestNaturalTimes_RepeatedHourIsDistinguishable pins that the two instants sharing one wall
+// clock time when daylight saving time ends are shown differently, while all other timestamps
+// stay without a suffix.
+func TestNaturalTimes_RepeatedHourIsDistinguishable(t *testing.T) {
+	t.Parallel()
+
+	const summer = 1792888200 // 2026-10-25T00:30:00Z, 02:30 CEST in Berlin
+	const winter = summer + 3600
+	client := zonedHistoryClient("Europe/Berlin", nil)
+	client.GetHistoryFn = func(context.Context, []string, time.Time, time.Time, homeassistant.HistoryOptions) (map[string][]homeassistant.HistoryEntry, error) {
+		row := func(ts float64, level float64) homeassistant.HistoryEntry {
+			return homeassistant.HistoryEntry{State: "on", Attributes: map[string]any{"level": level}, LastChanged: ts, LastUpdated: ts}
+		}
+		return map[string][]homeassistant.HistoryEntry{"sensor.a": {row(summer-3600, 1), row(summer, 2), row(winter, 3), row(winter+3600, 4)}}, nil
+	}
+	client.GetLogbookFn = func(_ context.Context, _, _ string, ids []string) ([]homeassistant.LogbookEntry, error) {
+		entries := make([]homeassistant.LogbookEntry, 0, 2*len(ids))
+		for _, id := range ids {
+			for _, when := range []string{"2026-10-25T00:30:00+00:00", "2026-10-25T01:30:00+00:00"} {
+				entries = append(entries, homeassistant.LogbookEntry{When: when, Name: id, EntityID: id, State: "on"})
+			}
+		}
+		return entries, nil
+	}
+
+	history := func(args map[string]any) string {
+		t.Helper()
+		args["entity_id"], args["format"] = "sensor.a", "natural"
+		text, isErr := runMultiHistory(t, client, args)
+		if isErr {
+			t.Fatalf("unexpected error result: %s", text)
+		}
+		return text
+	}
+	result, err := NewLogbookHandlers().handleGetLogbook(context.Background(), client, map[string]any{
+		"mode": "correlation", "format": "natural", "entity_ids": []any{"light.a", "light.b"},
+		"start_time": "2026-10-25T00:30:00Z", "end_time": "2026-10-25T01:30:00Z",
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("handleGetLogbook() = %+v, %v", result, err)
+	}
+
+	outputs := []struct {
+		name, text string
+		want       []string
+	}{
+		{"state rows", history(map[string]any{}), []string{
+			"\n2026-10-25 01:30 → on\n2026-10-25 02:30 CEST → on\n2026-10-25 02:30 CET → on\n2026-10-25 03:30 → on",
+		}},
+		{"attribute changes", history(map[string]any{"attribute": "level"}), []string{
+			"\n2026-10-25 01:30 (start) → 1\n2026-10-25 02:30 CEST 1 → 2\n2026-10-25 02:30 CET 2 → 3\n2026-10-25 03:30 3 → 4",
+		}},
+		{"correlation", result.Content[0].Text, []string{
+			"Time Range: 2026-10-25 02:30 CEST to 2026-10-25 02:30 CET (Europe/Berlin)\n",
+			"1. 2026-10-25 02:30:00 CEST\n",
+			"2. 2026-10-25 02:30:00 CET\n",
+		}},
+	}
+	for _, out := range outputs {
+		for _, want := range out.want {
+			if !strings.Contains(out.text, want) {
+				t.Errorf("%s: missing %q, got:\n%s", out.name, want, out.text)
+			}
+		}
+	}
+}

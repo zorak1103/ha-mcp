@@ -5,12 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
-
-// displayMinuteLayout is the timestamp layout of natural output. It carries no offset, so
-// output using it must name the zone (naturalTimesHeader, formatTimeRange).
-const displayMinuteLayout = "2006-01-02 15:04"
 
 // displayLocation returns the Home Assistant instance's time zone for showing timestamps. It
 // falls back to UTC, never to this process's own zone, when the config cannot be read or names
@@ -34,5 +31,7 @@ func naturalTimesHeader(loc *time.Location) string {
 
 // formatTimeRange renders a query window in loc, naming the zone once at the end.
 func formatTimeRange(start, end time.Time, loc *time.Location) string {
-	return fmt.Sprintf("%s to %s (%s)", start.In(loc).Format(displayMinuteLayout), end.In(loc).Format(displayMinuteLayout), loc)
+	return fmt.Sprintf("%s to %s (%s)",
+		formatter.FormatLocalTime(start, loc, formatter.MinuteLayout),
+		formatter.FormatLocalTime(end, loc, formatter.MinuteLayout), loc)
 }

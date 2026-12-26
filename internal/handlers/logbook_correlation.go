@@ -280,7 +280,7 @@ func formatCorrelationNatural(report CorrelationReport, loc *time.Location) stri
 	result.WriteString("Correlations (events within time window):\n\n")
 	for i, group := range report.Correlations {
 		groupTime, _ := parseTimeString(group.Timestamp)
-		fmt.Fprintf(&result, "%d. %s\n", i+1, groupTime.In(loc).Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(&result, "%d. %s\n", i+1, formatter.FormatLocalTime(groupTime, loc, "2006-01-02 15:04:05"))
 
 		for _, event := range group.Events {
 			if event.DelayMs == 0 {
