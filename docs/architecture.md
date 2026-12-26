@@ -255,7 +255,7 @@ Integration tests verify the MCP server against a real Home Assistant instance. 
 ```bash
 export HA_INTEGRATION_TEST_URL=http://homeassistant.local:8123
 export HA_INTEGRATION_TEST_TOKEN=<your-long-lived-access-token>
-export HA_INTEGRATION_TEST_TIMEOUT=5m  # optional
+export HA_INTEGRATION_TEST_TIMEOUT=15m  # optional, per suite (default 15m)
 ```
 
 **Running integration tests:**

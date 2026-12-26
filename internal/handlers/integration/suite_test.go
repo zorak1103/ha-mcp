@@ -21,6 +21,27 @@ import (
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
+const (
+	// defaultSuiteTimeout is the budget of one suite unless HA_INTEGRATION_TEST_TIMEOUT is set.
+	// The slowest suite, TestAutomationToolDispatch, needs about 6.5 minutes.
+	defaultSuiteTimeout = 15 * time.Minute
+
+	// teardownReserve is the time kept free before go test's -timeout: one CleanupTimeout for the
+	// registered cleanups of an expired suite (RegisterCleanup), one for TearDownSuite.
+	teardownReserve = 2 * CleanupTimeout
+)
+
+// suiteBudget returns how long a suite may run: timeout, but no longer than until teardownReserve
+// before the test binary's deadline. A -timeout abort panics the binary, which skips the teardown
+// and leaves test entities in Home Assistant; an expired suite context only fails the tests.
+// The result is zero or negative when no time is left.
+func suiteBudget(timeout time.Duration, now, deadline time.Time, hasDeadline bool) time.Duration {
+	if !hasDeadline {
+		return timeout
+	}
+	return min(timeout, deadline.Sub(now)-teardownReserve)
+}
+
 // TestConfig holds configuration for integration tests.
 type TestConfig struct {
 	URL     string
@@ -54,7 +75,7 @@ func LoadTestConfig(t *testing.T) *TestConfig {
 		return nil
 	}
 
-	timeout := 5 * time.Minute
+	timeout := defaultSuiteTimeout
 	if timeoutStr := os.Getenv("HA_INTEGRATION_TEST_TIMEOUT"); timeoutStr != "" {
 		if d, err := time.ParseDuration(timeoutStr); err == nil {
 			timeout = d
@@ -76,6 +97,10 @@ type IntegrationTestSuite struct {
 	config   *TestConfig
 	ctx      context.Context
 	cancel   context.CancelFunc
+
+	// lateCleanupCtx replaces ctx in cleanups that run after ctx expired, see RegisterCleanup.
+	lateCleanupCtx    context.Context
+	lateCleanupCancel context.CancelFunc
 }
 
 // SetupSuite runs before all tests in the suite.
@@ -85,7 +110,10 @@ func (s *IntegrationTestSuite) SetupSuite() {
 		return
 	}
 
-	s.ctx, s.cancel = context.WithTimeout(context.Background(), s.config.Timeout)
+	deadline, hasDeadline := s.T().Deadline()
+	budget := suiteBudget(s.config.Timeout, time.Now(), deadline, hasDeadline)
+	s.Require().Positive(budget, "no time left before the go test -timeout, raise it")
+	s.ctx, s.cancel = context.WithTimeout(context.Background(), budget)
 
 	// Create client using factory - use the suite context so connection lives for the duration of tests
 	client, err := homeassistant.NewDefaultWSClient(s.ctx, s.config.URL, s.config.Token)
@@ -187,6 +215,9 @@ func (s *IntegrationTestSuite) TearDownSuite() {
 
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.lateCleanupCancel != nil {
+		s.lateCleanupCancel()
 	}
 
 	// Close client using the factory helper
@@ -310,8 +341,21 @@ func (s *IntegrationTestSuite) deleteTestBlueprint(domain, path string) {
 
 // RegisterCleanup registers a cleanup function to be called after the test.
 // This ensures cleanup happens even if the test fails.
+// When the suite context has expired by then, Context returns a live one during cleanupFn, since
+// TearDownSuite does not sweep every domain. All cleanups of the suite share that context's
+// CleanupTimeout, to stay within teardownReserve.
 func (s *IntegrationTestSuite) RegisterCleanup(cleanupFn func()) {
-	s.T().Cleanup(cleanupFn)
+	s.T().Cleanup(func() {
+		if s.ctx != nil && s.ctx.Err() != nil {
+			if s.lateCleanupCtx == nil {
+				s.lateCleanupCtx, s.lateCleanupCancel = context.WithTimeout(context.Background(), CleanupTimeout)
+			}
+			suiteCtx := s.ctx
+			s.ctx = s.lateCleanupCtx
+			defer func() { s.ctx = suiteCtx }()
+		}
+		cleanupFn()
+	})
 }
 
 // CreateTestLabel creates a label named GenerateTestID(suffix) and registers its deletion as
@@ -328,6 +372,7 @@ func (s *IntegrationTestSuite) CreateTestLabel(suffix string) string {
 
 // WaitForEntity waits for an entity to appear with a specific state.
 // This is useful after creating entities that take time to initialize.
+// On timeout the error includes the last GetState failure, if any.
 func (s *IntegrationTestSuite) WaitForEntity(entityID string, timeout time.Duration) (*homeassistant.Entity, error) {
 	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
@@ -335,14 +380,22 @@ func (s *IntegrationTestSuite) WaitForEntity(entityID string, timeout time.Durat
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
+	var lastErr error
 	for {
 		select {
 		case <-ctx.Done():
+			if lastErr != nil {
+				return nil, fmt.Errorf("%w (last GetState error: %w)", ctx.Err(), lastErr)
+			}
 			return nil, ctx.Err()
 		case <-ticker.C:
 			entity, err := s.client.GetState(ctx, entityID)
 			if err == nil && entity != nil {
 				return entity, nil
+			}
+			// A failure caused by the timeout itself would hide the real one.
+			if ctx.Err() == nil {
+				lastErr = err
 			}
 		}
 	}

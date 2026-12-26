@@ -132,6 +132,8 @@ var templateSubtypeCases = []templateSubtypeCase{
 				"state":    "{{ 'off' }}",
 				"turn_on":  toggleAction(actionTargetEntityID),
 				"turn_off": toggleAction(actionTargetEntityID),
+				// Home Assistant accepts "level" (updateArg) only together with it.
+				"set_level": toggleAction(actionTargetEntityID),
 			}
 		},
 		updateArg: func(string) (string, any) { return "level", "{{ 100 }}" },
@@ -203,11 +205,14 @@ var templateSubtypeCases = []templateSubtypeCase{
 			return map[string]any{
 				"state": "{{ 'docked' }}",
 				"start": toggleAction(actionTargetEntityID),
+				// Home Assistant accepts these two only together, on create as well.
+				"fan_speed_list": []any{"low", "high"},
+				"set_fan_speed":  toggleAction(actionTargetEntityID),
 			}
 		},
 		// "fan_speed_list" renames to "fan_speeds" - regression target,
 		// same reason as template_cover's "set_position" above.
-		updateArg: func(string) (string, any) { return "fan_speed_list", []any{"low", "high"} },
+		updateArg: func(string) (string, any) { return "fan_speed_list", []any{"low", "medium", "high"} },
 	},
 	{
 		helperType: "template_weather",

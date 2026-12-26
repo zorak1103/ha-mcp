@@ -45,13 +45,13 @@ Non-ASCII characters in `name` are stripped during slugification. Use ASCII name
 | Humidistat from switch + sensor                | `generic_hygrostat`      | Switch must be `switch.*`, sensor `sensor.*`   |
 | Expose a switch as a cover/fan/light/etc.      | `switch_as_x`            | Switch must be `switch.*`                      |
 | Templated switch with turn_on/turn_off actions | `template_switch`        | `turn_on`/`turn_off` action fields, both optional |
-| Templated light with brightness/color control  | `template_light`         | `turn_on`/`turn_off` required; optional `level`, `hs`, `temperature` |
+| Templated light with brightness/color control  | `template_light`         | `turn_on`/`turn_off` required; optional `level`, `hs`, `temperature`, each with its `set_*` action |
 | Templated button that runs an action on press  | `template_button`        | `press` action field                           |
 | Templated number input with a set_value action | `template_number`        | `set_value` action required; `min`/`max`/`step` |
 | Templated dropdown with a select_option action | `template_select`        | `options_template` (Jinja list) required       |
 | Templated cover with open/close/stop actions   | `template_cover`         | `open`/`close` must be supplied together or not at all |
 | Templated lock with lock/unlock actions        | `template_lock`          | `lock`/`unlock` required; code format via `lock_code_format` |
-| Templated vacuum with start/stop/pause actions | `template_vacuum`        | `start` required                               |
+| Templated vacuum with start/stop/pause actions | `template_vacuum`        | `start` required; `fan_speed_list` and `set_fan_speed` only together |
 | Templated fan with turn_on/turn_off/speed      | `template_fan`           | `state`, `turn_on`, `turn_off` required        |
 
 ## Source entity domain requirements

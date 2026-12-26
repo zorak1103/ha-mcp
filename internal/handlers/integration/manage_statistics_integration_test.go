@@ -74,9 +74,10 @@ func (s *ManageStatisticsIntegrationTestSuite) TestManageStatisticsLifecycle() {
 	templateName := GenerateTestID("stats_mgmt_sensor")
 	templateEntityID := BuildEntityID("sensor", templateName)
 
+	// Not ctx: only s.Context() is live in a cleanup after the suite budget.
 	s.RegisterCleanup(func() {
-		_ = s.Client().DeleteHelper(ctx, templateEntityID)
-		_ = s.Client().DeleteHelper(ctx, inputEntityID)
+		_ = s.Client().DeleteHelper(s.Context(), templateEntityID)
+		_ = s.Client().DeleteHelper(s.Context(), inputEntityID)
 	})
 
 	sourceConfig := homeassistant.HelperConfig{

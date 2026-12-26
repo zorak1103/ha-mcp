@@ -3,6 +3,7 @@ package handlers
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
@@ -336,6 +337,27 @@ func TestTemplateHelperProperties_DeterministicAcrossCalls(t *testing.T) {
 		got := templateHelperProperties()
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("templateHelperProperties() call %d differs from first call", i)
+		}
+	}
+}
+
+// TestTemplateHelperProperties_NameRequiredCompanionFields pins that a field Home Assistant
+// accepts only together with another one (_REQUIRED_OPTIONS in its template config_flow.py) names
+// that other field in its description, so a caller does not learn it from a rejected write.
+func TestTemplateHelperProperties_NameRequiredCompanionFields(t *testing.T) {
+	t.Parallel()
+
+	props := templateHelperProperties()
+	for arg, companion := range map[string]string{
+		"level":          "set_level",
+		"hs":             "set_hs",
+		"temperature":    "set_temperature",
+		"fan_speed":      "fan_speed_list",
+		"fan_speed_list": "set_fan_speed",
+		"set_fan_speed":  "fan_speed_list",
+	} {
+		if want := "requires " + companion; !strings.Contains(props[arg].Description, want) {
+			t.Errorf("description of %q = %q, want it to contain %q", arg, props[arg].Description, want)
 		}
 	}
 }
