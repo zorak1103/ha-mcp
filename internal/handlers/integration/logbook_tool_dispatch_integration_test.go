@@ -5,6 +5,7 @@ package integration
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,4 +103,66 @@ func (s *LogbookToolDispatchTestSuite) TestGetLogbookEntityIDsFiltersToRequested
 		s.Contains([]string{idA, idB}, id, "entry for unrequested entity %q returned", id)
 	}
 	s.NotContains(seen, idC, "the third entity changed state but was not requested")
+}
+
+// TestGetLogbookTimeRangeCanBePassedBack verifies that time_range names the time zone this Home
+// Assistant instance is configured with, and that the two times copied from it select the same
+// window and entries as the original bounds with an explicit offset.
+func (s *LogbookToolDispatchTestSuite) TestGetLogbookTimeRangeCanBePassedBack() {
+	cfg, err := s.Client().GetConfig(s.Context())
+	s.Require().NoError(err)
+
+	name := GenerateTestID("lb_zone")
+	entityID := BuildEntityID("input_boolean", name)
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteHelper(s.Context(), entityID)
+	})
+	s.Require().NoError(s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
+		Platform: "input_boolean",
+		Config:   map[string]any{"name": name, "initial": false},
+	}))
+	_, err = s.WaitForEntity(entityID, 10*time.Second)
+	s.Require().NoError(err)
+	_, err = s.Client().CallService(s.Context(), "input_boolean", "toggle", map[string]any{"entity_id": entityID})
+	s.Require().NoError(err)
+
+	query := func(start, end string) (timeRange, entries string, count int) {
+		result := s.CallTool("get_logbook", map[string]any{"entity_id": entityID, "start_time": start, "end_time": end})
+		s.Require().False(result.IsError, "get_logbook should succeed, got: %s", resultText(result))
+		var parsed struct {
+			TimeRange  string          `json:"time_range"`
+			EntryCount int             `json:"entry_count"`
+			Entries    json.RawMessage `json:"entries"`
+		}
+		s.Require().NoError(json.Unmarshal([]byte(resultText(result)), &parsed))
+		return parsed.TimeRange, string(parsed.Entries), parsed.EntryCount
+	}
+
+	// Whole minutes, since time_range shows no seconds; the end lies ahead of the toggle. The
+	// window is short, so a misread offset would miss the entries.
+	now := time.Now().UTC().Truncate(time.Minute)
+	start, end := now.Add(-5*time.Minute).Format(time.RFC3339), now.Add(5*time.Minute).Format(time.RFC3339)
+
+	var timeRange, entries string
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		var count int
+		timeRange, entries, count = query(start, end)
+		if count >= 1 { // the toggle; Home Assistant does not log the creation
+			break
+		}
+		if time.Now().After(deadline) {
+			s.Require().Fail("timed out waiting for logbook entries", entries)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	window, found := strings.CutSuffix(timeRange, " ("+cfg.TimeZone+")")
+	s.Require().True(found, "time_range %q must name the zone %s", timeRange, cfg.TimeZone)
+	shownStart, shownEnd, found := strings.Cut(window, " to ")
+	s.Require().True(found, "time_range %q must hold two times", timeRange)
+
+	copiedRange, copiedEntries, _ := query(shownStart, shownEnd)
+	s.Equal(timeRange, copiedRange, "the copied times must select the same window")
+	s.JSONEq(entries, copiedEntries, "the copied times must return the same entries")
 }
