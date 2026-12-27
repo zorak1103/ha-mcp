@@ -643,8 +643,9 @@ func TestServer_HandleInitialize(t *testing.T) {
 	if result.ServerInfo.Name != ServerName {
 		t.Errorf("ServerInfo.Name = %q, want %q", result.ServerInfo.Name, ServerName)
 	}
-	if result.ServerInfo.Version != ServerVersion {
-		t.Errorf("ServerInfo.Version = %q, want %q", result.ServerInfo.Version, ServerVersion)
+	// Without SetBuildInfo the server reports a local build.
+	if result.ServerInfo.Version != "dev" {
+		t.Errorf("ServerInfo.Version = %q, want %q", result.ServerInfo.Version, "dev")
 	}
 }
 
@@ -1848,9 +1849,6 @@ func TestServer_Constants(t *testing.T) {
 
 	if ServerName != "ha-mcp" {
 		t.Errorf("ServerName = %q, want %q", ServerName, "ha-mcp")
-	}
-	if ServerVersion != "1.0.0" {
-		t.Errorf("ServerVersion = %q, want %q", ServerVersion, "1.0.0")
 	}
 	if ProtocolVersion != "2024-11-05" {
 		t.Errorf("ProtocolVersion = %q, want %q", ProtocolVersion, "2024-11-05")

@@ -458,6 +458,7 @@ func (a *App) initMCPServer(
 	}
 
 	server := mcp.NewServer(clientPool, defaultClient, registry, cfg.Server.Port, logger)
+	server.SetBuildInfo(mcp.BuildInfo{Version: version, Commit: commit, Date: date})
 	server.SetHost(cfg.Server.Host)
 	server.SetAllowedOrigins(cfg.Server.AllowedOrigins)
 	server.SetAuthToken(cfg.Server.AuthToken)

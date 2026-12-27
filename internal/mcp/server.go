@@ -23,8 +23,6 @@ import (
 const (
 	// ServerName is the name reported in MCP initialize response.
 	ServerName = "ha-mcp"
-	// ServerVersion is the version reported in MCP initialize response.
-	ServerVersion = "1.0.0"
 	// ProtocolVersion is the MCP protocol version supported.
 	ProtocolVersion = "2024-11-05"
 )
@@ -99,6 +97,7 @@ type Server struct {
 	logger        *logging.Logger
 	toolFilter    *ToolFilterEngine // Optional tool filter for access control
 	waitConfig    WaitConfig        // Polling config injected into handler contexts
+	buildInfo     BuildInfo         // Running build, reported by initialize and injected into handler contexts
 	mu            sync.RWMutex
 	initialized   bool
 	ipLimiters    map[string]*ipLimiterEntry
@@ -133,6 +132,7 @@ func NewServer(
 		port:          port,
 		logger:        logger,
 		waitConfig:    DefaultWaitConfig(),
+		buildInfo:     DefaultBuildInfo(),
 		ipLimiters:    make(map[string]*ipLimiterEntry),
 
 		toolCallBudget: ToolCallBudget,
@@ -403,7 +403,7 @@ func (s *Server) handleInitialize(req *Request) *Response {
 		},
 		ServerInfo: Implementation{
 			Name:    ServerName,
-			Version: ServerVersion,
+			Version: s.buildInfo.Version,
 		},
 		Instructions: instructions,
 	}
@@ -547,6 +547,7 @@ func (s *Server) handleToolsCall(ctx context.Context, req *Request, r *http.Requ
 // both share one deadline.
 func (s *Server) executeTool(ctx context.Context, req *Request, client homeassistant.Client, handler ToolHandler, params ToolsCallParams) *Response {
 	ctx = context.WithValue(ctx, waitContextKey{}, s.waitConfig)
+	ctx = WithBuildInfo(ctx, s.buildInfo)
 	ctx = WithJSONResponseBudget(ctx, s.maxJSONResponseBytes)
 	ctx = WithArgumentOrder(ctx, s.captureArgumentOrder(req.Params))
 	result, err := handler(ctx, client, params.Arguments)
