@@ -17,7 +17,7 @@ Whenever the user mentions HA entities, automations, scripts, scenes, helpers, d
 - Call `manage_*:get` **before** `update` or `patch` — `list` returns summary only, Config is not populated.
 - Use `manage_automation` / `manage_script` / `manage_scene` for CRUD — never `call_service` for lifecycle.
 - Smart Wait is server-side — after mutations the server polls and appends `State changes: entity: old → new` (with `format=json`: a `state_changes` field) — do not poll manually.
-- All IDs accept entity_id, config UUID, or friendly-name substring — use whichever you have.
+- For `get`, IDs accept entity_id, config UUID, or friendly-name substring. For `update`/`patch`/`delete`, pass the exact ID: most tools refuse a name fragment.
 
 ## Skills
 

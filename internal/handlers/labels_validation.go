@@ -42,7 +42,7 @@ func unknownLabelIDs(labels []homeassistant.LabelRegistryEntry, supplied []strin
 }
 
 // findLabelIDByName returns the label_id of the registry entry whose Name matches input
-// case-insensitively in full. Unlike LabelHandlers.findLabelByInput (labels.go), this is a
+// case-insensitively in full. Unlike labelLookup.findForRead (registry_lookup.go), this is a
 // strict full-name match, not a substring match - a substring match would make this too
 // lenient to validate against (e.g. "a" would "match" any label whose name contains an "a").
 func findLabelIDByName(labels []homeassistant.LabelRegistryEntry, input string) (string, bool) {

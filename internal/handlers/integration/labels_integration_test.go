@@ -241,3 +241,41 @@ func (s *LabelIntegrationTestSuite) TestMultipleLabels() {
 	_, err = s.FindLabelByID(label2ID)
 	s.Error(err, "Label 2 should be deleted")
 }
+
+// TestLabelDeleteTargetsExactName verifies that manage_label delete refuses a name fragment and
+// acts on the exact name, not on another label whose name contains it (issue #510).
+func (s *LabelIntegrationTestSuite) TestLabelDeleteTargetsExactName() {
+	// Spaces and capitals keep the names different from the label_id HA slugifies from them.
+	name := GenerateTestID("exact") + " Label"
+	longerName := name + " Longer"
+
+	s.RegisterCleanup(func() {
+		labels, _ := s.Client().GetLabelRegistry(s.Context())
+		for _, label := range labels {
+			if label.Name == name || label.Name == longerName {
+				_ = s.Client().DeleteLabel(s.Context(), label.LabelID)
+			}
+		}
+	})
+
+	longer, err := s.Client().CreateLabel(s.Context(), homeassistant.LabelConfig{Name: longerName})
+	s.Require().NoError(err)
+	exact, err := s.Client().CreateLabel(s.Context(), homeassistant.LabelConfig{Name: name})
+	s.Require().NoError(err)
+
+	s.Require().NotEqual(name, exact.LabelID, "the name must differ from the ID, or this only tests the ID match")
+
+	// Without its last character the name is a fragment of both labels and equals neither.
+	res := s.CallTool("manage_label", map[string]any{"action": "delete", "label_id": name[:len(name)-1]})
+	s.Require().True(res.IsError, "a name fragment must be refused, got: %s", resultText(res))
+	s.Contains(resultText(res), longer.LabelID)
+	s.Contains(resultText(res), exact.LabelID)
+
+	res = s.CallTool("manage_label", map[string]any{"action": "delete", "label_id": name})
+	s.Require().False(res.IsError, "delete by exact name should succeed, got: %s", resultText(res))
+
+	_, err = s.FindLabelByID(exact.LabelID)
+	s.Error(err, "the named label should be gone")
+	_, err = s.FindLabelByID(longer.LabelID)
+	s.NoError(err, "the label that only contains the name must survive")
+}

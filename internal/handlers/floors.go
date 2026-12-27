@@ -66,7 +66,7 @@ func (h *FloorHandlers) buildFloorSchema() mcp.JSONSchema {
 			},
 			"floor_id": {
 				Type:        "string",
-				Description: "Floor identifier or name. Required for get/update/delete. Accepts exact floor_id or case-insensitive name search.",
+				Description: "Floor identifier or name. Required for get/update/delete. Accepts the exact floor_id or a name (case-insensitive): get also matches part of a name; update/delete need the full name of exactly one floor, otherwise they are refused with candidates.",
 			},
 			"name": {
 				Type:        "string",
@@ -165,7 +165,7 @@ func (h *FloorHandlers) handleGet(ctx context.Context, client homeassistant.Clie
 		return errorResult(fmt.Sprintf("error getting floors: %v", err)), nil
 	}
 
-	floor, findErr := h.findFloorByInput(floors, floorID)
+	floor, findErr := floorLookup.findForRead(floors, floorID)
 	if findErr != nil {
 		return errorResult(findErr.Error()), nil
 	}
@@ -257,34 +257,14 @@ func (h *FloorHandlers) handleDelete(ctx context.Context, client homeassistant.C
 // Helper Functions
 // =============================================================================
 
-// findFloorByInput performs two-phase lookup: exact ID match, then case-insensitive name substring match.
-func (h *FloorHandlers) findFloorByInput(floors []homeassistant.FloorRegistryEntry, input string) (*homeassistant.FloorRegistryEntry, error) {
-	// Phase 1: Exact ID match
-	for i := range floors {
-		if floors[i].FloorID == input {
-			return &floors[i], nil
-		}
-	}
-
-	// Phase 2: Case-insensitive name substring match
-	lowerInput := strings.ToLower(input)
-	for i := range floors {
-		if strings.Contains(strings.ToLower(floors[i].Name), lowerInput) {
-			return &floors[i], nil
-		}
-	}
-
-	return nil, fmt.Errorf("floor not found: %s (tried as floor_id and name)", input)
-}
-
-// resolveFloorID resolves a floor input (ID or name) to the actual floor ID.
+// resolveFloorID resolves a floor input (ID or exact name, see findForWrite) to the actual floor ID.
 func (h *FloorHandlers) resolveFloorID(ctx context.Context, client homeassistant.Client, input string) (string, error) {
 	floors, err := client.GetFloorRegistry(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error fetching floors: %w", err)
 	}
 
-	floor, err := h.findFloorByInput(floors, input)
+	floor, err := floorLookup.findForWrite(floors, input)
 	if err != nil {
 		return "", err
 	}
@@ -292,14 +272,14 @@ func (h *FloorHandlers) resolveFloorID(ctx context.Context, client homeassistant
 	return floor.FloorID, nil
 }
 
-// resolveFloorEntry resolves a floor input (ID or name) to the full FloorRegistryEntry.
+// resolveFloorEntry resolves a floor input (ID or exact name, see findForWrite) to the full FloorRegistryEntry.
 func (h *FloorHandlers) resolveFloorEntry(ctx context.Context, client homeassistant.Client, input string) (*homeassistant.FloorRegistryEntry, error) {
 	floors, err := client.GetFloorRegistry(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("error fetching floors: %w", err)
 	}
 
-	floor, err := h.findFloorByInput(floors, input)
+	floor, err := floorLookup.findForWrite(floors, input)
 	if err != nil {
 		return nil, err
 	}

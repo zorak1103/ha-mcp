@@ -84,7 +84,7 @@
 
 **Config Entry group cleanup**: Config Entry helpers (groups included) are deleted by `HybridClient.DeleteHelper`, which finds the entity's `config_entry_id` in the entity registry and calls `DeleteConfigEntry`; the bare WS `DeleteHelper` rejects non-WS platforms up front. `RemoveEntityRegistryEntry()` only removes the registry entry and leaves the config entry behind, so it is a last-resort fallback (integration `cleanup.go`), not the default
 
-**Registry tool name resolution**: When adding name-based lookup to registry tools (`manage_*`), use two-phase pattern: `find<Type>ByInput(items, input)` (exact ID → case-insensitive name substring) + `resolve<Type>ID(ctx, client, input)` for update/delete
+**Registry tool name resolution**: Name-based lookup in registry tools (`manage_*`) goes through a `registryLookup` (`registry_lookup.go`): `findForRead` for `get` (exact ID → exact name → name substring), `findForWrite` for update/delete (exact ID → full name of exactly one item, else refused with candidates). Never resolve a write target with `findForRead`: its substring match lands on an item the caller did not name
 
 **Detail map field collisions**: When building detail maps from state attributes, check for field name conflicts with reserved keys (`entity_id`, `state`, `friendly_name`) — rename attribute values to prevent overwriting
 

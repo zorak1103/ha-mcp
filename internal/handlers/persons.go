@@ -66,7 +66,7 @@ func (h *PersonHandlers) buildPersonSchema() mcp.JSONSchema {
 			},
 			"person_id": {
 				Type:        "string",
-				Description: "Person identifier or name. Required for get/update/delete. Accepts exact person_id or case-insensitive name search.",
+				Description: "Person identifier or name. Required for get/update/delete. Accepts the exact person_id or a name (case-insensitive): get also matches part of a name; update/delete need the full name of exactly one person, otherwise they are refused with candidates.",
 			},
 			"name": {
 				Type:        "string",
@@ -157,7 +157,7 @@ func (h *PersonHandlers) handleGet(ctx context.Context, client homeassistant.Cli
 		return errorResult(fmt.Sprintf("error getting persons: %v", err)), nil
 	}
 
-	person, findErr := h.findPersonByInput(persons, personID)
+	person, findErr := personLookup.findForRead(persons, personID)
 	if findErr != nil {
 		return errorResult(findErr.Error()), nil
 	}
@@ -241,34 +241,14 @@ func (h *PersonHandlers) handleDelete(ctx context.Context, client homeassistant.
 // Helper Functions
 // =============================================================================
 
-// findPersonByInput performs two-phase lookup: exact ID match, then case-insensitive name substring match.
-func (h *PersonHandlers) findPersonByInput(persons []homeassistant.PersonRegistryEntry, input string) (*homeassistant.PersonRegistryEntry, error) {
-	// Phase 1: Exact ID match
-	for i := range persons {
-		if persons[i].ID == input {
-			return &persons[i], nil
-		}
-	}
-
-	// Phase 2: Case-insensitive name substring match
-	lowerInput := strings.ToLower(input)
-	for i := range persons {
-		if strings.Contains(strings.ToLower(persons[i].Name), lowerInput) {
-			return &persons[i], nil
-		}
-	}
-
-	return nil, fmt.Errorf("person not found: %s (tried as person_id and name)", input)
-}
-
-// resolvePersonID resolves a person input (ID or name) to the actual person ID.
+// resolvePersonID resolves a person input (ID or exact name, see findForWrite) to the actual person ID.
 func (h *PersonHandlers) resolvePersonID(ctx context.Context, client homeassistant.Client, input string) (string, error) {
 	persons, err := client.GetPersons(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error fetching persons: %w", err)
 	}
 
-	person, err := h.findPersonByInput(persons, input)
+	person, err := personLookup.findForWrite(persons, input)
 	if err != nil {
 		return "", err
 	}
