@@ -342,8 +342,9 @@ func (s *IntegrationTestSuite) deleteTestBlueprint(domain, path string) {
 // RegisterCleanup registers a cleanup function to be called after the test.
 // This ensures cleanup happens even if the test fails.
 // When the suite context has expired by then, Context returns a live one during cleanupFn, since
-// TearDownSuite does not sweep every domain. All cleanups of the suite share that context's
-// CleanupTimeout, to stay within teardownReserve.
+// TearDownSuite does not sweep everything: disabled entities have no state to find them by, and
+// blueprints are not covered. All cleanups of the suite share that context's CleanupTimeout, to
+// stay within teardownReserve.
 func (s *IntegrationTestSuite) RegisterCleanup(cleanupFn func()) {
 	s.T().Cleanup(func() {
 		if s.ctx != nil && s.ctx.Err() != nil {
