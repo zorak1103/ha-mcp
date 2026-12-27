@@ -27,7 +27,7 @@ func (h *SystemHandlers) RegisterTools(registry *mcp.Registry) {
 func (h *SystemHandlers) getSystemInfoTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "get_system_info",
-		Description: "Get Home Assistant system configuration including version, timezone, location, unit system, and loaded components. Useful for debugging and understanding the HA installation.",
+		Description: "Get Home Assistant system configuration including version, timezone, location, unit system, and number of loaded components, plus the version of this MCP server. 'version' is the Home Assistant version; 'mcp_server' holds the running ha-mcp build (name, version, commit, build_date). Useful for debugging, bug reports, and understanding the HA installation.",
 		InputSchema: mcp.JSONSchema{
 			Type:        "object",
 			Description: "No parameters required",
@@ -52,6 +52,15 @@ type systemInfoResponse struct {
 	InternalURL  string     `json:"internal_url,omitempty"`
 	ExternalURL  string     `json:"external_url,omitempty"`
 	Components   int        `json:"component_count"`
+	MCPServer    mcpServer  `json:"mcp_server"`
+}
+
+// mcpServer identifies the running ha-mcp build, as opposed to Home Assistant.
+type mcpServer struct {
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	BuildDate string `json:"build_date"`
 }
 
 // unitSystem represents the configured unit system in a simplified format.
@@ -62,6 +71,17 @@ type unitSystem struct {
 	Temperature string `json:"temperature"`
 	Volume      string `json:"volume"`
 	WindSpeed   string `json:"wind_speed"`
+}
+
+// runningMCPServer describes the build the server put into the handler context.
+func runningMCPServer(ctx context.Context) mcpServer {
+	build := mcp.BuildInfoFromContext(ctx)
+	return mcpServer{
+		Name:      mcp.ServerName,
+		Version:   build.Version,
+		Commit:    build.Commit,
+		BuildDate: build.Date,
+	}
 }
 
 // handleGetSystemInfo handles requests to get system information.
@@ -103,6 +123,7 @@ func (h *SystemHandlers) handleGetSystemInfo(
 			Volume:      config.UnitSystem.Volume,
 			WindSpeed:   config.UnitSystem.WindSpeed,
 		},
+		MCPServer: runningMCPServer(ctx),
 	}
 
 	output, err := json.Marshal(info)

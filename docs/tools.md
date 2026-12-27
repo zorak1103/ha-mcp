@@ -249,10 +249,10 @@ Correlation groups need events from at least 2 distinct entities, so correlation
 
 ### System Tools
 
-| Tool              | Description                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------ |
-| `get_system_info` | Get Home Assistant system configuration (version, timezone, units, etc.)                   |
-| `get_datetime`    | Get current date/time in Home Assistant's configured timezone (optional timezone override) |
+| Tool              | Description                                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_system_info` | Get Home Assistant system configuration (version, timezone, units, etc.) and the running ha-mcp build (`mcp_server`: name, version, commit, build date) |
+| `get_datetime`    | Get current date/time in Home Assistant's configured timezone (optional timezone override)                                                              |
 
 ### Marketplace Tools
 

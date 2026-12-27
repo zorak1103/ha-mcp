@@ -42,7 +42,7 @@ description: "Use when choosing which ha-mcp tool or action to call. Examples: \
 | Browse available services                            | `list_services`                                                        |
 | Render a Jinja2 template                             | `render_template`                                                      |
 | Get logbook entries / cause-effect correlation       | `get_logbook` mode=entries/correlation                                 |
-| Check HA version / timezone                          | `get_system_info`                                                      |
+| Check HA version / timezone / ha-mcp version         | `get_system_info`                                                      |
 | Validate configuration.yaml                          | `validate_config`                                                      |
 | Manage a dashboard (create / edit / view)            | `manage_dashboard`                                                     |
 | Locate content in a large dashboard (avoid size-limit errors) | `manage_dashboard` action=find search=&lt;string/entity_id&gt;   |

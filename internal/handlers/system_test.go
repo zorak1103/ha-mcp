@@ -191,6 +191,50 @@ func TestSystemHandlers_ComponentCount(t *testing.T) {
 	}
 }
 
+func TestSystemInfo_ReportsMCPServerBuild(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{
+			name: "release build",
+			ctx:  mcp.WithBuildInfo(context.Background(), mcp.BuildInfo{Version: "2026.12.3", Commit: "abc1234", Date: "2026-12-20"}),
+			want: `{"name":"ha-mcp","version":"2026.12.3","commit":"abc1234","build_date":"2026-12-20"}`,
+		},
+		{
+			name: "no build info",
+			ctx:  context.Background(),
+			want: `{"name":"ha-mcp","version":"dev","commit":"unknown","build_date":"unknown"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := &UniversalMockClient{
+				GetConfigFn: func(context.Context) (*homeassistant.Config, error) {
+					return &homeassistant.Config{Version: "2024.2.0"}, nil
+				},
+			}
+			result, err := NewSystemHandlers().handleGetSystemInfo(tt.ctx, client, map[string]any{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			fields := jsonObjectFields(t, pureJSONText(t, result))
+			if fields["mcp_server"] != tt.want {
+				t.Errorf("mcp_server = %s, want %s", fields["mcp_server"], tt.want)
+			}
+			if fields["version"] != `"2024.2.0"` {
+				t.Errorf("version = %s, want the Home Assistant version", fields["version"])
+			}
+		})
+	}
+}
+
 func TestSystemInfo_JSONIsPure(t *testing.T) {
 	t.Parallel()
 

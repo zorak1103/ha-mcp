@@ -90,6 +90,7 @@ ha-mcp/
 │   │   ├── argument_order.go    # Key order of a tool call's arguments, carried in the request context
 │   │   ├── auth.go              # Optional endpoint token (X-HA-MCP-Token) middleware
 │   │   ├── bind.go              # Listen address and loopback check (default-token exposure warning)
+│   │   ├── build_info.go        # Running build (version, commit, date) for initialize and handler contexts
 │   │   ├── origin.go            # Origin check middleware: rejects requests from foreign web pages
 │   │   ├── registry.go          # Tool registry
 │   │   ├── server.go            # MCP HTTP server; per-IP rate limiting middleware

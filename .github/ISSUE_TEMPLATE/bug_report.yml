@@ -38,7 +38,7 @@ body:
     id: version
     attributes:
       label: ha-mcp version
-      description: Output of `ha-mcp --version`, the release tag, or a commit SHA.
+      description: Output of `ha-mcp --version`, `mcp_server` from the `get_system_info` tool, the release tag, or a commit SHA.
       placeholder: v2026.8.3
     validations:
       required: true
