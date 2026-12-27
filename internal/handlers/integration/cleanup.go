@@ -8,34 +8,16 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/zorak1103/ha-mcp/internal/handlers"
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
 
 // CleanupTimeout is the default timeout for cleanup operations.
 const CleanupTimeout = 30 * time.Second
-
-// HelperPlatforms lists all helper platforms that can be cleaned up.
-var HelperPlatforms = []string{
-	"input_boolean",
-	"input_number",
-	"input_text",
-	"input_select",
-	"input_datetime",
-	"input_button",
-	"counter",
-	"timer",
-	"schedule",
-	"group",
-}
-
-// SensorPlatforms lists sensor-type helpers that need special cleanup.
-var SensorPlatforms = []string{
-	"sensor",        // template sensors, derivative, integral
-	"binary_sensor", // template binary sensors, threshold
-}
 
 // CleanupAllTestEntities removes all entities with the test prefix.
 // This should be called at the start of test suites to ensure a clean state.
@@ -107,19 +89,11 @@ func CleanupAllTestEntities(ctx context.Context, client homeassistant.Client) er
 	return nil
 }
 
-// isHelperDomain checks if a domain is a helper or sensor platform.
+// isHelperDomain reports whether helpers can create entities in domain. The list is derived from
+// the helper types, so a new type is covered without an edit here. Automations, scripts, scenes,
+// zones, persons and tags are not in it: they have their own cleanup function.
 func isHelperDomain(domain string) bool {
-	for _, platform := range HelperPlatforms {
-		if domain == platform {
-			return true
-		}
-	}
-	for _, platform := range SensorPlatforms {
-		if domain == platform {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(handlers.HelperPlatforms, domain)
 }
 
 // cleanupTestHelpers removes all test helper entities.

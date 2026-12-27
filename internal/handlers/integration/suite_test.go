@@ -358,6 +358,12 @@ func (s *IntegrationTestSuite) RegisterCleanup(cleanupFn func()) {
 	})
 }
 
+// RegisterHelperCleanup registers the deletion of a helper as test cleanup. Fixtures call it right
+// after creating each helper, so that a later failing step leaves nothing behind.
+func (s *IntegrationTestSuite) RegisterHelperCleanup(entityID string) {
+	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), entityID) })
+}
+
 // CreateTestLabel creates a label named GenerateTestID(suffix) and registers its deletion as
 // test cleanup. Returns the created label's LabelID - which is what the area/entity/device
 // registries store. Home Assistant silently strips label ids that are absent from the label

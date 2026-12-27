@@ -72,6 +72,8 @@ func (s *GetDetailsRemediationTestSuite) createTemplateSwitchWrapper(prefix stri
 		Config:   map[string]any{"name": boolName, "initial": false},
 	})
 	s.Require().NoError(err, "Failed to create input_boolean")
+	s.RegisterHelperCleanup(boolEntityID)
+
 	_, err = s.WaitForEntity(boolEntityID, 5*time.Second)
 	s.Require().NoError(err, "input_boolean did not appear")
 
@@ -87,6 +89,8 @@ func (s *GetDetailsRemediationTestSuite) createTemplateSwitchWrapper(prefix stri
 		},
 	})
 	s.Require().NoError(err, "Failed to create template switch wrapper")
+	s.RegisterHelperCleanup(switchEntityID)
+
 	_, err = s.WaitForEntity(switchEntityID, 5*time.Second)
 	s.Require().NoError(err, "template switch wrapper did not appear")
 
@@ -163,9 +167,10 @@ func (s *GetDetailsRemediationTestSuite) TestGetDetailsTemplateLight() {
 		Config:   map[string]any{"name": targetName, "initial": false},
 	})
 	s.Require().NoError(err, "Failed to create action-target input_boolean")
+	s.RegisterHelperCleanup(targetEntityID)
+
 	_, err = s.WaitForEntity(targetEntityID, 5*time.Second)
 	s.Require().NoError(err, "action-target input_boolean did not appear")
-	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), targetEntityID) })
 
 	lightName := GenerateTestID("gd_tpl_light")
 	lightEntityID := BuildEntityID("light", lightName)
@@ -292,9 +297,10 @@ func (s *GetDetailsRemediationTestSuite) TestGetDetailsGroupEntityIDCollision() 
 		Config:   map[string]any{"name": targetName, "initial": false},
 	})
 	s.Require().NoError(err, "Failed to create action-target input_boolean")
+	s.RegisterHelperCleanup(targetEntityID)
+
 	_, err = s.WaitForEntity(targetEntityID, 5*time.Second)
 	s.Require().NoError(err, "action-target input_boolean did not appear")
-	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), targetEntityID) })
 
 	lightName := GenerateTestID("gd_grp_light_member")
 	lightEntityID := BuildEntityID("light", lightName)

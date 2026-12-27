@@ -34,7 +34,7 @@ func TestHelperSourceDomainIntegration(t *testing.T) {
 
 // createTemplateBinarySensor wraps an input_boolean as a binary_sensor via
 // the template platform, for use as a statistics source.
-func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateBinarySensor(prefix string) (string, string) {
+func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateBinarySensor(prefix string) string {
 	boolName := GenerateTestID(prefix + "_bool")
 	boolEntityID := BuildEntityID("input_boolean", boolName)
 
@@ -43,6 +43,8 @@ func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateBinarySensor(pre
 		Config:   map[string]any{"name": boolName, "initial": true},
 	})
 	s.Require().NoError(err, "failed to create input_boolean")
+	s.RegisterHelperCleanup(boolEntityID)
+
 	_, err = s.WaitForEntity(boolEntityID, 5*time.Second)
 	s.Require().NoError(err, "input_boolean did not appear")
 
@@ -58,15 +60,17 @@ func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateBinarySensor(pre
 		},
 	})
 	s.Require().NoError(err, "failed to create template binary_sensor")
+	s.RegisterHelperCleanup(sensorEntityID)
+
 	_, err = s.WaitForEntity(sensorEntityID, 5*time.Second)
 	s.Require().NoError(err, "template binary_sensor did not appear")
 
-	return boolEntityID, sensorEntityID
+	return sensorEntityID
 }
 
 // createTemplateFan wraps an input_boolean as a fan via the template
 // platform, for use as a generic_thermostat heater.
-func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateFan(prefix string) (string, string) {
+func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateFan(prefix string) string {
 	boolName := GenerateTestID(prefix + "_bool")
 	boolEntityID := BuildEntityID("input_boolean", boolName)
 
@@ -75,6 +79,8 @@ func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateFan(prefix strin
 		Config:   map[string]any{"name": boolName, "initial": false},
 	})
 	s.Require().NoError(err, "failed to create input_boolean")
+	s.RegisterHelperCleanup(boolEntityID)
+
 	_, err = s.WaitForEntity(boolEntityID, 5*time.Second)
 	s.Require().NoError(err, "input_boolean did not appear")
 
@@ -92,10 +98,12 @@ func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateFan(prefix strin
 		},
 	})
 	s.Require().NoError(err, "failed to create template fan")
+	s.RegisterHelperCleanup(fanEntityID)
+
 	_, err = s.WaitForEntity(fanEntityID, 5*time.Second)
 	s.Require().NoError(err, "template fan did not appear")
 
-	return boolEntityID, fanEntityID
+	return fanEntityID
 }
 
 // deviceClassUnits maps a sensor device_class to a unit Home Assistant accepts
@@ -109,7 +117,7 @@ var deviceClassUnits = map[string]string{
 // createTemplateSensor wraps an input_number as a sensor via the template
 // platform, optionally carrying deviceClass, for use as a generic_thermostat
 // target_sensor_entity_id.
-func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateSensor(prefix string, deviceClass string) (string, string) {
+func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateSensor(prefix string, deviceClass string) string {
 	inputName := GenerateTestID(prefix + "_input")
 	inputEntityID := BuildEntityID("input_number", inputName)
 
@@ -118,6 +126,8 @@ func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateSensor(prefix st
 		Config:   map[string]any{"name": inputName, "min": 0.0, "max": 50.0, "initial": 20.0},
 	})
 	s.Require().NoError(err, "failed to create input_number")
+	s.RegisterHelperCleanup(inputEntityID)
+
 	_, err = s.WaitForEntity(inputEntityID, 5*time.Second)
 	s.Require().NoError(err, "input_number did not appear")
 
@@ -137,10 +147,12 @@ func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateSensor(prefix st
 
 	err = s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{Platform: "template", Config: config})
 	s.Require().NoError(err, "failed to create template sensor")
+	s.RegisterHelperCleanup(sensorEntityID)
+
 	_, err = s.WaitForEntity(sensorEntityID, 5*time.Second)
 	s.Require().NoError(err, "template sensor did not appear")
 
-	return inputEntityID, sensorEntityID
+	return sensorEntityID
 }
 
 // TestStatisticsOverBinarySensorSource proves the widened statistics domain
@@ -149,15 +161,11 @@ func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateSensor(prefix st
 // fix, this call was rejected client-side even though HA has always accepted
 // it, and count_on/count_off exist specifically for binary_sensor sources.
 func (s *HelperSourceDomainToolDispatchTestSuite) TestStatisticsOverBinarySensorSource() {
-	boolEntityID, sourceEntityID := s.createTemplateBinarySensor("stat_bin")
+	sourceEntityID := s.createTemplateBinarySensor("stat_bin")
 	statName := GenerateTestID("stat_bin_stats")
 	statEntityID := BuildEntityID("sensor", statName)
 
-	s.RegisterCleanup(func() {
-		_ = s.Client().DeleteHelper(s.Context(), statEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), sourceEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), boolEntityID)
-	})
+	s.RegisterHelperCleanup(statEntityID)
 
 	result := s.CallTool("manage_helper", map[string]any{
 		"action":               "create",
@@ -190,6 +198,8 @@ func (s *HelperSourceDomainToolDispatchTestSuite) TestTrendOverCounterSource() {
 		Config:   map[string]any{"name": counterName, "initial": 0.0},
 	})
 	s.Require().NoError(err, "failed to create counter")
+	s.RegisterHelperCleanup(counterEntityID)
+
 	// 30s, not 5s: entity creation latency on a remote production instance
 	// varies, and a missed 5s window made this test flaky.
 	_, err = s.WaitForEntity(counterEntityID, 30*time.Second)
@@ -198,10 +208,7 @@ func (s *HelperSourceDomainToolDispatchTestSuite) TestTrendOverCounterSource() {
 	trendName := GenerateTestID("trend_over_counter")
 	trendEntityID := BuildEntityID("binary_sensor", trendName)
 
-	s.RegisterCleanup(func() {
-		_ = s.Client().DeleteHelper(s.Context(), trendEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), counterEntityID)
-	})
+	s.RegisterHelperCleanup(trendEntityID)
 
 	result := s.CallTool("manage_helper", map[string]any{
 		"action":    "create",
@@ -222,19 +229,13 @@ func (s *HelperSourceDomainToolDispatchTestSuite) TestTrendOverCounterSource() {
 // units modeled as fan entities. The target sensor still requires
 // device_class=temperature (Task 2), so it is created with that set.
 func (s *HelperSourceDomainToolDispatchTestSuite) TestGenericThermostatWithFanHeater() {
-	fanBoolEntityID, fanEntityID := s.createTemplateFan("thermo_fan")
-	sensorInputEntityID, sensorEntityID := s.createTemplateSensor("thermo_fan_sensor", "temperature")
+	fanEntityID := s.createTemplateFan("thermo_fan")
+	sensorEntityID := s.createTemplateSensor("thermo_fan_sensor", "temperature")
 
 	thermoName := GenerateTestID("thermo_fan_heater")
 	thermoEntityID := BuildEntityID("climate", thermoName)
 
-	s.RegisterCleanup(func() {
-		_ = s.Client().DeleteHelper(s.Context(), thermoEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), sensorEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), sensorInputEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), fanEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), fanBoolEntityID)
-	})
+	s.RegisterHelperCleanup(thermoEntityID)
 
 	result := s.CallTool("manage_helper", map[string]any{
 		"action":                  "create",
@@ -256,19 +257,13 @@ func (s *HelperSourceDomainToolDispatchTestSuite) TestGenericThermostatWithFanHe
 // "temperature" must be rejected by the preflight with an actionable
 // message, rather than reaching HA's opaque config-flow error.
 func (s *HelperSourceDomainToolDispatchTestSuite) TestGenericThermostatRejectsWrongDeviceClassTargetSensor() {
-	boolEntityID, heaterEntityID := s.createTemplateFan("thermo_dc_reject")
-	sensorInputEntityID, sensorEntityID := s.createTemplateSensor("thermo_dc_reject", "")
+	heaterEntityID := s.createTemplateFan("thermo_dc_reject")
+	sensorEntityID := s.createTemplateSensor("thermo_dc_reject", "")
 
 	thermoName := GenerateTestID("thermo_dc_reject")
 	thermoEntityID := BuildEntityID("climate", thermoName)
 
-	s.RegisterCleanup(func() {
-		_ = s.Client().DeleteHelper(s.Context(), thermoEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), sensorEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), sensorInputEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), heaterEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), boolEntityID)
-	})
+	s.RegisterHelperCleanup(thermoEntityID)
 
 	result := s.CallTool("manage_helper", map[string]any{
 		"action":                  "create",
@@ -292,23 +287,13 @@ func (s *HelperSourceDomainToolDispatchTestSuite) TestGenericThermostatRejectsWr
 // that device_class "dehumidifier" can be created and survives an update that
 // does not mention it.
 func (s *HelperSourceDomainToolDispatchTestSuite) TestGenericHygrostatKeepsDehumidifier() {
-	// The fan gets its own cleanup right away: the suite-wide cleanup does not
-	// remove fan entities if a later setup step fails.
-	fanBoolEntityID, fanEntityID := s.createTemplateFan("hygro_dehum_fan")
-	s.RegisterCleanup(func() {
-		_ = s.Client().DeleteHelper(s.Context(), fanEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), fanBoolEntityID)
-	})
-	sensorInputEntityID, sensorEntityID := s.createTemplateSensor("hygro_dehum_sensor", "humidity")
+	fanEntityID := s.createTemplateFan("hygro_dehum_fan")
+	sensorEntityID := s.createTemplateSensor("hygro_dehum_sensor", "humidity")
 
 	hygroName := GenerateTestID("hygro_dehum")
 	hygroEntityID := BuildEntityID("humidifier", hygroName)
 
-	s.RegisterCleanup(func() {
-		_ = s.Client().DeleteHelper(s.Context(), hygroEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), sensorEntityID)
-		_ = s.Client().DeleteHelper(s.Context(), sensorInputEntityID)
-	})
+	s.RegisterHelperCleanup(hygroEntityID)
 
 	result := s.CallTool("manage_helper", map[string]any{
 		"action":                  "create",

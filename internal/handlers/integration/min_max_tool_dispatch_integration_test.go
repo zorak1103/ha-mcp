@@ -45,6 +45,7 @@ func (s *MinMaxToolDispatchTestSuite) createSourceNumber(prefix string) string {
 		},
 	})
 	s.Require().NoError(err, "failed to create source input_number")
+	s.RegisterHelperCleanup(entityID)
 
 	_, err = s.WaitForEntity(entityID, 5*time.Second)
 	s.Require().NoError(err, "source input_number did not appear")
@@ -95,8 +96,6 @@ func (s *MinMaxToolDispatchTestSuite) TestCreateViaToolDispatchUsesCorrectCalcul
 	minMaxName := GenerateTestID("mm_dispatch")
 	minMaxID := BuildEntityID("sensor", minMaxName)
 	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), minMaxID) })
-	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), src1) })
-	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), src2) })
 
 	result := s.CallTool("manage_helper", map[string]any{
 		"action":       "create",
@@ -133,8 +132,6 @@ func (s *MinMaxToolDispatchTestSuite) TestUpdateViaToolDispatchChangesCalculatio
 	minMaxName := GenerateTestID("mm_dispatch_upd")
 	minMaxID := BuildEntityID("sensor", minMaxName)
 	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), minMaxID) })
-	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), src1) })
-	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), src2) })
 
 	err := s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
 		Platform: "min_max",

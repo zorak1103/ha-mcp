@@ -38,6 +38,7 @@ func (s *MinMaxIntegrationTestSuite) createSourceNumbers(prefix string, count in
 
 		err := s.Client().CreateHelper(s.Context(), config)
 		s.Require().NoError(err, "Failed to create input_number %d", i)
+		s.RegisterHelperCleanup(entityID)
 
 		_, err = s.WaitForEntity(entityID, 5*time.Second)
 		s.Require().NoError(err, "Input_number %d did not appear", i)
