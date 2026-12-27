@@ -103,6 +103,7 @@ func (s *HelperSourceDomainToolDispatchTestSuite) createTemplateFan(prefix strin
 // that sets device_class without a matching unit_of_measurement.
 var deviceClassUnits = map[string]string{
 	"temperature": "°C",
+	"humidity":    "%",
 }
 
 // createTemplateSensor wraps an input_number as a sensor via the template
@@ -285,4 +286,65 @@ func (s *HelperSourceDomainToolDispatchTestSuite) TestGenericThermostatRejectsWr
 
 	err := s.WaitForEntityGone(thermoEntityID, 2*time.Second)
 	s.Require().NoError(err, "generic_thermostat should not have been created")
+}
+
+// TestGenericHygrostatKeepsDehumidifier verifies against a real options flow
+// that device_class "dehumidifier" can be created and survives an update that
+// does not mention it.
+func (s *HelperSourceDomainToolDispatchTestSuite) TestGenericHygrostatKeepsDehumidifier() {
+	// The fan gets its own cleanup right away: the suite-wide cleanup does not
+	// remove fan entities if a later setup step fails.
+	fanBoolEntityID, fanEntityID := s.createTemplateFan("hygro_dehum_fan")
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteHelper(s.Context(), fanEntityID)
+		_ = s.Client().DeleteHelper(s.Context(), fanBoolEntityID)
+	})
+	sensorInputEntityID, sensorEntityID := s.createTemplateSensor("hygro_dehum_sensor", "humidity")
+
+	hygroName := GenerateTestID("hygro_dehum")
+	hygroEntityID := BuildEntityID("humidifier", hygroName)
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteHelper(s.Context(), hygroEntityID)
+		_ = s.Client().DeleteHelper(s.Context(), sensorEntityID)
+		_ = s.Client().DeleteHelper(s.Context(), sensorInputEntityID)
+	})
+
+	result := s.CallTool("manage_helper", map[string]any{
+		"action":                  "create",
+		"type":                    "generic_hygrostat",
+		"id":                      hygroName,
+		"name":                    hygroName,
+		"humidifier_entity_id":    fanEntityID,
+		"target_sensor_entity_id": sensorEntityID,
+		"device_class":            "dehumidifier",
+		"dry_tolerance":           3,
+		"wet_tolerance":           3,
+	})
+	s.Require().False(result.IsError, "generic_hygrostat create failed: %s", resultText(result))
+	s.requireDeviceClass(hygroEntityID, "dehumidifier")
+
+	result = s.CallTool("manage_helper", map[string]any{
+		"action":        "update",
+		"entity_id":     hygroEntityID,
+		"dry_tolerance": 2,
+	})
+	s.Require().False(result.IsError, "generic_hygrostat update failed: %s", resultText(result))
+
+	// Assert on the stored options: the entity reloads asynchronously, so its
+	// state may still show the pre-update value.
+	regEntry, err := s.Client().GetEntityRegistryEntry(s.Context(), hygroEntityID)
+	s.Require().NoError(err, "failed to get entity registry entry")
+	s.Require().NotEmpty(regEntry.ConfigEntryID, "generic_hygrostat should have a config_entry_id")
+	options, err := s.Client().GetConfigEntryOptions(s.Context(), regEntry.ConfigEntryID)
+	s.Require().NoError(err, "failed to get generic_hygrostat options")
+	s.Equal("dehumidifier", options["device_class"], "update must keep the stored device_class")
+	s.InDelta(2, options["dry_tolerance"], 0.001, "update must apply dry_tolerance")
+}
+
+// requireDeviceClass waits for entityID and asserts its device_class attribute.
+func (s *HelperSourceDomainToolDispatchTestSuite) requireDeviceClass(entityID, want string) {
+	entity, err := s.WaitForEntity(entityID, 5*time.Second)
+	s.Require().NoError(err, "%s did not appear", entityID)
+	s.Require().Equal(want, entity.Attributes["device_class"])
 }
