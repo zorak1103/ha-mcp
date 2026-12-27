@@ -35,6 +35,7 @@ func (s *SwitchAsXIntegrationTestSuite) createSourceSwitch(prefix string) (strin
 
 	err := s.Client().CreateHelper(s.Context(), boolConfig)
 	s.Require().NoError(err, "Failed to create input_boolean")
+	s.RegisterHelperCleanup(boolEntityID)
 
 	_, err = s.WaitForEntity(boolEntityID, 5*time.Second)
 	s.Require().NoError(err, "Input_boolean did not appear")
@@ -56,6 +57,7 @@ func (s *SwitchAsXIntegrationTestSuite) createSourceSwitch(prefix string) (strin
 
 	err = s.Client().CreateHelper(s.Context(), templateConfig)
 	s.Require().NoError(err, "Failed to create template switch")
+	s.RegisterHelperCleanup(switchEntityID)
 
 	_, err = s.WaitForEntity(switchEntityID, 5*time.Second)
 	s.Require().NoError(err, "Template switch did not appear")

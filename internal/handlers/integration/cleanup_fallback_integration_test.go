@@ -19,12 +19,23 @@ type fakeCleanupClient struct {
 	homeassistant.Client
 
 	automations []homeassistant.Automation
+	states      []homeassistant.Entity
 
 	deleteErr   error
 	registryErr error
 
 	deleteCalls     int
 	registryRemoved []string
+	helpersDeleted  []string
+}
+
+func (f *fakeCleanupClient) GetStates(context.Context) ([]homeassistant.Entity, error) {
+	return f.states, nil
+}
+
+func (f *fakeCleanupClient) DeleteHelper(_ context.Context, entityID string) error {
+	f.helpersDeleted = append(f.helpersDeleted, entityID)
+	return nil
 }
 
 func (f *fakeCleanupClient) ListAutomations(context.Context) ([]homeassistant.Automation, error) {
@@ -163,4 +174,39 @@ func TestCleanupTestAutomations_RegistryFallbackUsesListedEntityID(t *testing.T)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"automation.mcptest_1a2b3c4d_renamed"}, fake.registryRemoved)
+}
+
+// TestCleanupTestHelpers_CoversEveryHelperDomain guards against test helpers that CountTestEntities
+// reports but the cleanup never tries to delete.
+func TestCleanupTestHelpers_CoversEveryHelperDomain(t *testing.T) {
+	const testID = "mcptest_1a2b3c4d_x"
+	helperDomains := []string{
+		"input_boolean", "input_number", "input_text", "input_select", "input_datetime", "input_button",
+		"counter", "timer", "schedule", "group", "sensor", "binary_sensor",
+		"climate", "humidifier", "siren", "valve", "alarm_control_panel", "button", "cover",
+		"device_tracker", "event", "fan", "image", "light", "lock", "number", "select", "switch",
+		"update", "vacuum", "weather",
+	}
+	// These have their own cleanup function.
+	otherDomains := []string{"automation", "script", "scene", "zone", "person", "tag"}
+
+	fake := &fakeCleanupClient{}
+	var want []string
+	for _, domain := range helperDomains {
+		entityID := BuildEntityID(domain, testID)
+		want = append(want, entityID)
+		fake.states = append(fake.states,
+			homeassistant.Entity{EntityID: entityID},
+			homeassistant.Entity{EntityID: BuildEntityID(domain, "kitchen")},
+			homeassistant.Entity{EntityID: BuildEntityID(domain, "kitchen_"+testID)},
+		)
+	}
+	for _, domain := range otherDomains {
+		fake.states = append(fake.states, homeassistant.Entity{EntityID: BuildEntityID(domain, testID)})
+	}
+
+	err := cleanupTestHelpers(context.Background(), fake)
+
+	require.NoError(t, err)
+	assert.Equal(t, want, fake.helpersDeleted)
 }

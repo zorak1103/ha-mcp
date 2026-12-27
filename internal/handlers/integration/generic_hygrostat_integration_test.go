@@ -35,6 +35,7 @@ func (s *GenericHygrostatIntegrationTestSuite) createHygrostatSources(prefix str
 
 	err := s.Client().CreateHelper(s.Context(), boolConfig)
 	s.Require().NoError(err, "Failed to create input_boolean")
+	s.RegisterHelperCleanup(boolEntityID)
 
 	_, err = s.WaitForEntity(boolEntityID, 5*time.Second)
 	s.Require().NoError(err, "Input_boolean did not appear")
@@ -55,6 +56,7 @@ func (s *GenericHygrostatIntegrationTestSuite) createHygrostatSources(prefix str
 
 	err = s.Client().CreateHelper(s.Context(), switchConfig)
 	s.Require().NoError(err, "Failed to create template switch")
+	s.RegisterHelperCleanup(humidifierEntityID)
 
 	_, err = s.WaitForEntity(humidifierEntityID, 5*time.Second)
 	s.Require().NoError(err, "Template switch did not appear")
@@ -75,6 +77,7 @@ func (s *GenericHygrostatIntegrationTestSuite) createHygrostatSources(prefix str
 
 	err = s.Client().CreateHelper(s.Context(), inputConfig)
 	s.Require().NoError(err, "Failed to create input_number")
+	s.RegisterHelperCleanup(inputEntityID)
 
 	_, err = s.WaitForEntity(inputEntityID, 5*time.Second)
 	s.Require().NoError(err, "Input_number did not appear")
@@ -93,6 +96,7 @@ func (s *GenericHygrostatIntegrationTestSuite) createHygrostatSources(prefix str
 
 	err = s.Client().CreateHelper(s.Context(), templateSensorConfig)
 	s.Require().NoError(err, "Failed to create template sensor")
+	s.RegisterHelperCleanup(sensorEntityID)
 
 	_, err = s.WaitForEntity(sensorEntityID, 5*time.Second)
 	s.Require().NoError(err, "Template sensor did not appear")

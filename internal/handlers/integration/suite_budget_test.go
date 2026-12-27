@@ -40,8 +40,8 @@ func TestSuiteBudget(t *testing.T) {
 }
 
 // TestRegisterCleanup_ContextAfterSuiteBudget pins that a cleanup gets a live context when the
-// suite context has expired. TearDownSuite does not sweep every domain (light, vacuum, climate),
-// so a cleanup that fails on an expired context leaves its entity in Home Assistant.
+// suite context has expired. TearDownSuite does not sweep everything (disabled entities, which have
+// no state, and blueprints), so a cleanup that fails on an expired context can leave those behind.
 // It needs no Home Assistant.
 func TestRegisterCleanup_ContextAfterSuiteBudget(t *testing.T) {
 	t.Parallel()

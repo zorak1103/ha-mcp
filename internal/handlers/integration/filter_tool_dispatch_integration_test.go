@@ -32,9 +32,9 @@ func TestFilterToolDispatchIntegration(t *testing.T) {
 
 // createSourceSensor creates an input_number and wraps it with a template
 // sensor, since filter requires a sensor.* source entity, not input_number.
-func (s *FilterToolDispatchTestSuite) createSourceSensor(prefix string, initialValue float64) (inputEntityID, sensorEntityID string) {
+func (s *FilterToolDispatchTestSuite) createSourceSensor(prefix string, initialValue float64) string {
 	inputName := GenerateTestID(prefix + "_input")
-	inputEntityID = BuildEntityID("input_number", inputName)
+	inputEntityID := BuildEntityID("input_number", inputName)
 
 	err := s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
 		Platform: "input_number",
@@ -46,12 +46,13 @@ func (s *FilterToolDispatchTestSuite) createSourceSensor(prefix string, initialV
 		},
 	})
 	s.Require().NoError(err, "failed to create source input_number")
+	s.RegisterHelperCleanup(inputEntityID)
 
 	_, err = s.WaitForEntity(inputEntityID, 5*time.Second)
 	s.Require().NoError(err, "source input_number did not appear")
 
 	sensorName := GenerateTestID(prefix + "_sensor")
-	sensorEntityID = BuildEntityID("sensor", sensorName)
+	sensorEntityID := BuildEntityID("sensor", sensorName)
 
 	err = s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
 		Platform: "template",
@@ -61,23 +62,18 @@ func (s *FilterToolDispatchTestSuite) createSourceSensor(prefix string, initialV
 		},
 	})
 	s.Require().NoError(err, "failed to create template sensor wrapper")
+	s.RegisterHelperCleanup(sensorEntityID)
 
 	_, err = s.WaitForEntity(sensorEntityID, 5*time.Second)
 	s.Require().NoError(err, "template sensor did not appear")
 
-	return inputEntityID, sensorEntityID
-}
-
-func (s *FilterToolDispatchTestSuite) registerSourceCleanup(inputEntityID, sensorEntityID string) {
-	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), sensorEntityID) })
-	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), inputEntityID) })
+	return sensorEntityID
 }
 
 // TestCreateOutlierViaToolDispatch covers the simple, previously-working
 // case (no time-based fields) plus the two new outlier-specific parameters.
 func (s *FilterToolDispatchTestSuite) TestCreateOutlierViaToolDispatch() {
-	inputID, sensorID := s.createSourceSensor("filter_td_outlier", 42.0)
-	s.registerSourceCleanup(inputID, sensorID)
+	sensorID := s.createSourceSensor("filter_td_outlier", 42.0)
 
 	filterName := GenerateTestID("filter_td_outlier")
 	filterID := BuildEntityID("sensor", filterName)
@@ -104,8 +100,7 @@ func (s *FilterToolDispatchTestSuite) TestCreateOutlierViaToolDispatch() {
 // TestCreateRangeViaToolDispatch covers the range filter type's
 // lower_bound/upper_bound parameters, which had no create path before this fix.
 func (s *FilterToolDispatchTestSuite) TestCreateRangeViaToolDispatch() {
-	inputID, sensorID := s.createSourceSensor("filter_td_range", 50.0)
-	s.registerSourceCleanup(inputID, sensorID)
+	sensorID := s.createSourceSensor("filter_td_range", 50.0)
 
 	filterName := GenerateTestID("filter_td_range")
 	filterID := BuildEntityID("sensor", filterName)
@@ -134,8 +129,7 @@ func (s *FilterToolDispatchTestSuite) TestCreateRangeViaToolDispatch() {
 // Exercises all three accepted window_size input forms in one create/update
 // cycle: HH:MM:SS string, bare seconds, and an explicit dict.
 func (s *FilterToolDispatchTestSuite) TestCreateTimeSimpleMovingAverageViaToolDispatch() {
-	inputID, sensorID := s.createSourceSensor("filter_td_sma", 10.0)
-	s.registerSourceCleanup(inputID, sensorID)
+	sensorID := s.createSourceSensor("filter_td_sma", 10.0)
 
 	filterName := GenerateTestID("filter_td_sma")
 	filterID := BuildEntityID("sensor", filterName)
@@ -177,8 +171,7 @@ func (s *FilterToolDispatchTestSuite) TestCreateTimeSimpleMovingAverageViaToolDi
 // TestCreateTimeThrottleViaToolDispatch covers the other duration-window
 // filter type.
 func (s *FilterToolDispatchTestSuite) TestCreateTimeThrottleViaToolDispatch() {
-	inputID, sensorID := s.createSourceSensor("filter_td_throttle", 10.0)
-	s.registerSourceCleanup(inputID, sensorID)
+	sensorID := s.createSourceSensor("filter_td_throttle", 10.0)
 
 	filterName := GenerateTestID("filter_td_throttle")
 	filterID := BuildEntityID("sensor", filterName)
@@ -206,8 +199,7 @@ func (s *FilterToolDispatchTestSuite) TestCreateTimeThrottleViaToolDispatch() {
 // window_size (the field is genuinely required by HA), but the tool must
 // no longer be the reason a caller has no way to supply it.
 func (s *FilterToolDispatchTestSuite) TestCreateTimeSimpleMovingAverageMissingWindowSizeFails() {
-	inputID, sensorID := s.createSourceSensor("filter_td_sma_missing", 10.0)
-	s.registerSourceCleanup(inputID, sensorID)
+	sensorID := s.createSourceSensor("filter_td_sma_missing", 10.0)
 
 	filterName := GenerateTestID("filter_td_sma_missing")
 
@@ -227,8 +219,7 @@ func (s *FilterToolDispatchTestSuite) TestCreateTimeSimpleMovingAverageMissingWi
 // call with a message naming the field, not silently create a
 // misconfigured helper or surface an opaque Home Assistant error.
 func (s *FilterToolDispatchTestSuite) TestCreateFilterInvalidWindowSizeReturnsToolError() {
-	inputID, sensorID := s.createSourceSensor("filter_td_bad_window", 10.0)
-	s.registerSourceCleanup(inputID, sensorID)
+	sensorID := s.createSourceSensor("filter_td_bad_window", 10.0)
 
 	filterName := GenerateTestID("filter_td_bad_window")
 
@@ -251,8 +242,7 @@ func (s *FilterToolDispatchTestSuite) TestCreateFilterInvalidWindowSizeReturnsTo
 // not resubmit the removed "filters" parameter or any other stray key that
 // this filter's Options Flow schema doesn't declare.
 func (s *FilterToolDispatchTestSuite) TestUpdateFilterRadiusViaOptionsFlow() {
-	inputID, sensorID := s.createSourceSensor("filter_td_update", 10.0)
-	s.registerSourceCleanup(inputID, sensorID)
+	sensorID := s.createSourceSensor("filter_td_update", 10.0)
 
 	filterName := GenerateTestID("filter_td_update")
 	filterID := BuildEntityID("sensor", filterName)

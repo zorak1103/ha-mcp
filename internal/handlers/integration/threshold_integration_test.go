@@ -40,6 +40,7 @@ func (s *ThresholdIntegrationTestSuite) createSourceSensor(prefix string, initia
 
 	err := s.Client().CreateHelper(s.Context(), inputConfig)
 	s.Require().NoError(err, "Failed to create input_number")
+	s.RegisterHelperCleanup(inputEntityID)
 
 	_, err = s.WaitForEntity(inputEntityID, 5*time.Second)
 	s.Require().NoError(err, "Input_number did not appear")
@@ -55,6 +56,7 @@ func (s *ThresholdIntegrationTestSuite) createSourceSensor(prefix string, initia
 
 	err = s.Client().CreateHelper(s.Context(), templateConfig)
 	s.Require().NoError(err, "Failed to create template sensor")
+	s.RegisterHelperCleanup(sensorEntityID)
 
 	_, err = s.WaitForEntity(sensorEntityID, 5*time.Second)
 	s.Require().NoError(err, "Template sensor did not appear")
