@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 
 	"github.com/joho/godotenv"
@@ -76,18 +75,6 @@ func mustBindEnv(v *viper.Viper, key string, envVars ...string) {
 	if err := v.BindEnv(append([]string{key}, envVars...)...); err != nil {
 		panic(fmt.Sprintf("failed to bind env var for key %s: %v", key, err))
 	}
-}
-
-// envKeyReplacer maps config keys to the variable names AutomaticEnv looks up. AutomaticEnv wins
-// over BindEnv, so without the explicit pairs a generic SERVER_HOST in the environment would
-// override HA_MCP_HOST and the config file, and expose a server configured for loopback.
-func envKeyReplacer() *strings.Replacer {
-	return strings.NewReplacer(
-		"SERVER.HOST", "HA_MCP_HOST",
-		"SERVER.ALLOWED_ORIGINS", "HA_MCP_ALLOWED_ORIGINS",
-		"SERVER.AUTH_TOKEN", "HA_MCP_AUTH_TOKEN",
-		".", "_",
-	)
 }
 
 // Config holds all configuration for the ha-mcp server.
@@ -231,12 +218,8 @@ func setupViper(configFile string) (*viper.Viper, error) {
 		}
 	}
 
-	// Enable environment variable overrides
-	v.SetEnvPrefix("")
-	v.SetEnvKeyReplacer(envKeyReplacer())
-	v.AutomaticEnv()
-
-	// Bind specific env vars to config keys
+	// Bind the documented env vars to config keys. No AutomaticEnv: it wins over BindEnv, so a
+	// generic SERVER_READ_ONLY in the environment would override HA_MCP_READ_ONLY.
 	mustBindEnv(v, "homeassistant.url", "HA_URL")
 	mustBindEnv(v, "homeassistant.token", "HA_TOKEN")
 	mustBindEnv(v, "homeassistant.rest.rate_limit", "HA_REST_RATE_LIMIT")
@@ -343,12 +326,8 @@ func LoadWithViper(v *viper.Viper, configFile string) (*Config, error) {
 		}
 	}
 
-	// Enable environment variable overrides
-	v.SetEnvPrefix("")
-	v.SetEnvKeyReplacer(envKeyReplacer())
-	v.AutomaticEnv()
-
-	// Bind specific env vars to config keys
+	// Bind the documented env vars to config keys. No AutomaticEnv: it wins over BindEnv, so a
+	// generic SERVER_READ_ONLY in the environment would override HA_MCP_READ_ONLY.
 	mustBindEnv(v, "homeassistant.url", "HA_URL")
 	mustBindEnv(v, "homeassistant.token", "HA_TOKEN")
 	mustBindEnv(v, "homeassistant.rest.rate_limit", "HA_REST_RATE_LIMIT")

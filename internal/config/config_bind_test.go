@@ -10,8 +10,8 @@ import (
 	"github.com/spf13/viper"
 )
 
-// viper's AutomaticEnv would otherwise let the generic SERVER_HOST override both the documented
-// variable and the config file, and so expose a server configured for loopback.
+// A generic SERVER_HOST must override neither the documented variable nor the config file, or it
+// would expose a server configured for loopback.
 func TestServerBindSettings_IgnoreGenericEnvNames(t *testing.T) {
 	clearEnvVars()
 	t.Chdir(t.TempDir())
