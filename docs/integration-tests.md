@@ -280,7 +280,7 @@ integration-tests:
     - uses: actions/checkout@v4
     - uses: actions/setup-go@v5
       with:
-        go-version: '1.26'
+        go-version-file: go.mod
     - name: Run Integration Tests
       env:
         HA_INTEGRATION_TEST_URL: ${{ secrets.HA_TEST_URL }}
