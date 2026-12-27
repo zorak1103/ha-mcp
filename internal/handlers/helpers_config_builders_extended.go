@@ -205,8 +205,12 @@ func buildGenericHygrostatConfig(config, args map[string]any) error {
 	r.strIDAs("humidifier_entity_id", "humidifier")
 	r.strIDAs("target_sensor_entity_id", "target_sensor")
 
-	// device_class is required by API
-	config["device_class"] = hygrostatDeviceClass
+	// device_class is required by the API; default it only when the caller
+	// omits it (or sends an explicit null).
+	r.str("device_class")
+	if v, has := args["device_class"]; !has || isSkippable(v) {
+		config["device_class"] = hygrostatDefaultDeviceClass
+	}
 
 	r.num("min_humidity")
 	r.num("max_humidity")
@@ -292,15 +296,8 @@ func addExtendedConfigEntryFields(config, args map[string]any, entryCtx configEn
 	// generic_hygrostat fields (map to API field names)
 	r.strIDAs("humidifier_entity_id", "humidifier")
 	r.strIDAs("target_sensor_entity_id", "target_sensor")
-	// device_class is required for hygrostat - only default it when the
-	// helper being updated is actually a generic_hygrostat (its entity domain
-	// is "humidifier"), not every config-entry helper type that shares this
-	// one-size-fits-all update builder.
-	if entryCtx.entityDomain == hygrostatEntityDomain {
-		if _, exists := config["device_class"]; !exists {
-			config["device_class"] = hygrostatDeviceClass
-		}
-	}
+	// device_class is read by buildConfigEntryUpdateConfig and, like ac_mode
+	// above, gets no default: that would overwrite a stored "dehumidifier".
 	r.num("min_humidity")
 	r.num("max_humidity")
 	r.num("target_humidity")
@@ -333,7 +330,7 @@ func addMinMaxTypeField(r *argReader, minMaxPlatform string) {
 // addGenericThermostatPresetFields reads generic_thermostat's optional
 // preset temperature fields only when the helper being updated is
 // actually a generic_thermostat (its entity domain is "climate") - mirrors
-// addMinMaxTypeField's gate above and the device_class gate below.
+// addMinMaxTypeField's gate above.
 // addExtendedConfigEntryFields is a one-size-fits-all update builder
 // shared by every config-entry helper type; an unconditional read here
 // would let away_temp/eco_temp/... leak into any of them even though no

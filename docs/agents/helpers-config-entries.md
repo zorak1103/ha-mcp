@@ -24,7 +24,7 @@
 
 **Config Entry API Field Mapping**: Some platforms use different API field names than user-facing names:
 - `generic_thermostat`: heater_entity_id → heater, target_sensor_entity_id → target_sensor, ac_mode required
-- `generic_hygrostat`: humidifier_entity_id → humidifier, target_sensor_entity_id → target_sensor, device_class required
+- `generic_hygrostat`: humidifier_entity_id → humidifier, target_sensor_entity_id → target_sensor, device_class required (`humidifier`/`dehumidifier`; create defaults to `humidifier`, update keeps the stored value)
 - Mapping done in config builders, original fields filtered by `platformSkipFields` map in `shouldSkipConfigField()`
 
 **Config Entry Source Entity Requirements**: Many Config Entry helpers validate source entity domains — verified against each platform's actual `EntitySelector` in Home Assistant core, not just observed rejections:

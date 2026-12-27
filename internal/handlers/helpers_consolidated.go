@@ -47,7 +47,6 @@ const (
 	helperTypeRandomBinarySensor   = "random_binary_sensor"
 	serviceSetValue                = "set_value"
 	helperActionUpdate             = "update"
-	hygrostatEntityDomain          = "humidifier" // generic_hygrostat's validEntityDomains entry - an entity domain, not an integration platform name
 	// thermostatEntityDomain is generic_thermostat's validEntityDomains
 	// entry - gates addExtendedConfigEntryFields' preset-temperature fields
 	// to this platform only. Unlike the min_max_type gate, which resolves
@@ -61,14 +60,9 @@ const (
 	// pins the single-owner assumption so that addition fails a test rather
 	// than silently leaking preset fields into the new type's updates.
 	thermostatEntityDomain = "climate"
-	// hygrostatDeviceClass is generic_hygrostat's required device_class
-	// config value - a different field than hygrostatEntityDomain above
-	// (that one identifies the entity's domain; this one is a value written
-	// into the helper's own config), which happens to share the same
-	// literal. Kept as one named constant so the two create/update builders
-	// that both need it don't drift into differently-named local copies of
-	// the same string.
-	hygrostatDeviceClass = "humidifier"
+	// hygrostatDefaultDeviceClass is the device_class a new
+	// generic_hygrostat gets when the caller names none (HA requires one).
+	hygrostatDefaultDeviceClass = "humidifier"
 )
 
 // sourceEntityConstraint restricts one args field of a helper type to a set
@@ -478,7 +472,7 @@ func buildClimateHelperTypesGroup() map[string]helperTypeMetadata {
 			entityPrefix:       "humidifier",
 			supportedActions:   []string{},
 			requiredFields:     []string{"humidifier_entity_id", "target_sensor_entity_id"},
-			optionalFields:     []string{"icon", "min_humidity", "max_humidity", "target_humidity", "dry_tolerance", "wet_tolerance"},
+			optionalFields:     []string{"icon", "min_humidity", "max_humidity", "target_humidity", "dry_tolerance", "wet_tolerance", "device_class"},
 			validEntityDomains: []string{"humidifier"},
 			sourceEntities: []sourceEntityConstraint{
 				{field: "humidifier_entity_id", domains: []string{"switch", "fan"}},
@@ -717,7 +711,7 @@ func (h *ConsolidatedHelperHandlers) manageHelperTool() mcp.Tool {
 		},
 		"device_class": {
 			Type:        "string",
-			Description: "Device class (template_sensor, template_binary_sensor, threshold)",
+			Description: "Device class (template_sensor, template_binary_sensor, threshold; generic_hygrostat: humidifier or dehumidifier, create default humidifier)",
 		},
 		"state_class": {
 			Type:        "string",

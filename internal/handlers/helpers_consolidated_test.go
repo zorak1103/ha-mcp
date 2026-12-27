@@ -2908,39 +2908,58 @@ func TestManageHelper_Update_ConfigEntryDoesNotDefaultDeviceClassForNonHygrostat
 	}
 }
 
-// TestManageHelper_Update_GenericHygrostatStillDefaultsDeviceClass confirms the
-// fix above doesn't remove the legitimate default for the helper type it was
-// actually meant for.
-func TestManageHelper_Update_GenericHygrostatStillDefaultsDeviceClass(t *testing.T) {
+// TestManageHelper_Update_GenericHygrostatDeviceClass pins that an update sends
+// device_class only when the caller passed it: the options flow keeps the
+// stored value of an omitted field, so a default here would turn a stored
+// dehumidifier into a humidifier.
+func TestManageHelper_Update_GenericHygrostatDeviceClass(t *testing.T) {
 	t.Parallel()
 
-	var capturedConfig homeassistant.HelperConfig
-	client := &UniversalMockClient{GetEntityRegistryFn: helperRegistryFn("humidifier.my_hygrostat", platformGenericHygrostat)}
-	client.UpdateHelperFn = func(_ context.Context, _ string, cfg homeassistant.HelperConfig) error {
-		capturedConfig = cfg
-		return nil
+	tests := []struct {
+		name string
+		args map[string]any
+		want any // nil = device_class must not be sent
+	}{
+		{name: "omitted is not sent", args: map[string]any{"dry_tolerance": float64(2)}},
+		{name: "null is not sent", args: map[string]any{"dry_tolerance": float64(2), "device_class": nil}},
+		{name: "dehumidifier is sent", args: map[string]any{"device_class": "dehumidifier"}, want: "dehumidifier"},
+		{name: "humidifier is sent", args: map[string]any{"device_class": "humidifier"}, want: "humidifier"},
 	}
 
-	ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{
-		Timeout:      50 * time.Millisecond,
-		PollInterval: 5 * time.Millisecond,
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	h := NewConsolidatedHelperHandlers()
-	result, err := h.handleManageHelper(ctx, client, map[string]any{
-		"action":       "update",
-		"entity_id":    "humidifier.my_hygrostat",
-		"min_humidity": float64(30),
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.IsError {
-		t.Fatalf("unexpected error result: %s", result.Content[0].Text)
-	}
+			var capturedConfig homeassistant.HelperConfig
+			client := &UniversalMockClient{GetEntityRegistryFn: helperRegistryFn("humidifier.my_hygrostat", platformGenericHygrostat)}
+			client.UpdateHelperFn = func(_ context.Context, _ string, cfg homeassistant.HelperConfig) error {
+				capturedConfig = cfg
+				return nil
+			}
 
-	if dc, ok := capturedConfig.Config["device_class"].(string); !ok || dc != "humidifier" {
-		t.Errorf("generic_hygrostat update should still default device_class to \"humidifier\"; got config: %v", capturedConfig.Config)
+			ctx := mcp.WithWaitConfig(context.Background(), mcp.WaitConfig{
+				Timeout:      50 * time.Millisecond,
+				PollInterval: 5 * time.Millisecond,
+			})
+
+			args := map[string]any{"action": "update", "entity_id": "humidifier.my_hygrostat"}
+			maps.Copy(args, tt.args)
+
+			result, err := NewConsolidatedHelperHandlers().handleManageHelper(ctx, client, args)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("unexpected error result: %s", result.Content[0].Text)
+			}
+			if capturedConfig.Config == nil {
+				t.Fatal("UpdateHelper was not called with a config")
+			}
+
+			if got := capturedConfig.Config["device_class"]; got != tt.want {
+				t.Errorf("device_class = %v, want %v; config: %v", got, tt.want, capturedConfig.Config)
+			}
+		})
 	}
 }
 
@@ -5987,7 +6006,7 @@ func updateBuilderConfig(t *testing.T, name string, meta helperTypeMetadata, arg
 		// Mirrors handleUpdate: buildConfigEntryUpdateConfig is called
 		// with the entity DOMAIN (meta.entityPrefix), not the
 		// helperTypes map key - that distinction matters for the
-		// platform=="humidifier" device_class default gate. meta.platform
+		// entity-domain gates in the update builder. meta.platform
 		// is passed as the resolved min_max_type platform too - it's the
 		// real integration platform for every entry here, same as what
 		// resolveConfigEntryPlatformForMinMaxType would return.

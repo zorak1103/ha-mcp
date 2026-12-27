@@ -4,6 +4,8 @@ package handlers
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -738,6 +740,63 @@ func TestEntityIDPredictable(t *testing.T) {
 	}
 	if !entityIDPredictable("threshold") {
 		t.Error("threshold must be reported as predictable")
+	}
+}
+
+// TestBuildGenericHygrostatConfig_DeviceClass pins that create forwards the
+// caller's device_class and falls back to "humidifier", which HA requires.
+func TestBuildGenericHygrostatConfig_DeviceClass(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		args    map[string]any
+		want    string
+		wantErr bool
+	}{
+		{name: "defaults to humidifier", args: map[string]any{}, want: "humidifier"},
+		{name: "null defaults to humidifier", args: map[string]any{"device_class": nil}, want: "humidifier"},
+		{name: "dehumidifier is kept", args: map[string]any{"device_class": "dehumidifier"}, want: "dehumidifier"},
+		{name: "wrong type is an error", args: map[string]any{"device_class": true}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			config := map[string]any{}
+			err := buildGenericHygrostatConfig(config, tt.args)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if got := config["device_class"]; got != tt.want {
+				t.Errorf("device_class = %v, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestGenericHygrostat_DeviceClassIsDocumented pins that the metadata behind
+// the per-type field docs and the argument description both name device_class
+// for generic_hygrostat.
+func TestGenericHygrostat_DeviceClassIsDocumented(t *testing.T) {
+	t.Parallel()
+
+	if !slices.Contains(helperTypes[platformGenericHygrostat].optionalFields, "device_class") {
+		t.Error("generic_hygrostat optionalFields must list device_class")
+	}
+	if !slices.Contains(updatableFieldNames(platformGenericHygrostat), "device_class") {
+		t.Error("generic_hygrostat updatable fields must list device_class")
+	}
+
+	desc := NewConsolidatedHelperHandlers().manageHelperTool().InputSchema.Properties["device_class"].Description
+	for _, want := range []string{"generic_hygrostat", "dehumidifier"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("device_class description must mention %q, got %q", want, desc)
+		}
 	}
 }
 
