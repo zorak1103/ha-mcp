@@ -243,7 +243,7 @@ set -a && source .env.integration && set +a && go test -timeout=60m -tags=integr
 
 **Integration test suite helpers**: `GenerateTestID("suffix")` → `mcptest_<uuid>_suffix`; `BuildEntityID("domain", "id")` → `domain.id`; `s.RegisterCleanup(func(){...})` for teardown (suite-lifecycle-aware, preferred over raw `defer`). Wait helpers: `s.WaitForAutomation(configID, timeout)` polls `ListAutomations`; `s.WaitForEntity(entityID, timeout)` polls `GetState`.
 
-**4-pattern for registry CRUD**: Each registry type (labels, floors, tags, areas) needs 4 tests (lifecycle, all fields, partial update, multiple items), 3 cleanup functions (cleanupTestX, deleteXWithRetry, CountTestX), FindXByID suite helper, and TearDownSuite verification block
+**4-pattern for registry CRUD**: Each registry type (labels, floors, tags, areas) needs 4 tests (lifecycle, all fields, partial update, multiple items), 3 cleanup functions (cleanupTestX, deleteXWithRetry, CountTestX), FindXByID suite helper, and a `leftoverChecks` entry in `teardown.go` (the TearDownSuite verification)
 
 **Integration test scope**: Integration tests call client methods directly, bypassing handler logic. Handler-level features (config merging for partial updates, ID normalization) are tested via unit tests. `s.CallTool` dispatches through the real registry + handler and also fails the test on an argument name the tool schema does not declare (mirroring the server's rejection); a wrongly typed or out-of-enum value instead returns the server's `invalid argument(s)` error result without calling the handler, so a negative test asserts on that message.
 

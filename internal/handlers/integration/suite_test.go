@@ -27,8 +27,8 @@ const (
 	defaultSuiteTimeout = 15 * time.Minute
 
 	// teardownReserve is the time kept free before go test's -timeout: one CleanupTimeout for the
-	// registered cleanups of an expired suite (RegisterCleanup), one for TearDownSuite.
-	teardownReserve = 2 * CleanupTimeout
+	// registered cleanups of an expired suite (RegisterCleanup), plus teardownTimeout for TearDownSuite.
+	teardownReserve = CleanupTimeout + teardownTimeout
 )
 
 // suiteBudget returns how long a suite may run: timeout, but no longer than until teardownReserve
@@ -142,75 +142,8 @@ func (s *IntegrationTestSuite) TearDownSuite() {
 
 	// Final cleanup
 	s.T().Log("Running post-test cleanup...")
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), CleanupTimeout)
-	defer cancel()
-
-	if err := CleanupAllTestEntities(cleanupCtx, s.client); err != nil {
-		s.T().Logf("Post-test cleanup warning: %v", err)
-	}
-
-	// Verify no test entities remain
-	count, entities, err := CountTestEntities(cleanupCtx, s.client)
-	if err != nil {
-		s.T().Logf("Failed to verify cleanup: %v", err)
-	} else if count > 0 {
-		s.T().Errorf("Test entities still remain after cleanup: %v", entities)
-	}
-
-	// Verify no test areas remain
-	areaCount, areas, err := CountTestAreas(cleanupCtx, s.client)
-	if err != nil {
-		s.T().Logf("Failed to verify area cleanup: %v", err)
-	} else if areaCount > 0 {
-		s.T().Errorf("Test areas still remain after cleanup: %v", areas)
-	}
-
-	// Verify no test dashboards remain
-	dashboardCount, dashboards, err := CountTestDashboards(cleanupCtx, s.client)
-	if err != nil {
-		s.T().Logf("Failed to verify dashboard cleanup: %v", err)
-	} else if dashboardCount > 0 {
-		s.T().Errorf("Test dashboards still remain after cleanup: %v", dashboards)
-	}
-
-	// Verify no test labels remain
-	labelCount, labels, err := CountTestLabels(cleanupCtx, s.client)
-	if err != nil {
-		s.T().Logf("Failed to verify label cleanup: %v", err)
-	} else if labelCount > 0 {
-		s.T().Errorf("Test labels still remain after cleanup: %v", labels)
-	}
-
-	// Verify no test floors remain
-	floorCount, floors, err := CountTestFloors(cleanupCtx, s.client)
-	if err != nil {
-		s.T().Logf("Failed to verify floor cleanup: %v", err)
-	} else if floorCount > 0 {
-		s.T().Errorf("Test floors still remain after cleanup: %v", floors)
-	}
-
-	// Verify no test tags remain
-	tagCount, tags, err := CountTestTags(cleanupCtx, s.client)
-	if err != nil {
-		s.T().Logf("Failed to verify tag cleanup: %v", err)
-	} else if tagCount > 0 {
-		s.T().Errorf("Test tags still remain after cleanup: %v", tags)
-	}
-
-	// Verify no test zones remain
-	zoneCount, zones, err := CountTestZones(cleanupCtx, s.client)
-	if err != nil {
-		s.T().Logf("Failed to verify zone cleanup: %v", err)
-	} else if zoneCount > 0 {
-		s.T().Errorf("Test zones still remain after cleanup: %v", zones)
-	}
-
-	// Verify no test persons remain
-	personCount, persons, err := CountTestPersons(cleanupCtx, s.client)
-	if err != nil {
-		s.T().Logf("Failed to verify person cleanup: %v", err)
-	} else if personCount > 0 {
-		s.T().Errorf("Test persons still remain after cleanup: %v", persons)
+	if err := cleanupAndVerify(context.Background(), s.client, s.T().Logf); err != nil {
+		s.T().Errorf("Post-test cleanup failed, test entities may remain in Home Assistant: %v", err)
 	}
 
 	if s.cancel != nil {
