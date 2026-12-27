@@ -66,7 +66,7 @@ func (h *TagHandlers) buildTagSchema() mcp.JSONSchema {
 			},
 			"tag_id": {
 				Type:        "string",
-				Description: "Tag identifier or name (required for get/update/delete; optional for create to set deterministic ID). Accepts exact tag_id or case-insensitive name search.",
+				Description: "Tag identifier or name (required for get/update/delete; optional for create to set deterministic ID). Accepts the exact tag_id or a name (case-insensitive): get also matches part of a name; update/delete need the full name of exactly one tag, otherwise they are refused with candidates.",
 			},
 			"name": {
 				Type:        "string",
@@ -146,7 +146,7 @@ func (h *TagHandlers) handleGet(ctx context.Context, client homeassistant.Client
 		return errorResult(fmt.Sprintf("error getting tags: %v", err)), nil
 	}
 
-	tag, findErr := h.findTagByInput(tags, tagID)
+	tag, findErr := tagLookup.findForRead(tags, tagID)
 	if findErr != nil {
 		return errorResult(findErr.Error()), nil
 	}
@@ -218,34 +218,14 @@ func (h *TagHandlers) handleDelete(ctx context.Context, client homeassistant.Cli
 // Helper Functions
 // =============================================================================
 
-// findTagByInput performs two-phase lookup: exact ID match, then case-insensitive name substring match.
-func (h *TagHandlers) findTagByInput(tags []homeassistant.TagRegistryEntry, input string) (*homeassistant.TagRegistryEntry, error) {
-	// Phase 1: Exact ID match
-	for i := range tags {
-		if tags[i].TagID == input {
-			return &tags[i], nil
-		}
-	}
-
-	// Phase 2: Case-insensitive name substring match
-	lowerInput := strings.ToLower(input)
-	for i := range tags {
-		if strings.Contains(strings.ToLower(tags[i].Name), lowerInput) {
-			return &tags[i], nil
-		}
-	}
-
-	return nil, fmt.Errorf("tag not found: %s (tried as tag_id and name)", input)
-}
-
-// resolveTagID resolves a tag input (ID or name) to the actual tag ID.
+// resolveTagID resolves a tag input (ID or exact name, see findForWrite) to the actual tag ID.
 func (h *TagHandlers) resolveTagID(ctx context.Context, client homeassistant.Client, input string) (string, error) {
 	tags, err := client.GetTags(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error fetching tags: %w", err)
 	}
 
-	tag, err := h.findTagByInput(tags, input)
+	tag, err := tagLookup.findForWrite(tags, input)
 	if err != nil {
 		return "", err
 	}

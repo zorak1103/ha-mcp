@@ -157,6 +157,7 @@ ha-mcp/
 │   │   ├── persons.go           # Consolidated manage_person tool
 │   │   ├── tags.go              # Consolidated manage_tag tool
 │   │   ├── registry.go          # Registry helper functions
+│   │   ├── registry_lookup.go   # ID/name lookup of the area/floor/label/zone/tag/person tools (read vs. write rules)
 │   │   ├── registry_consolidated.go # Consolidated get_registry tool
 │   │   ├── media.go             # Media tool handlers
 │   │   ├── lovelace.go          # Lovelace tool handler

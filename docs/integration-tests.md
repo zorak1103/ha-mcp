@@ -122,7 +122,7 @@ go test -timeout=60m -tags=integration -v ./internal/handlers/integration/... 2>
 | `TestScriptIntegration`             | create, update, execute, delete                                                                                  |
 | `TestSceneIntegration`              | create, update, activate, delete                                                                                 |
 | `TestAreaIntegration`               | create, update (with label_mode and alias_mode), delete, multiple areas, unknown-label rejection via tool dispatch |
-| `TestLabelsIntegration`             | create, update, delete, multiple labels                                                                          |
+| `TestLabelsIntegration`             | create, update, delete, multiple labels, delete by exact name via tool dispatch                                  |
 | `TestFloorsIntegration`             | create, update (with alias_mode), delete, multiple floors                                                        |
 | `TestZonesIntegration`              | create, update (partial), delete, multiple zones                                                                 |
 | `TestPersonsIntegration`            | create, update (partial), delete, multiple persons                                                               |

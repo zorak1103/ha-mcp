@@ -91,7 +91,7 @@ func (h *AreaHandlers) buildAreaSchema() mcp.JSONSchema {
 			},
 			"area_id": {
 				Type:        "string",
-				Description: "Area identifier or name. Required for get/update/delete. Accepts exact area_id or case-insensitive name search.",
+				Description: "Area identifier or name. Required for get/update/delete. Accepts the exact area_id or a name (case-insensitive): get also matches part of a name; update/delete need the full name of exactly one area, otherwise they are refused with candidates.",
 			},
 			"name": {
 				Type:        "string",
@@ -214,7 +214,7 @@ func (h *AreaHandlers) handleGet(ctx context.Context, client homeassistant.Clien
 		return errorResult(fmt.Sprintf("error getting areas: %v", err)), nil
 	}
 
-	found, findErr := h.findAreaByInput(areas, areaID)
+	found, findErr := areaLookup.findForRead(areas, areaID)
 	if findErr != nil {
 		return errorResult(findErr.Error()), nil
 	}
@@ -349,34 +349,14 @@ func (h *AreaHandlers) handleDelete(ctx context.Context, client homeassistant.Cl
 // Helper Functions
 // =============================================================================
 
-// findAreaByInput performs two-phase lookup: exact ID match, then case-insensitive name substring match.
-func (h *AreaHandlers) findAreaByInput(areas []homeassistant.AreaRegistryEntry, input string) (*homeassistant.AreaRegistryEntry, error) {
-	// Phase 1: Exact ID match
-	for i := range areas {
-		if areas[i].AreaID == input {
-			return &areas[i], nil
-		}
-	}
-
-	// Phase 2: Case-insensitive name substring match
-	lowerInput := strings.ToLower(input)
-	for i := range areas {
-		if strings.Contains(strings.ToLower(areas[i].Name), lowerInput) {
-			return &areas[i], nil
-		}
-	}
-
-	return nil, fmt.Errorf("area not found: %s (tried as area_id and name)", input)
-}
-
-// resolveAreaID resolves an area input (ID or name) to the actual area ID.
+// resolveAreaID resolves an area input (ID or exact name, see findForWrite) to the actual area ID.
 func (h *AreaHandlers) resolveAreaID(ctx context.Context, client homeassistant.Client, input string) (string, error) {
 	areas, err := client.GetAreaRegistry(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error fetching areas: %w", err)
 	}
 
-	area, err := h.findAreaByInput(areas, input)
+	area, err := areaLookup.findForWrite(areas, input)
 	if err != nil {
 		return "", err
 	}
@@ -384,14 +364,14 @@ func (h *AreaHandlers) resolveAreaID(ctx context.Context, client homeassistant.C
 	return area.AreaID, nil
 }
 
-// resolveAreaEntry resolves an area input (ID or name) to the full AreaRegistryEntry.
+// resolveAreaEntry resolves an area input (ID or exact name, see findForWrite) to the full AreaRegistryEntry.
 func (h *AreaHandlers) resolveAreaEntry(ctx context.Context, client homeassistant.Client, input string) (*homeassistant.AreaRegistryEntry, error) {
 	areas, err := client.GetAreaRegistry(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("error fetching areas: %w", err)
 	}
 
-	area, err := h.findAreaByInput(areas, input)
+	area, err := areaLookup.findForWrite(areas, input)
 	if err != nil {
 		return nil, err
 	}
