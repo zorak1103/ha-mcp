@@ -242,6 +242,25 @@ func TestHandleFindReferences(t *testing.T) {
 			wantError:    false,
 			wantContains: []string{`"type":"dashboard"`, `"object_id"`},
 		},
+		{
+			name: "default dashboard listed as lovelace is reported once",
+			args: map[string]any{
+				"search": "device_tracker.example_phone",
+				"types":  []any{"dashboard"},
+				"format": "json",
+			},
+			setupMock: func(m *UniversalMockClient) {
+				m.ListDashboardsFn = func(context.Context) ([]homeassistant.DashboardEntry, error) {
+					return []homeassistant.DashboardEntry{{URLPath: "lovelace"}}, nil
+				}
+				m.GetLovelaceConfigFn = func(context.Context, string) (map[string]any, error) {
+					return dashboardConfig, nil
+				}
+			},
+			wantError:       false,
+			wantContains:    []string{`"object_id":"lovelace"`},
+			wantNotContains: []string{`"object_id":""`},
+		},
 	}
 
 	runHandlerTestCases(t, tests, h.handleFindReferences)

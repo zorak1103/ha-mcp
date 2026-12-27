@@ -312,17 +312,29 @@ func formatScanFailureWarning(failed []ScanOutcome) string {
 	return fmt.Sprintf(scanFailureWarningFormat, len(failed), strings.Join(details, ", "))
 }
 
+// defaultDashboardURLPath is the url_path under which Home Assistant lists the
+// default dashboard once it is a registered one. HA serves that dashboard for a
+// lovelace/config request without url_path.
+const defaultDashboardURLPath = "lovelace"
+
 // allDashboardURLPaths returns the url_paths to search for "every dashboard"
-// scans: "" (the default dashboard) followed by every registered dashboard's
-// URLPath. Returns the ListDashboards error, if any, so callers can record a
-// failed "dashboards" scan instead of silently searching zero dashboards.
+// scans: every registered dashboard's URLPath, preceded by "" (the default
+// dashboard) unless the default is itself registered as defaultDashboardURLPath,
+// since both would then read the same config. Returns the ListDashboards error,
+// if any, so callers can record a failed "dashboards" scan instead of silently
+// searching zero dashboards.
 func allDashboardURLPaths(ctx context.Context, client homeassistant.Client) ([]string, error) {
 	dashboards, err := client.ListDashboards(ctx)
 	if err != nil {
 		return nil, err
 	}
 	urlPaths := make([]string, 0, len(dashboards)+1)
-	urlPaths = append(urlPaths, "")
+	defaultListed := slices.ContainsFunc(dashboards, func(d homeassistant.DashboardEntry) bool {
+		return d.URLPath == defaultDashboardURLPath
+	})
+	if !defaultListed {
+		urlPaths = append(urlPaths, "")
+	}
 	for _, d := range dashboards {
 		urlPaths = append(urlPaths, d.URLPath)
 	}

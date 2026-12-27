@@ -1494,9 +1494,10 @@ func TestHandleManageDashboard_Find(t *testing.T) {
 					return deepCopyMap(nestedConfig), nil
 				}
 			},
-			// Searches both the default ("") dashboard and the listed "lovelace" one.
-			wantError:    false,
-			wantContains: []string{"views/0/sections/0/cards/0/cards/0/chips/1/entity"},
+			// The listed "lovelace" dashboard is the default one: searched once, under its real url_path.
+			wantError:       false,
+			wantContains:    []string{"views/0/sections/0/cards/0/cards/0/chips/1/entity", `"object_id":"lovelace"`},
+			wantNotContains: []string{`"object_id":""`},
 		},
 		{
 			name: "find - explicit url_path skips dashboard listing",
@@ -1559,14 +1560,14 @@ func TestHandleManageDashboard_Find(t *testing.T) {
 			},
 			setupMock: func(m *UniversalMockClient) {
 				m.ListDashboardsFn = func(context.Context) ([]homeassistant.DashboardEntry, error) {
-					return []homeassistant.DashboardEntry{{URLPath: "lovelace"}}, nil
+					return []homeassistant.DashboardEntry{{URLPath: "energy"}}, nil
 				}
 				m.GetLovelaceConfigFn = func(_ context.Context, _ string) (map[string]any, error) {
 					return nil, fmt.Errorf("ws timeout")
 				}
 			},
 			wantError:    true,
-			wantContains: []string{"Could not search any dashboard", "default", "lovelace", "ws timeout"},
+			wantContains: []string{"Could not search any dashboard", "default", "energy", "ws timeout"},
 		},
 		{
 			name: "find - some dashboard fetches fail, hits stay pure JSON (warning block: TestDashboardFind_JSONScanFailureWarning)",
@@ -1576,10 +1577,10 @@ func TestHandleManageDashboard_Find(t *testing.T) {
 			},
 			setupMock: func(m *UniversalMockClient) {
 				m.ListDashboardsFn = func(context.Context) ([]homeassistant.DashboardEntry, error) {
-					return []homeassistant.DashboardEntry{{URLPath: "lovelace"}}, nil
+					return []homeassistant.DashboardEntry{{URLPath: "energy"}}, nil
 				}
 				m.GetLovelaceConfigFn = func(_ context.Context, urlPath string) (map[string]any, error) {
-					if urlPath == "lovelace" {
+					if urlPath == "energy" {
 						return nil, fmt.Errorf("ws timeout")
 					}
 					return deepCopyMap(nestedConfig), nil

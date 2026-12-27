@@ -464,6 +464,28 @@ func TestAllDashboardURLPaths_IncludesDefaultAndListed(t *testing.T) {
 	}
 }
 
+// TestAllDashboardURLPaths_ListedLovelaceIsTheDefault pins issue #506: HA serves the
+// dashboard registered as "lovelace" for a request without url_path, so adding ""
+// as well would scan it twice.
+func TestAllDashboardURLPaths_ListedLovelaceIsTheDefault(t *testing.T) {
+	t.Parallel()
+
+	mock := &UniversalMockClient{
+		ListDashboardsFn: func(context.Context) ([]homeassistant.DashboardEntry, error) {
+			return []homeassistant.DashboardEntry{{URLPath: "energy"}, {URLPath: "lovelace"}, {URLPath: "lovelace-test"}}, nil
+		},
+	}
+
+	got, err := allDashboardURLPaths(context.Background(), mock)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"energy", "lovelace", "lovelace-test"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
 func TestAllDashboardURLPaths_ListDashboardsError(t *testing.T) {
 	t.Parallel()
 

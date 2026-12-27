@@ -54,7 +54,7 @@ type LoadedScript struct {
 
 // LoadedDashboard is one dashboard of a ConfigLoader load.
 type LoadedDashboard struct {
-	URLPath string // "" = default dashboard
+	URLPath string // "" = default dashboard that is not registered under a url_path
 	Config  map[string]any
 	Err     error
 }
@@ -149,7 +149,7 @@ func (l *ConfigLoader) Scripts(ctx context.Context, client homeassistant.Client)
 	})
 }
 
-// Dashboards loads the default dashboard followed by every registered dashboard, in list order.
+// Dashboards loads every dashboard once, including the default one, in allDashboardURLPaths order.
 func (l *ConfigLoader) Dashboards(ctx context.Context, client homeassistant.Client) ([]LoadedDashboard, error) {
 	return sharedLoad(ctx, l, client, configSourceDashboard, func(loadCtx context.Context) ([]LoadedDashboard, error) {
 		urlPaths, err := allDashboardURLPaths(loadCtx, client)
