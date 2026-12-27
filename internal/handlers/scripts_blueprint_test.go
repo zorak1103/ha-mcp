@@ -291,6 +291,84 @@ func TestScriptBlueprintPatch_ExpandedPathHint(t *testing.T) {
 	assertContainsAll(t, text, []string{"error applying patch", blueprintPatchPathHint})
 }
 
+// TestScriptBlueprint_UndecodableStoredEntry pins that a stored blueprint entry whose keys have the
+// wrong type is reported and never written back.
+func TestScriptBlueprint_UndecodableStoredEntry(t *testing.T) {
+	t.Parallel()
+	const stored = `{"alias":5,"use_blueprint":{"path":"homeassistant/notify.yaml"}}`
+	for name, args := range map[string]map[string]any{
+		"update": bpScriptUpdate(map[string]any{"alias": "Notify you"}),
+		"patch":  bpScriptPatch(false, map[string]any{"op": "replace", "path": "/alias", "value": "Notify you"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, rec := newStoredScriptClient(t, expandedNotifyScript, stored, true, nil)
+			text, isErr := runScriptCall(t, client, args)
+			if !isErr {
+				t.Fatalf("expected a decode error, got: %s", text)
+			}
+			assertOneRead(t, rec)
+			assertNoBlueprintWrite(t, rec)
+			assertContainsAll(t, text, []string{"error decoding the stored script config"})
+		})
+	}
+}
+
+func TestScriptBlueprintPatch_NoOp(t *testing.T) {
+	t.Parallel()
+	client, rec := newStoredScriptClient(t, expandedNotifyScript, bpScriptStoredEntry, true, nil)
+
+	text, isErr := runScriptCall(t, client, bpScriptPatch(false,
+		map[string]any{"op": "replace", "path": "/alias", "value": "Notify me"}))
+	if isErr {
+		t.Fatalf("unexpected error result: %s", text)
+	}
+	assertOneRead(t, rec)
+	assertNoBlueprintWrite(t, rec)
+	assertContainsAll(t, text, []string{"no changes detected"})
+}
+
+// TestScriptBlueprintPatch_WrongValueType patches a key the entry may change (max) to a value of
+// the wrong type: the patch applies, but the result is no valid script config.
+func TestScriptBlueprintPatch_WrongValueType(t *testing.T) {
+	t.Parallel()
+	client, rec := newStoredScriptClient(t, expandedNotifyScript, bpScriptStoredEntry, true, nil)
+
+	text, isErr := runScriptCall(t, client, bpScriptPatch(false,
+		map[string]any{"op": "add", "path": "/max", "value": "many"}))
+	if !isErr {
+		t.Fatalf("expected a parse error, got: %s", text)
+	}
+	assertOneRead(t, rec)
+	assertNoBlueprintWrite(t, rec)
+	assertContainsAll(t, text, []string{"error parsing patched config"})
+}
+
+func TestScriptBlueprint_SaveError(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string]map[string]any{
+		"update": bpScriptUpdate(map[string]any{"alias": "Notify you"}),
+		"patch":  bpScriptPatch(false, map[string]any{"op": "replace", "path": "/alias", "value": "Notify you"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, rec := newStoredScriptClient(t, expandedNotifyScript, bpScriptStoredEntry, true, nil)
+			client.UpdateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error {
+				return errors.New("rest status 500")
+			}
+			text, isErr := runScriptCall(t, client, args)
+			if !isErr {
+				t.Fatalf("expected a save error, got: %s", text)
+			}
+			assertOneRead(t, rec)
+			assertContainsAll(t, text, []string{"error saving blueprint script", "rest status 500"})
+			if strings.Contains(text, "successfully") {
+				t.Errorf("a failed save must not report success, got: %s", text)
+			}
+		})
+	}
+}
+
 // plainRunningScript is a plain (non-blueprint) script as script/config returns it.
 func plainRunningScript() (*homeassistant.Script, error) {
 	var cfg homeassistant.ScriptConfig
