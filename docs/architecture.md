@@ -112,6 +112,7 @@ ha-mcp/
 │   │   ├── integration/         # Integration tests (build tag: integration)
 │   │   │   ├── helpers.go       # Test ID generation, validation
 │   │   │   ├── cleanup.go       # Cleanup utilities
+│   │   │   ├── teardown.go      # Post-test cleanup with retry and leftover checks
 │   │   │   ├── suite_test.go    # Base test suite
 │   │   │   └── *_integration_test.go  # Domain-specific tests
 │   │   ├── analysis_snapshot.go # Parallel data fetching for analysis

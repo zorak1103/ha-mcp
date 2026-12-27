@@ -223,7 +223,7 @@ Tests automatically clean up after themselves using:
 
 1. **Pre-test cleanup**: Removes any leftover test entities from previous runs
 2. **Per-test cleanup**: Uses `t.Cleanup()` to ensure cleanup even on test failure
-3. **Post-suite verification**: Validates no test entities remain after all tests
+3. **Post-suite verification**: Validates no test entities remain after all tests. Cleanup and verification are retried (up to 90 seconds) to outlast a short connection drop; if entities remain or the check itself keeps failing, the suite fails
 
 If you need to manually clean test entities (e.g., after a crashed test run):
 
@@ -253,7 +253,7 @@ echo $HA_INTEGRATION_TEST_TOKEN
 Two limits apply:
 
 - **Per suite**: `HA_INTEGRATION_TEST_TIMEOUT` (default 15 minutes). When it is used up, the remaining tests of that suite fail with `context deadline exceeded`.
-- **Whole run**: `go test -timeout` (60 minutes in `task test:integration`, 10 minutes if not given). Each suite stops one minute before this limit, so its cleanup can still remove the test entities. Suites that would start later fail with `no time left before the go test -timeout`.
+- **Whole run**: `go test -timeout` (60 minutes in `task test:integration`, 10 minutes if not given). Each suite stops two minutes before this limit, so its cleanup can still remove the test entities. Suites that would start later fail with `no time left before the go test -timeout`.
 
 Increase the limit that was hit:
 
