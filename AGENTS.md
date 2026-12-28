@@ -115,7 +115,7 @@ AI Client (Claude, Cline)
 - `repairs.go` → `manage_repairs` (repair issues, read-only); `repairs_text.go` → its title/description lookup in HA's `issues` translations (`repairIssueText`)
 - `entities_consolidated.go` → `query_entities`; `devices_consolidated.go` → `query_devices`
 - `targets_consolidated.go` → `analyze_target`; `registry_consolidated.go` → `get_registry`
-- `entities_manage.go` → `manage_entity`; `devices_manage.go` → `manage_device`; `devices_delete.go` → its delete path (pre-flight removal check, orphan report, `dry_run` plan)
+- `entities_manage.go` → `manage_entity`, `entities_manage_options.go` → its sensor display options (merge, unit confirmation); `devices_manage.go` → `manage_device`; `devices_delete.go` → its delete path (pre-flight removal check, orphan report, `dry_run` plan)
 - `helpers_details_config.go` → `manage_helper get_details`' stored-configuration reader (`fetchHelperSourceConfig`, `attachHelperConfiguration`); rendered by `formatter/helper_configuration.go`
 - `registry_lookup.go` → `registryLookup`: ID/name lookup shared by `manage_area/floor/label/zone/tag/person` (`findForRead` for get, `findForWrite` for update/delete)
 - `skill.go` → `get_skill` tool + `RegisterAllResources` (wires 7 skill:// resources)

@@ -217,6 +217,18 @@ func (r *argReader) str(key string) {
 	r.strAs(key, key)
 }
 
+// strOrClear is str for an optional Config Entry field that can be cleared:
+// "none" (any case) stores nil, which the flow engine turns into an absent key
+// (setStepValue in internal/homeassistant). The empty string cannot mean
+// "clear" here, since every reader treats it as not supplied.
+func (r *argReader) strOrClear(key string) {
+	if s, ok := r.args[key].(string); ok && strings.EqualFold(s, noneValue) {
+		r.config[key] = nil
+		return
+	}
+	r.str(key)
+}
+
 // strAs is str but the config key differs from the args key (e.g.
 // heater_entity_id -> heater).
 func (r *argReader) strAs(argKey, configKey string) {

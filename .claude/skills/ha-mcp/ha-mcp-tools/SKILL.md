@@ -34,6 +34,7 @@ description: "Use when choosing which ha-mcp tool or action to call. Examples: \
 | Set / toggle / start a helper value at runtime       | `helper_action`                                                        |
 | Rename an entity in the registry                     | `manage_entity` action=update (new_entity_id field)                    |
 | Assign an entity to an area                          | `manage_entity` action=update (area_id field)                          |
+| Set a sensor's display unit or decimals              | `manage_entity` action=update (unit_of_measurement, display_precision) |
 | Add / remove labels on entity or device              | `manage_entity` / `manage_device` action=update + label_mode           |
 | List / create / rename an area                       | `manage_area` action=list/create/update                                |
 | Check what config entries exist for an integration   | `manage_config_entry` action=list (domain filter)                      |

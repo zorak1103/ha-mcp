@@ -632,6 +632,9 @@ type EntityRegistryEntry struct {
 	UniqueID       string   `json:"unique_id,omitempty"`
 	Labels         []string `json:"labels,omitempty"`
 	Aliases        []string `json:"aliases,omitempty"`
+	// Options holds the per-domain entity options ("sensor", "conversation", ...),
+	// each value being that domain's options object.
+	Options map[string]any `json:"options,omitempty"`
 }
 
 // DeviceRegistryEntry represents an entry in the Home Assistant device registry.
@@ -675,6 +678,11 @@ type EntityRegistryUpdateConfig struct {
 	Labels      []string `json:"labels,omitempty"`
 	Aliases     []string `json:"aliases,omitempty"`
 	NewEntityID *string  `json:"new_entity_id,omitempty"`
+	// OptionsDomain names the entity options block Options replaces; empty means
+	// "not provided". Home Assistant replaces the whole block, so Options must
+	// carry every key to keep; nil removes the block.
+	OptionsDomain string         `json:"options_domain,omitempty"`
+	Options       map[string]any `json:"options,omitempty"`
 }
 
 // DeviceRegistryUpdateConfig represents configuration for updating a device registry entry.

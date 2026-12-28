@@ -60,7 +60,9 @@ Safe fields that can be updated:
 - aliases: Array of alternative name strings; use alias_mode to control merge behavior
 - label_mode: 'add' (default, append), 'remove' (subtract), 'replace' (full replacement)
 - alias_mode: 'add' (default, append), 'remove' (subtract), 'replace' (full replacement)
-- new_entity_id: Rename entity ID (must be valid format 'domain.object_id')`,
+- new_entity_id: Rename entity ID (must be valid format 'domain.object_id')
+- unit_of_measurement: Display unit of a sensor (e.g. 'L/min' for a sensor measuring m³/h); Home Assistant converts the value (empty string clears)
+- display_precision: Decimal places shown for a sensor, 0-6 (empty string clears)`,
 		InputSchema: h.buildEntityManageSchema(),
 	}
 }
@@ -117,7 +119,9 @@ func (h *EntityManageHandlers) buildEntityManageSchema() mcp.JSONSchema {
 				Type:        "string",
 				Description: "New entity ID for renaming (update only, must be in format 'domain.object_id')",
 			},
-			"format": formatParamSchema(""),
+			optionUnitOfMeasurement: displayUnitSchema(),
+			optionDisplayPrecision:  displayPrecisionSchema(),
+			"format":                formatParamSchema(""),
 		},
 		Required: []string{"action"},
 	}
@@ -181,11 +185,8 @@ func (h *EntityManageHandlers) handleUpdateEntity(ctx context.Context, client ho
 		return errorResult("entity_id is required for update action"), nil
 	}
 
-	// Validate new_entity_id if provided
-	if newEntityID, ok := args["new_entity_id"].(string); ok && newEntityID != "" {
-		if err := ValidateEntityID(newEntityID); err != nil {
-			return errorResult(fmt.Sprintf("invalid new_entity_id: %v", err)), nil
-		}
+	if err := validateNewEntityIDArg(args); err != nil {
+		return errorResult(err.Error()), nil
 	}
 
 	oldEntityID := entityID
@@ -210,10 +211,14 @@ func (h *EntityManageHandlers) handleUpdateEntity(ctx context.Context, client ho
 	if res != nil {
 		return res, nil
 	}
-	hasFields = hasFields || updatedLabelsOrAliases
+	optionChanges, err := applySensorOptionArgs(ctx, client, entityID, args, &config)
+	if err != nil {
+		return errorResult(err.Error()), nil
+	}
+	hasFields = hasFields || updatedLabelsOrAliases || len(optionChanges) > 0
 
 	if !hasFields {
-		return errorResult("at least one field must be provided for update (name, icon, area_id, disabled_by, hidden_by, labels, aliases, new_entity_id)"), nil
+		return errorResult("at least one field must be provided for update (name, icon, area_id, disabled_by, hidden_by, labels, aliases, new_entity_id, unit_of_measurement, display_precision)"), nil
 	}
 
 	// Update entity
@@ -222,11 +227,32 @@ func (h *EntityManageHandlers) handleUpdateEntity(ctx context.Context, client ho
 		return nil, fmt.Errorf("failed to update entity: %w", err)
 	}
 
-	if format == formatJSON {
-		jsonRes, jsonErr := h.formatEntityJSON(updated)
-		return appendResultWarning(jsonRes, labelWarning), jsonErr
+	result, err := h.formatUpdatedEntity(updated, oldEntityID, format)
+	if err != nil {
+		return nil, err
 	}
-	return appendResultWarning(h.formatEntityNaturalWithSuccess(updated, oldEntityID), labelWarning), nil
+	result = appendResultWarning(result, labelWarning)
+	return appendResultWarning(result, displayUnitWarning(ctx, client, updated, optionChanges)), nil
+}
+
+// validateNewEntityIDArg checks the format of new_entity_id when it is supplied.
+func validateNewEntityIDArg(args map[string]any) error {
+	newEntityID, ok := args["new_entity_id"].(string)
+	if !ok || newEntityID == "" {
+		return nil
+	}
+	if err := ValidateEntityID(newEntityID); err != nil {
+		return fmt.Errorf("invalid new_entity_id: %w", err)
+	}
+	return nil
+}
+
+// formatUpdatedEntity renders the entry an update returned in the requested format.
+func (h *EntityManageHandlers) formatUpdatedEntity(updated *homeassistant.EntityRegistryEntry, oldEntityID, format string) (*mcp.ToolsCallResult, error) {
+	if format == formatJSON {
+		return h.formatEntityJSON(updated)
+	}
+	return h.formatEntityNaturalWithSuccess(updated, oldEntityID), nil
 }
 
 // applyEntityLabelAndAliasUpdates validates caller-supplied labels against the label registry
@@ -438,6 +464,10 @@ func (h *EntityManageHandlers) formatEntityNatural(entry *homeassistant.EntityRe
 
 	if len(entry.Aliases) > 0 {
 		parts = append(parts, fmt.Sprintf("Aliases: %s", strings.Join(entry.Aliases, ", ")))
+	}
+
+	if options := formatSensorOptions(entry); options != "" {
+		parts = append(parts, "Sensor options: "+options)
 	}
 
 	if entry.DeviceID != "" {

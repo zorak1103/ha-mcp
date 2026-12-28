@@ -4465,3 +4465,46 @@ func TestWSClientImpl_ValidateStatistics_NonStringData(t *testing.T) {
 		t.Errorf("number_units = %v, want 2", issues["sensor.power"][0].Data["number_units"])
 	}
 }
+
+// Issue #528: options and options_domain are sent only together; nil options
+// go out as JSON null, which removes the domain's block.
+func TestWSClientImplWithSender_UpdateEntityRegistryEntry_Options(t *testing.T) {
+	t.Parallel()
+
+	options := map[string]any{"display_precision": 1}
+	cases := []struct {
+		name string
+		cfg  EntityRegistryUpdateConfig
+		want map[string]any
+	}{
+		{"set", EntityRegistryUpdateConfig{OptionsDomain: "sensor", Options: options},
+			map[string]any{"entity_id": "sensor.x", "options_domain": "sensor", "options": options}},
+		{"remove block", EntityRegistryUpdateConfig{OptionsDomain: "sensor"},
+			map[string]any{"entity_id": "sensor.x", "options_domain": "sensor", "options": nil}},
+		{"not supplied", EntityRegistryUpdateConfig{}, map[string]any{"entity_id": "sensor.x"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var captured map[string]any
+			client := newWSClientImplWithSender(&mockWSClientSender{
+				sendCommandFunc: func(_ context.Context, _ string, params map[string]any) (*WSResultMessage, error) {
+					captured = params
+					return makeWSResultMsg(map[string]any{"entity_entry": map[string]any{
+						"entity_id": "sensor.x", "options": map[string]any{"sensor": options},
+					}}), nil
+				},
+			})
+			entry, err := client.UpdateEntityRegistryEntry(context.Background(), "sensor.x", tc.cfg)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got, want := fmt.Sprintf("%#v", captured), fmt.Sprintf("%#v", tc.want); got != want {
+				t.Errorf("params = %s, want %s", got, want)
+			}
+			if _, ok := entry.Options["sensor"].(map[string]any); !ok {
+				t.Errorf("entry.Options = %v, want the sensor block decoded", entry.Options)
+			}
+		})
+	}
+}

@@ -920,3 +920,30 @@ func TestNaturalRegistryFormatter_FormatAllRegistries_ListsIDs(t *testing.T) {
 		}
 	}
 }
+
+// Entity options are detail data (manage_entity get); a registry listing must
+// not grow by them, and the shared input slice must stay untouched.
+func TestJSONRegistryFormatter_OmitsEntityOptions(t *testing.T) {
+	t.Parallel()
+
+	entries := []homeassistant.EntityRegistryEntry{{
+		EntityID: "sensor.x", Options: map[string]any{"sensor": map[string]any{"display_precision": 1}},
+	}}
+	f := NewJSONRegistryFormatter()
+	list, err := f.FormatEntityRegistry(context.Background(), entries, RegistryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := f.FormatAllRegistries(context.Background(), entries, nil, nil, RegistryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{list, all} {
+		if !strings.Contains(out, "sensor.x") || strings.Contains(out, "options") {
+			t.Errorf("want the entry without options, got %s", out)
+		}
+	}
+	if entries[0].Options == nil {
+		t.Error("the input entries were modified")
+	}
+}

@@ -493,3 +493,64 @@ func TestFlattenStepValues_EmptyIndexCopiesAsIs(t *testing.T) {
 		t.Errorf("flattenStepValues() dst = %v, want %v", dst, want)
 	}
 }
+
+// maxSubIntervalSchema mirrors the relevant part of HA's derivative options
+// step with a stored max_sub_interval.
+func maxSubIntervalSchema() []OptionsFlowField {
+	duration := map[string]any{"duration": map[string]any{}}
+	return []OptionsFlowField{
+		{Name: "round", Description: map[string]any{"suggested_value": 2.0}},
+		{Name: "max_sub_interval", Selector: duration, Description: map[string]any{
+			"suggested_value": map[string]any{"minutes": 1.0},
+		}},
+	}
+}
+
+func TestBuildStepSubmission_MaxSubInterval(t *testing.T) {
+	t.Parallel()
+
+	stored := map[string]any{"minutes": 1.0}
+	tests := []struct {
+		name   string
+		mode   flowMode
+		schema []OptionsFlowField
+		config map[string]any
+		want   map[string]any
+	}{
+		{"update keeps the stored value", flowModeUpdate, maxSubIntervalSchema(), map[string]any{"round": 3},
+			map[string]any{"round": 3, "max_sub_interval": stored}},
+		{"update sets a new value", flowModeUpdate, maxSubIntervalSchema(), map[string]any{"max_sub_interval": "00:02:00"},
+			map[string]any{"round": 2.0, "max_sub_interval": map[string]int{"hours": 0, "minutes": 2, "seconds": 0}}},
+		{"update with nil omits the key", flowModeUpdate, maxSubIntervalSchema(), map[string]any{"max_sub_interval": nil},
+			map[string]any{"round": 2.0}},
+		{"create with nil omits the key", flowModeCreate, maxSubIntervalSchema(), map[string]any{"round": 3, "max_sub_interval": nil},
+			map[string]any{"round": 3}},
+		{"unknown schema with nil omits the key", flowModeUpdate, nil, map[string]any{"round": 3, "max_sub_interval": nil},
+			map[string]any{"round": 3}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			consumed := map[string]bool{}
+			got := buildStepSubmission(tt.mode, indexStepSchema(tt.schema), tt.config, consumed, "init")
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("buildStepSubmission() = %v, want %v", got, tt.want)
+			}
+			if left := unconsumedUserFields(tt.config, consumed); len(left) != 0 {
+				t.Errorf("unconsumed fields: %v", left)
+			}
+		})
+	}
+}
+
+func TestBuildStepSubmission_NilClearsSectionChild(t *testing.T) {
+	t.Parallel()
+
+	ix := indexStepSchema([]OptionsFlowField{additionalOptionsSection(
+		OptionsFlowField{Name: "availability", Description: map[string]any{"suggested_value": "x"}},
+	)})
+	got := buildStepSubmission(flowModeUpdate, ix, map[string]any{"availability": nil}, map[string]bool{}, "init")
+	if want := (map[string]any{"additional_options": map[string]any{}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("buildStepSubmission() = %v, want %v", got, want)
+	}
+}

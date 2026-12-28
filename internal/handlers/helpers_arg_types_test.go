@@ -78,6 +78,7 @@ var helperArgKinds = map[string]helperArgKind{
 	"source":                  kindString,
 	"round":                   kindInt,
 	"time_window":             kindString,
+	"max_sub_interval":        kindString,
 	"unit_time":               kindString,
 	"unit_prefix":             kindString,
 	"method":                  kindString,

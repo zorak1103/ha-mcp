@@ -205,3 +205,54 @@ func (s *DerivativeIntegrationTestSuite) TestDerivativeWithUnitPrefix() {
 	_ = s.Client().DeleteHelper(s.Context(), derivativeEntityID)
 	_ = s.Client().DeleteHelper(s.Context(), sourceEntityID)
 }
+
+// TestMaxSubInterval drives manage_helper through set, untouched update and
+// clear of max_sub_interval for both helper types that have it (issue #528).
+func (s *DerivativeIntegrationTestSuite) TestMaxSubInterval() {
+	sourceName := GenerateTestID("max_sub_src")
+	sourceEntityID := BuildEntityID("input_number", sourceName)
+	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), sourceEntityID) })
+	s.Require().NoError(s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
+		Platform: "input_number",
+		Config:   map[string]any{"name": sourceName, "min": 0.0, "max": 1000.0, "unit_of_measurement": "L"},
+	}))
+	_, err := s.WaitForEntity(sourceEntityID, 5*time.Second)
+	s.Require().NoError(err)
+
+	for _, helperType := range []string{"derivative", "integral"} {
+		name := GenerateTestID("max_sub_" + helperType)
+		entityID := BuildEntityID("sensor", name)
+		s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), entityID) })
+
+		args := map[string]any{
+			"action": "create", "type": helperType, "id": name, "name": name,
+			"source": sourceEntityID, "round": 2, "unit_time": "h", "max_sub_interval": "00:01:00",
+		}
+		if helperType == "derivative" {
+			args["time_window"] = "00:05:00"
+		}
+		result := s.CallTool("manage_helper", args)
+		s.Require().False(result.IsError, "create %s: %s", helperType, resultText(result))
+		_, err = s.WaitForEntity(entityID, 5*time.Second)
+		s.Require().NoError(err)
+
+		details := func() string {
+			return resultText(s.CallTool("manage_helper", map[string]any{"action": "get_details", "entity_id": entityID}))
+		}
+		update := func(field string, value any) {
+			res := s.CallTool("manage_helper", map[string]any{"action": "update", "entity_id": entityID, field: value})
+			s.Require().False(res.IsError, "update %s: %s", helperType, resultText(res))
+			s.NotContains(resultText(res), "WARNING:")
+			_, waitErr := s.WaitForEntity(entityID, 5*time.Second)
+			s.Require().NoError(waitErr)
+		}
+
+		s.Contains(details(), "Max sub interval: 00:01:00", helperType)
+		update("round", 3)
+		s.Contains(details(), "Max sub interval: 00:01:00", "%s: an update without the field must keep it", helperType)
+		update("max_sub_interval", "00:02:00")
+		s.Contains(details(), "Max sub interval: 00:02:00", helperType)
+		update("max_sub_interval", "none")
+		s.NotContains(details(), "Max sub interval", helperType)
+	}
+}
