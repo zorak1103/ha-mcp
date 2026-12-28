@@ -57,9 +57,20 @@ func resolveScriptTarget(ctx context.Context, client homeassistant.Client, scrip
 			entityID, scriptID)
 	}
 	if registered {
+		if entityID != scriptID && entry.UniqueID != scriptID {
+			err = checkBareIDIsNoKey(ctx, client, scriptID, entityID)
+		}
+		if err != nil {
+			return scriptTarget{}, err
+		}
 		return scriptTarget{EntityID: entityID, ConfigID: entry.UniqueID, Registered: true}, nil
 	}
+	return unregisteredScriptTarget(ctx, client, entityID)
+}
 
+// unregisteredScriptTarget is resolveScriptTarget for an entity without a registry entry: its slug
+// is the key, unless the registry list knows a script with that key.
+func unregisteredScriptTarget(ctx context.Context, client homeassistant.Client, entityID string) (scriptTarget, error) {
 	_, slug := normalizeScriptID(entityID)
 	registry, err := client.GetEntityRegistry(ctx)
 	if err != nil {
@@ -74,6 +85,21 @@ func resolveScriptTarget(ctx context.Context, client homeassistant.Client, scrip
 		return scriptTarget{}, fmt.Errorf("%s is not in the entity registry, and the scripts.yaml key %q belongs to %s - use that entity_id if you mean it",
 			entityID, slug, owner)
 	}
+}
+
+// checkBareIDIsNoKey refuses bareID, the slug of the renamed script entityID, when it is also a
+// key in scripts.yaml. That read is current, while the list scriptEntityOfBareID used may predate
+// the other script.
+func checkBareIDIsNoKey(ctx context.Context, client homeassistant.Client, bareID, entityID string) error {
+	entry := fetchStoredEntry(ctx, client, scriptDomain, bareID)
+	if entry.Err != nil {
+		return fmt.Errorf("checking whether %q is also a scripts.yaml key: %w", bareID, entry.Err)
+	}
+	if entry.Found {
+		return fmt.Errorf("script identifier %q is ambiguous: it is the entity %s and the scripts.yaml key of another script - use the exact entity_id",
+			bareID, entityID)
+	}
+	return nil
 }
 
 // scriptEntityOfBareID returns the entity id a script_id without "script." prefix names: the

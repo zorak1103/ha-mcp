@@ -169,6 +169,11 @@ func TestManageScript_Writes_RefuseWhenRegistryUnreadable(t *testing.T) {
 		{"entry lookup fails", "script.example", failEntry},
 		{"list fails for a bare id", "example", failList},
 		{"list fails for an unregistered entity", "script.unknown", failList},
+		{"scripts.yaml read fails for a bare slug", "renamed", func(c *mockScriptClient) {
+			c.getConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+				return nil, false, errors.New("connection lost")
+			}
+		}},
 	}
 	for _, action := range []string{scriptActionUpdate, scriptActionPatch, scriptActionDelete} {
 		for _, tt := range tests {
@@ -193,15 +198,20 @@ func TestManageScript_Writes_RefuseWhenRegistryUnreadable(t *testing.T) {
 func TestManageScript_Writes_StaleRegistryList(t *testing.T) {
 	t.Parallel()
 	stale := []homeassistant.EntityRegistryEntry{{EntityID: "script.x", UniqueID: "x"}, {EntityID: "script.a", UniqueID: "k"}}
+	const gone, ambiguous = "renamed or removed", "ambiguous"
 	tests := []struct {
-		name, scriptID string
-		current        []homeassistant.EntityRegistryEntry
+		name, scriptID, wantErr string
+		current                 []homeassistant.EntityRegistryEntry
 	}{
-		{"old entity id", "script.x", []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}}},
-		{"old entity id, bare", "x", []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}}},
-		{"key whose entity id another script took", "k", []homeassistant.EntityRegistryEntry{
+		{"old entity id", "script.x", gone, []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}}},
+		{"old entity id, bare", "x", gone, []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}}},
+		{"key whose entity id another script took", "k", gone, []homeassistant.EntityRegistryEntry{
 			{EntityID: "script.b", UniqueID: "k"}, {EntityID: "script.a", UniqueID: "l"}}},
-		{"key whose entity id is gone", "k", []homeassistant.EntityRegistryEntry{{EntityID: "script.b", UniqueID: "k"}}},
+		{"key whose entity id is gone", "k", gone, []homeassistant.EntityRegistryEntry{{EntityID: "script.b", UniqueID: "k"}}},
+		{"slug another script took from the key's owner", "x", ambiguous, []homeassistant.EntityRegistryEntry{
+			{EntityID: "script.y", UniqueID: "x"}, {EntityID: "script.x", UniqueID: "old"}}},
+		{"slug whose key a script unknown to the list has", "new", ambiguous, []homeassistant.EntityRegistryEntry{
+			{EntityID: "script.new", UniqueID: "old"}, {EntityID: "script.new_2", UniqueID: "new"}}},
 	}
 	for _, action := range []string{scriptActionUpdate, scriptActionPatch, scriptActionDelete} {
 		for _, tt := range tests {
@@ -214,7 +224,7 @@ func TestManageScript_Writes_StaleRegistryList(t *testing.T) {
 					getEntityRegistryEntryFn: registryEntryByID(tt.current...),
 				}
 				text, isError := callManageScript(t, client, scriptWriteArgs(action, tt.scriptID))
-				if !isError || !strings.Contains(text, "renamed or removed") {
+				if !isError || !strings.Contains(text, tt.wantErr) {
 					t.Errorf("want a refusal, got isError=%v: %s", isError, text)
 				}
 				if key := client.lastUpdateScriptID + client.lastDeleteScriptID; key != "" {
