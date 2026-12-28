@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/mcp"
@@ -243,7 +244,7 @@ func TestQueryEntitiesStatistics_JSONBudget(t *testing.T) {
 		mean := float64(i)
 		rows[i] = homeassistant.StatisticsResult{StatisticID: "sensor.energy_" + budgetPad, Start: float64(1704067200 + 3600*i), Mean: &mean}
 	}
-	client := &UniversalMockClient{GetStatisticsFn: func(context.Context, []string, string) ([]homeassistant.StatisticsResult, error) {
+	client := &UniversalMockClient{GetStatisticsFn: func(context.Context, []string, string, time.Time, time.Time) ([]homeassistant.StatisticsResult, error) {
 		return rows, nil
 	}}
 	args := map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}, "format": "json", "limit": float64(20)}

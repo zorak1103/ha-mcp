@@ -520,7 +520,7 @@ type mockWSOperations struct {
 	createDashboardFunc           func(ctx context.Context, config DashboardConfig) (*DashboardEntry, error)
 	updateDashboardFunc           func(ctx context.Context, dashboardID string, config DashboardConfig) (*DashboardEntry, error)
 	deleteDashboardFunc           func(ctx context.Context, dashboardID string) error
-	getStatisticsFunc             func(ctx context.Context, statIDs []string, period string) ([]StatisticsResult, error)
+	getStatisticsFunc             func(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]StatisticsResult, error)
 	getTriggersForTargetFunc      func(ctx context.Context, target Target, expandGroup *bool) ([]string, error)
 	getConditionsForTargetFunc    func(ctx context.Context, target Target, expandGroup *bool) ([]string, error)
 	getServicesForTargetFunc      func(ctx context.Context, target Target, expandGroup *bool) ([]string, error)
@@ -984,9 +984,9 @@ func (m *mockWSOperations) DeleteDashboard(ctx context.Context, dashboardID stri
 	return nil
 }
 
-func (m *mockWSOperations) GetStatistics(ctx context.Context, statIDs []string, period string) ([]StatisticsResult, error) {
+func (m *mockWSOperations) GetStatistics(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]StatisticsResult, error) {
 	if m.getStatisticsFunc != nil {
-		return m.getStatisticsFunc(ctx, statIDs, period)
+		return m.getStatisticsFunc(ctx, statIDs, period, start, end)
 	}
 	return nil, nil
 }
@@ -2615,7 +2615,7 @@ func TestHybridClient_WSOperations_Statistics(t *testing.T) {
 	t.Parallel()
 
 	mockWS := &mockWSOperations{
-		getStatisticsFunc: func(_ context.Context, statIDs []string, _ string) ([]StatisticsResult, error) {
+		getStatisticsFunc: func(_ context.Context, statIDs []string, _ string, _, _ time.Time) ([]StatisticsResult, error) {
 			results := make([]StatisticsResult, len(statIDs))
 			for i, id := range statIDs {
 				results[i] = StatisticsResult{StatisticID: id}
@@ -2625,7 +2625,7 @@ func TestHybridClient_WSOperations_Statistics(t *testing.T) {
 	}
 
 	client := NewHybridClientWithInterfaces(mockWS, &mockRESTOperations{})
-	stats, err := client.GetStatistics(context.Background(), []string{"sensor.energy", "sensor.power"}, "hour")
+	stats, err := client.GetStatistics(context.Background(), []string{"sensor.energy", "sensor.power"}, "hour", time.Now().Add(-24*time.Hour), time.Now())
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

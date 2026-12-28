@@ -188,7 +188,7 @@ type UniversalMockClient struct {
 	DeleteDashboardFn    func(ctx context.Context, dashboardID string) error
 
 	// Statistics operations
-	GetStatisticsFn      func(ctx context.Context, statIDs []string, period string) ([]homeassistant.StatisticsResult, error)
+	GetStatisticsFn      func(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]homeassistant.StatisticsResult, error)
 	ListStatisticIDsFn   func(ctx context.Context, statisticType string) ([]homeassistant.StatisticMeta, error)
 	ValidateStatisticsFn func(ctx context.Context) (map[string][]homeassistant.StatisticValidationIssue, error)
 	ClearStatisticsFn    func(ctx context.Context, statisticIDs []string) error
@@ -802,9 +802,9 @@ func (m *UniversalMockClient) DeleteDashboard(ctx context.Context, dashboardID s
 
 // Statistics operations implementation
 
-func (m *UniversalMockClient) GetStatistics(ctx context.Context, statIDs []string, period string) ([]homeassistant.StatisticsResult, error) {
+func (m *UniversalMockClient) GetStatistics(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]homeassistant.StatisticsResult, error) {
 	if m.GetStatisticsFn != nil {
-		return m.GetStatisticsFn(ctx, statIDs, period)
+		return m.GetStatisticsFn(ctx, statIDs, period, start, end)
 	}
 	return []homeassistant.StatisticsResult{}, nil
 }

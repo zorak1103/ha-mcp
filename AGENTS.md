@@ -113,7 +113,7 @@ AI Client (Claude, Cline)
 - `blueprint_entries.go` → stored-entry read and write guard for automations/scripts (`fetchStoredEntry`, `storedEntryGuardError`, the stored `use_blueprint` reference `get` shows); `blueprint_writes.go` → allowlist rule and refusal texts for writes to a blueprint entry (`blueprintWriteViolations`); `automations_blueprint.go` / `scripts_blueprint.go` → the blueprint update/patch paths of `manage_automation` / `manage_script` (start from the stored entry, keep `use_blueprint`)
 - `marketplace.go`, `marketplace_write.go`, `marketplace_format.go`, `marketplace_errors.go` → `manage_marketplace` (HA 2026.11+ Marketplace; successor of the deprecated `manage_hacs`)
 - `repairs.go` → `manage_repairs` (repair issues, read-only); `repairs_text.go` → its title/description lookup in HA's `issues` translations (`repairIssueText`)
-- `entities_consolidated.go` → `query_entities`; `devices_consolidated.go` → `query_devices`
+- `entities_consolidated.go` → `query_entities`, `entities_statistics.go` → its `mode=statistics`; `devices_consolidated.go` → `query_devices`
 - `targets_consolidated.go` → `analyze_target`; `registry_consolidated.go` → `get_registry`
 - `entities_manage.go` → `manage_entity`, `entities_manage_options.go` → its sensor display options (merge, unit confirmation); `devices_manage.go` → `manage_device`; `devices_delete.go` → its delete path (pre-flight removal check, orphan report, `dry_run` plan)
 - `helpers_details_config.go` → `manage_helper get_details`' stored-configuration reader (`fetchHelperSourceConfig`, `attachHelperConfiguration`); rendered by `formatter/helper_configuration.go`

@@ -23,7 +23,7 @@ description: "Use when planning multi-call ha-mcp workflows or when token usage 
 | Find unavailable / unknown / stale entities        | `health`     | `categories`, `domain`, `stale_days`     |
 | Who's home? Device trackers / persons              | `presence`   | (none extra)                             |
 | Sensor readings over a time range                  | `history`    | `entity_id`, `start_time`, `end_time`    |
-| Min/max/mean aggregated stats                      | `statistics` | `statistic_ids`, `period`                |
+| Min/max/mean aggregated stats, also of old periods | `statistics` | `statistic_ids`, `period`, `start_time`  |
 | What entity domains exist in this HA instance?     | `domains`    | (none)                                   |
 
 ## Patch Over Update

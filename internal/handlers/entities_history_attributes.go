@@ -219,15 +219,19 @@ func formatAttributeSectionsNatural(ctx context.Context, client homeassistant.Cl
 
 	parts := make([]string, 0, len(sections))
 	for _, section := range sections {
-		parts = append(parts, formatAttributeSectionNatural(ctx, section, params.attribute, loc))
+		parts = append(parts, formatAttributeSectionNatural(ctx, section, params, loc))
 	}
 	return header + strings.Join(parts, "\n\n")
 }
 
-func formatAttributeSectionNatural(ctx context.Context, section attributeSection, attr string, loc *time.Location) string {
+func formatAttributeSectionNatural(ctx context.Context, section attributeSection, params *historyParams, loc *time.Location) string {
+	attr := params.attribute
 	if !section.hasRows {
-		// The no-history and not-found texts are the ones the state view uses.
-		text, err := formatter.NewNaturalFormatter().FormatHistory(ctx, section.entityID, nil, formatter.HistoryOptions{EntityExists: section.exists})
+		// The no-history and not-found texts are the ones the state view uses. Statistics are not
+		// offered here: they hold no attributes.
+		text, err := formatter.NewNaturalFormatter().FormatHistory(ctx, section.entityID, nil, formatter.HistoryOptions{
+			EntityExists: section.exists, BeforeRetention: params.beforeRetention(),
+		})
 		if err != nil {
 			return fmt.Sprintf("No history found for %s.", section.entityID)
 		}

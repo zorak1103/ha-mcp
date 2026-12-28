@@ -152,7 +152,7 @@ type WSOperations interface {
 	CreateDashboard(ctx context.Context, config DashboardConfig) (*DashboardEntry, error)
 	UpdateDashboard(ctx context.Context, dashboardID string, config DashboardConfig) (*DashboardEntry, error)
 	DeleteDashboard(ctx context.Context, dashboardID string) error
-	GetStatistics(ctx context.Context, statIDs []string, period string) ([]StatisticsResult, error)
+	GetStatistics(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]StatisticsResult, error)
 	GetTriggersForTarget(ctx context.Context, target Target, expandGroup *bool) ([]string, error)
 	GetConditionsForTarget(ctx context.Context, target Target, expandGroup *bool) ([]string, error)
 	GetServicesForTarget(ctx context.Context, target Target, expandGroup *bool) ([]string, error)
@@ -1595,8 +1595,8 @@ func (c *HybridClient) DeleteDashboard(ctx context.Context, dashboardID string) 
 // =============================================================================
 
 // GetStatistics retrieves long-term statistics for entities.
-func (c *HybridClient) GetStatistics(ctx context.Context, statIDs []string, period string) ([]StatisticsResult, error) {
-	return c.ws.GetStatistics(ctx, statIDs, period)
+func (c *HybridClient) GetStatistics(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]StatisticsResult, error) {
+	return c.ws.GetStatistics(ctx, statIDs, period, start, end)
 }
 
 // ListStatisticIDs lists statistics metadata from the recorder database.

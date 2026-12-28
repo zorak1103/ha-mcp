@@ -819,7 +819,7 @@ func TestQueryEntities_Statistics(t *testing.T) {
 			name: "basic statistics",
 			args: map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string) ([]homeassistant.StatisticsResult, error) {
+				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string, _, _ time.Time) ([]homeassistant.StatisticsResult, error) {
 					return testStatistics, nil
 				}
 			},
@@ -830,7 +830,7 @@ func TestQueryEntities_Statistics(t *testing.T) {
 			name: "statistics with period",
 			args: map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}, "period": "day"},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string) ([]homeassistant.StatisticsResult, error) {
+				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string, _, _ time.Time) ([]homeassistant.StatisticsResult, error) {
 					return testStatistics, nil
 				}
 			},
@@ -841,7 +841,7 @@ func TestQueryEntities_Statistics(t *testing.T) {
 			name: "statistics with pagination",
 			args: map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}, "limit": float64(10)},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string) ([]homeassistant.StatisticsResult, error) {
+				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string, _, _ time.Time) ([]homeassistant.StatisticsResult, error) {
 					return testStatistics, nil
 				}
 			},
@@ -864,7 +864,7 @@ func TestQueryEntities_Statistics(t *testing.T) {
 			name: "client error",
 			args: map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string) ([]homeassistant.StatisticsResult, error) {
+				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string, _, _ time.Time) ([]homeassistant.StatisticsResult, error) {
 					return nil, errors.New("statistics unavailable")
 				}
 			},
@@ -890,7 +890,7 @@ func TestQueryEntities_Statistics_FormatNatural(t *testing.T) {
 			name: "natural format shows stat values",
 			args: map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}, "format": "natural"},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string) ([]homeassistant.StatisticsResult, error) {
+				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string, _, _ time.Time) ([]homeassistant.StatisticsResult, error) {
 					return testStats, nil
 				}
 			},
@@ -916,7 +916,7 @@ func TestQueryEntities_Statistics_FormatJSON(t *testing.T) {
 			name: "backward-compatible JSON",
 			args: map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.energy"}, "format": "json"},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string) ([]homeassistant.StatisticsResult, error) {
+				m.GetStatisticsFn = func(_ context.Context, _ []string, _ string, _, _ time.Time) ([]homeassistant.StatisticsResult, error) {
 					return testStats, nil
 				}
 			},
@@ -1524,7 +1524,7 @@ func TestQueryEntities_RejectsArgsOfOtherModes(t *testing.T) {
 		{
 			name:         "current rejects hours",
 			args:         map[string]any{"mode": modeCurrent, "hours": float64(3)},
-			wantContains: []string{"hours (only for mode=history)"},
+			wantContains: []string{"hours (only for mode=history|statistics)"},
 		},
 		{
 			name:         "current rejects stale_days",
@@ -1552,9 +1552,9 @@ func TestQueryEntities_RejectsArgsOfOtherModes(t *testing.T) {
 			wantContains: []string{"state (only for mode=current|history)"},
 		},
 		{
-			name:         "statistics rejects start_time and end_time together",
-			args:         map[string]any{"mode": modeStatistics, "statistic_ids": []any{"sensor.x"}, "start_time": "2024-01-01T00:00:00Z", "end_time": "2024-01-02T00:00:00Z"},
-			wantContains: []string{"end_time (only for mode=history)", "start_time (only for mode=history)"},
+			name:         "current rejects start_time and end_time together",
+			args:         map[string]any{"mode": modeCurrent, "start_time": "2024-01-01T00:00:00Z", "end_time": "2024-01-02T00:00:00Z"},
+			wantContains: []string{"end_time (only for mode=history|statistics)", "start_time (only for mode=history|statistics)"},
 		},
 		{
 			name:         "domains rejects limit",
@@ -1591,7 +1591,7 @@ func TestQueryEntities_RejectsArgsOfOtherModes(t *testing.T) {
 					t.Error("GetHistory must not be called when an argument is rejected")
 					return nil, nil
 				},
-				GetStatisticsFn: func(context.Context, []string, string) ([]homeassistant.StatisticsResult, error) {
+				GetStatisticsFn: func(context.Context, []string, string, time.Time, time.Time) ([]homeassistant.StatisticsResult, error) {
 					t.Error("GetStatistics must not be called when an argument is rejected")
 					return nil, nil
 				},
@@ -1868,7 +1868,7 @@ func TestQueryEntitiesStatistics_JSONIsPure(t *testing.T) {
 	}
 	clientWith := func(rows []homeassistant.StatisticsResult) *UniversalMockClient {
 		return &UniversalMockClient{
-			GetStatisticsFn: func(context.Context, []string, string) ([]homeassistant.StatisticsResult, error) {
+			GetStatisticsFn: func(context.Context, []string, string, time.Time, time.Time) ([]homeassistant.StatisticsResult, error) {
 				return rows, nil
 			},
 		}

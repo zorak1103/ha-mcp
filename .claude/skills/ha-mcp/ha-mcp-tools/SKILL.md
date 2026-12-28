@@ -138,7 +138,7 @@ Access control filter syntax (for `HA_MCP_TOOL_FILTER_WHITELIST` / `_BLACKLIST`)
 | ------------ | ---------------------------------------------------------------- |
 | `current`    | Browse entities by domain/area/state — general listing           |
 | `history`    | State over time; `entity_ids` for several; `attribute` for one attribute's old → new changes |
-| `statistics` | Aggregated stats (min/max/mean) for sensor entities              |
+| `statistics` | Aggregated stats (min/max/mean) for sensors; also data older than the recorder history (`start_time`/`end_time`) |
 | `domains`    | Discover which entity domains exist in this HA instance          |
 | `presence`   | Person/device tracker home/away status                           |
 | `health`     | Find unavailable, unknown, disabled, orphaned, or stale entities |

@@ -128,6 +128,7 @@ ha-mcp/
 │   │   ├── config_loader.go     # Shared per-client, in-flight-only config loads (automations/scripts/dashboards/template-helper options) for analyze_entity and find_references
 │   │   ├── find_references.go   # Cross-config find_references tool (automations/scripts/scenes/dashboards/helpers)
 │   │   ├── entities_consolidated.go # Consolidated query_entities tool (current/history/statistics/domains/presence/health)
+│   │   ├── entities_statistics.go # Long-term statistics for query_entities (mode=statistics)
 │   │   ├── entities_presence.go # Presence analysis for query_entities (mode=presence)
 │   │   ├── entities_health.go   # Health mode: detect and remove dead entities (mode=health)
 │   │   ├── entities_manage.go   # manage_entity tool handler (entity registry get/update/delete)

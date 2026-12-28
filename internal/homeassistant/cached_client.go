@@ -963,8 +963,8 @@ func (c *CachedClient) DeleteDashboard(ctx context.Context, dashboardID string) 
 }
 
 //nolint:revive // Delegated method
-func (c *CachedClient) GetStatistics(ctx context.Context, statIDs []string, period string) ([]StatisticsResult, error) {
-	return c.client.GetStatistics(ctx, statIDs, period)
+func (c *CachedClient) GetStatistics(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]StatisticsResult, error) {
+	return c.client.GetStatistics(ctx, statIDs, period, start, end)
 }
 
 //nolint:revive // Delegated method

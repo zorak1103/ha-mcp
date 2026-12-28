@@ -342,7 +342,7 @@ func (m *mockClient) UpdateDashboard(ctx context.Context, dashboardID string, co
 func (m *mockClient) DeleteDashboard(ctx context.Context, dashboardID string) error {
 	return nil
 }
-func (m *mockClient) GetStatistics(ctx context.Context, statIDs []string, period string) ([]StatisticsResult, error) {
+func (m *mockClient) GetStatistics(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]StatisticsResult, error) {
 	return nil, nil
 }
 func (m *mockClient) GetTriggersForTarget(ctx context.Context, target Target, expandGroup *bool) ([]string, error) {

@@ -291,3 +291,52 @@ func (s *EntitiesQueryTestSuite) TestQueryEntitiesHistory_NaturalTimesInInstance
 		s.Contains(text, "\n"+formatter.FormatLocalTime(at, loc, formatter.MinuteLayout)+" → "+entry.State)
 	}
 }
+
+// TestQueryEntitiesStatistics_TimeRange verifies that start_time/end_time reach the recorder: every
+// row lies in the requested window, which ends before the default 24 hours. Read-only.
+func (s *EntitiesQueryTestSuite) TestQueryEntitiesStatistics_TimeRange() {
+	metas, err := s.Client().ListStatisticIDs(s.Context(), "")
+	s.Require().NoError(err)
+	if len(metas) == 0 {
+		s.T().Skip("no statistics on this instance")
+	}
+	ids := make([]any, 0, 100)
+	for _, meta := range metas[:min(100, len(metas))] {
+		ids = append(ids, meta.StatisticID)
+	}
+
+	end := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+	start := end.Add(-24 * time.Hour)
+	args := func(format string) map[string]any {
+		return map[string]any{
+			"mode": "statistics", "statistic_ids": ids, "period": "hour", "limit": 20.0, "format": format,
+			"start_time": start.Format(time.RFC3339), "end_time": end.Format(time.RFC3339),
+		}
+	}
+
+	result := s.CallTool("query_entities", args("json"))
+	s.Require().False(result.IsError, "query_entities should succeed, got: %s", resultText(result))
+	var page struct {
+		Items     []homeassistant.StatisticsResult `json:"items"`
+		TimeRange struct {
+			StartTime string `json:"start_time"`
+			EndTime   string `json:"end_time"`
+		} `json:"time_range"`
+	}
+	s.Require().NoError(json.Unmarshal([]byte(resultText(result)), &page), "%s", resultText(result))
+	s.Equal(start.Format(time.RFC3339), page.TimeRange.StartTime)
+	s.Equal(end.Format(time.RFC3339), page.TimeRange.EndTime)
+	if len(page.Items) == 0 {
+		s.T().Skip("no statistics recorded two to three days ago")
+	}
+	for _, row := range page.Items {
+		s.False(row.StartTime().Before(start) || !row.StartTime().Before(end), "row of %s at %s is outside the window", row.StatisticID, row.StartTime())
+	}
+
+	natural := s.CallTool("query_entities", args("natural"))
+	s.Require().False(natural.IsError, "query_entities should succeed, got: %s", resultText(natural))
+	s.Contains(resultText(natural), "period hour, ")
+
+	invalid := s.CallTool("query_entities", map[string]any{"mode": "statistics", "statistic_ids": []any{ids[0], ""}})
+	s.True(invalid.IsError, "an empty statistic id must be rejected")
+}
