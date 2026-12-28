@@ -161,7 +161,7 @@ Universal tool for runtime helper operations:
 
 `delete` and `execute` accept an entity_id or the `scripts.yaml` key; neither matches aliases or friendly names.
 
-`update`, `patch` and `delete` write the entry the entity registry names for the script, so renamed scripts work. For these actions and `execute`, a bare id that is the entity of one script and the key of another is refused as "ambiguous": use the full entity_id. A `patch` with `dry_run` says when the real run would be refused because the script is not in `scripts.yaml`.
+`update`, `patch` and `delete` write the entry the entity registry names for the script, so renamed scripts work. For these actions and `execute`, a bare id that is the entity of one script and the key of another is refused as "ambiguous": use the full entity_id. A `patch` with `dry_run` says when the real run would be refused because the script is not in `scripts.yaml`. `create` names the new script's entity_id when Home Assistant did not assign `script.<script_id>` (it appends a suffix such as `_2` when another script has that entity_id).
 
 **Key Parameters (create/update):**
 

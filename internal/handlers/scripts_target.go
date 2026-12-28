@@ -107,6 +107,45 @@ func scriptKeyOwner(registry []homeassistant.EntityRegistryEntry, key string) st
 	return ""
 }
 
+// waitForCreatedScript polls (bounded by postWritePollerConfig and ctx) until the script whose
+// scripts.yaml key is key is registered and has a state. Home Assistant appends a suffix to the
+// entity id when script.<key> is taken, so only the registry names the new script. entityID is ""
+// when it was never registered. Read errors mean "keep polling".
+func waitForCreatedScript(ctx context.Context, client homeassistant.Client, key string) (entityID string, appeared bool) {
+	appeared = pollUntil(ctx, postWritePollerConfig(ctx), func(pollCtx context.Context) bool {
+		if entityID == "" {
+			registry, err := uncachedEntityRegistry(pollCtx, client)
+			if err != nil {
+				return false
+			}
+			if entityID = scriptKeyOwner(registry, key); entityID == "" {
+				return false
+			}
+		}
+		state, err := client.GetState(pollCtx, entityID)
+		return err == nil && state != nil
+	})
+	return entityID, appeared
+}
+
+// scriptCreatedMessage is the result text of a create. It names entityID, the script's registry
+// entity id ("" when unknown), when that is not script.<key>.
+func scriptCreatedMessage(key, entityID string, appeared bool) string {
+	expected, _ := normalizeScriptID(key)
+	msg := fmt.Sprintf("Script '%s' created successfully", key)
+	if entityID != "" && entityID != expected {
+		msg += fmt.Sprintf(" (entity_id: %s, not %s)", entityID, expected)
+	}
+	if appeared {
+		return msg
+	}
+	msg += " (warning: script entity not yet visible, Home Assistant has not loaded it yet"
+	if entityID == "" {
+		msg += "; its entity_id may differ from " + expected
+	}
+	return msg + ")"
+}
+
 // resolveScriptForExecute resolves scriptID to the entity id of a script that can run. Home
 // Assistant accepts script.turn_on for a missing or unavailable entity without an error and runs
 // nothing, so both are refused here.

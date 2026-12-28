@@ -608,14 +608,9 @@ func (h *ScriptHandlers) handleCreate(ctx context.Context, client homeassistant.
 		return scriptSaveFailure(scriptActionCreate, scriptID, "Error creating script", err), nil
 	}
 
-	entityID, _ := normalizeScriptID(scriptID)
-	successMsg := fmt.Sprintf("Script '%s' created successfully", scriptID)
 	// Home Assistant reloads the new script after the write on its own; wait for its entity.
-	if _, appeared := homeassistant.WaitForEntityAppear(ctx, client.GetState, entityID, postWritePollerConfig(ctx)); !appeared {
-		successMsg += " (warning: script entity not yet visible, Home Assistant has not loaded it yet)"
-	}
-
-	return successResult(successMsg), nil
+	entityID, appeared := waitForCreatedScript(ctx, client, scriptID)
+	return successResult(scriptCreatedMessage(scriptID, entityID, appeared)), nil
 }
 
 // scriptArgsOrder composes the key order of a script config after fields or

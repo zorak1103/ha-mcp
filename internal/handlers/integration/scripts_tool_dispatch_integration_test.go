@@ -161,26 +161,34 @@ func (s *ScriptToolDispatchTestSuite) TestRenamedScriptWritesUseRegistryKey() {
 		_ = s.Client().DeleteScript(s.Context(), oldKey)
 		_ = s.Client().DeleteScript(s.Context(), takenKey)
 	})
-	create := func(key, wantEntityID string) {
-		err := s.Client().CreateScript(s.Context(), key, homeassistant.ScriptConfig{
-			Alias:    key,
-			Mode:     "single",
-			Sequence: []any{map[string]any{"delay": 1}},
-		})
-		s.Require().NoError(err, "Failed to create script %s", key)
-		_, err = s.WaitForEntity(wantEntityID, 30*time.Second)
-		s.Require().NoError(err, "Script %s did not appear", wantEntityID)
-	}
 
-	create(oldKey, BuildEntityID("script", oldKey))
-	_, err := s.Client().UpdateEntityRegistryEntry(s.Context(), BuildEntityID("script", oldKey),
+	err := s.Client().CreateScript(s.Context(), oldKey, homeassistant.ScriptConfig{
+		Alias:    oldKey,
+		Mode:     "single",
+		Sequence: []any{map[string]any{"delay": 1}},
+	})
+	s.Require().NoError(err, "Failed to create script %s", oldKey)
+	_, err = s.WaitForEntity(BuildEntityID("script", oldKey), 30*time.Second)
+	s.Require().NoError(err, "Script %s did not appear", oldKey)
+	_, err = s.Client().UpdateEntityRegistryEntry(s.Context(), BuildEntityID("script", oldKey),
 		homeassistant.EntityRegistryUpdateConfig{NewEntityID: &renamedEntityID})
 	s.Require().NoError(err, "Failed to rename the script entity")
 	_, err = s.WaitForEntity(renamedEntityID, 10*time.Second)
 	s.Require().NoError(err)
-	create(takenKey, otherEntityID)
 
+	// Issue #568: create names the suffixed entity_id Home Assistant assigns.
 	result := s.CallTool("manage_script", map[string]any{
+		"action":    "create",
+		"script_id": takenKey,
+		"alias":     takenKey,
+		"sequence":  []any{map[string]any{"delay": 1}},
+	})
+	s.Require().False(result.IsError, "create should succeed: %s", resultText(result))
+	s.Contains(resultText(result), "entity_id: "+otherEntityID)
+	_, err = s.WaitForEntity(otherEntityID, 30*time.Second)
+	s.Require().NoError(err, "Script %s did not appear", otherEntityID)
+
+	result = s.CallTool("manage_script", map[string]any{
 		"action":     "patch",
 		"script_id":  renamedEntityID,
 		"operations": []any{map[string]any{"op": "add", "path": "/description", "value": "patched"}},
