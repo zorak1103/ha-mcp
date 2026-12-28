@@ -25,7 +25,6 @@ type mockScriptClient struct {
 	callServiceWithResponseFn   func(ctx context.Context, domain, service string, data map[string]any) (map[string]any, error)
 	getStateFn                  func(ctx context.Context, entityID string) (*homeassistant.Entity, error)
 	getEntityRegistryFn         func(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
-	getEntityRegistryEntryFn    func(ctx context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error)
 	removeEntityRegistryEntryFn func(ctx context.Context, entityID string) error
 	getConfigFileEntryFn        func(ctx context.Context, domain, configID string) (json.RawMessage, bool, error)
 
@@ -117,15 +116,6 @@ func (m *mockScriptClient) GetEntityRegistry(ctx context.Context) ([]homeassista
 		return m.getEntityRegistryFn(ctx)
 	}
 	return nil, nil
-}
-
-// GetEntityRegistryEntry reports every entity as unregistered unless a test sets
-// getEntityRegistryEntryFn.
-func (m *mockScriptClient) GetEntityRegistryEntry(ctx context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
-	if m.getEntityRegistryEntryFn != nil {
-		return m.getEntityRegistryEntryFn(ctx, entityID)
-	}
-	return registryEntryByID()(ctx, entityID)
 }
 
 func (m *mockScriptClient) RemoveEntityRegistryEntry(ctx context.Context, entityID string) error {

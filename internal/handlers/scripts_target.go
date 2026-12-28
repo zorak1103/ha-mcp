@@ -2,17 +2,12 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
-
-// errCodeInvalidFormat is Home Assistant's rejection code for a malformed command argument, here
-// an alias passed as entity id.
-const errCodeInvalidFormat = "invalid_format"
 
 // scriptTarget is the script a script_id names.
 type scriptTarget struct {
@@ -29,118 +24,63 @@ type scriptTarget struct {
 //
 // "script.x" always names the entity. A bare "x" is an entity slug or a key and is refused when
 // the two readings name different scripts. For an entity without a registry entry the slug is the
-// key, unless a script owns that key. A failed registry read is an error, never a guess.
+// key, unless another script owns that key. A failed registry read is an error, never a guess.
 // An input that names nothing (an alias) resolves to its slug form, which no script has.
 //
-// Only the single-entry read is never cached; the list can predate a rename. So the key always
-// comes from the entry, and a list that contradicts it is an error.
+// Everything is decided on one uncached registry snapshot. Do not mix in the cached registry or
+// further reads: they can disagree after a rename, and the write then hits another script.
 func resolveScriptTarget(ctx context.Context, client homeassistant.Client, scriptID string) (scriptTarget, error) {
-	entityID, _ := normalizeScriptID(scriptID)
-	byKey := false
-	if entityID != scriptID {
-		owner, err := scriptEntityOfBareID(ctx, client, scriptID)
-		if err != nil {
-			return scriptTarget{}, err
-		}
-		byKey = owner != entityID
-		entityID = owner
+	registry, err := uncachedEntityRegistry(ctx, client)
+	if err != nil {
+		return scriptTarget{}, fmt.Errorf("looking up script %q in the entity registry: %w", scriptID, err)
 	}
-
-	entry, err := client.GetEntityRegistryEntry(ctx, entityID)
-	if err != nil && !isUnregisteredEntityError(err) {
-		return scriptTarget{}, fmt.Errorf("reading the scripts.yaml key of %s from the entity registry: %w", entityID, err)
-	}
-	// Home Assistant lowercases the requested id: an entry of another spelling is no exact match.
-	registered := err == nil && entry != nil && entry.UniqueID != "" && entry.EntityID == entityID
-	if byKey && (!registered || entry.UniqueID != scriptID) {
-		return scriptTarget{}, fmt.Errorf("%s no longer has the scripts.yaml key %q (it was renamed or removed) - use the current entity_id",
-			entityID, scriptID)
-	}
-	if registered {
-		if entityID != scriptID && entry.UniqueID != scriptID {
-			err = checkBareIDIsNoKey(ctx, client, scriptID, entityID)
-		}
-		if err != nil {
-			return scriptTarget{}, err
-		}
-		return scriptTarget{EntityID: entityID, ConfigID: entry.UniqueID, Registered: true}, nil
-	}
-	return unregisteredScriptTarget(ctx, client, entityID)
+	return matchScriptTarget(registry, scriptID)
 }
 
-// unregisteredScriptTarget is resolveScriptTarget for an entity without a registry entry: its slug
-// is the key, unless the registry list knows a script with that key.
-func unregisteredScriptTarget(ctx context.Context, client homeassistant.Client, entityID string) (scriptTarget, error) {
-	_, slug := normalizeScriptID(entityID)
-	registry, err := client.GetEntityRegistry(ctx)
-	if err != nil {
-		return scriptTarget{}, fmt.Errorf("checking the scripts.yaml key %q in the entity registry: %w", slug, err)
+// matchScriptTarget is resolveScriptTarget's decision on a registry snapshot.
+func matchScriptTarget(registry []homeassistant.EntityRegistryEntry, scriptID string) (scriptTarget, error) {
+	entityID, slug := normalizeScriptID(scriptID)
+	var key, keyOwner string // the key of entityID; the script whose key is slug
+	for i := range registry {
+		entry := &registry[i]
+		if !strings.HasPrefix(entry.EntityID, "script.") {
+			continue
+		}
+		if entry.EntityID == entityID {
+			key = entry.UniqueID
+		}
+		if entry.UniqueID == slug {
+			keyOwner = entry.EntityID
+		}
 	}
-	switch owner := scriptEntityByKey(registry, slug); owner {
-	case "":
-		return scriptTarget{EntityID: entityID, ConfigID: slug}, nil
-	case entityID:
-		return scriptTarget{}, fmt.Errorf("%s is no longer in the entity registry (it was renamed or removed) - use the current entity_id", entityID)
-	default:
+
+	bare := entityID != scriptID
+	slugIsForeignKey := keyOwner != "" && keyOwner != entityID
+	switch {
+	case slugIsForeignKey && bare && key != "":
+		return scriptTarget{}, fmt.Errorf("script identifier %q is ambiguous: it is the entity %s and the scripts.yaml key of %s - use the exact entity_id",
+			scriptID, entityID, keyOwner)
+	case slugIsForeignKey && bare:
+		return scriptTarget{EntityID: keyOwner, ConfigID: slug, Registered: true}, nil
+	case key != "":
+		return scriptTarget{EntityID: entityID, ConfigID: key, Registered: true}, nil
+	case slugIsForeignKey:
 		return scriptTarget{}, fmt.Errorf("%s is not in the entity registry, and the scripts.yaml key %q belongs to %s - use that entity_id if you mean it",
-			entityID, slug, owner)
+			entityID, slug, keyOwner)
+	default:
+		return scriptTarget{EntityID: entityID, ConfigID: slug}, nil
 	}
 }
 
-// checkBareIDIsNoKey refuses bareID, the slug of the renamed script entityID, when it is also a
-// key in scripts.yaml. That read is current, while the list scriptEntityOfBareID used may predate
-// the other script.
-func checkBareIDIsNoKey(ctx context.Context, client homeassistant.Client, bareID, entityID string) error {
-	entry := fetchStoredEntry(ctx, client, scriptDomain, bareID)
-	if entry.Err != nil {
-		return fmt.Errorf("checking whether %q is also a scripts.yaml key: %w", bareID, entry.Err)
+// uncachedEntityRegistry reads the entity registry past the cache when client has one (an optional
+// capability of CachedClient): a rename in the Home Assistant UI does not invalidate the cache.
+func uncachedEntityRegistry(ctx context.Context, client homeassistant.Client) ([]homeassistant.EntityRegistryEntry, error) {
+	if c, ok := client.(interface {
+		GetEntityRegistryUncached(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
+	}); ok {
+		return c.GetEntityRegistryUncached(ctx)
 	}
-	if entry.Found {
-		return fmt.Errorf("script identifier %q is ambiguous: it is the entity %s and the scripts.yaml key of another script - use the exact entity_id",
-			bareID, entityID)
-	}
-	return nil
-}
-
-// scriptEntityOfBareID returns the entity id a script_id without "script." prefix names: the
-// script with that key, else the entity with that slug (which need not exist).
-func scriptEntityOfBareID(ctx context.Context, client homeassistant.Client, bareID string) (string, error) {
-	registry, err := client.GetEntityRegistry(ctx)
-	if err != nil {
-		return "", fmt.Errorf("looking up script %q in the entity registry: %w", bareID, err)
-	}
-	named, _ := normalizeScriptID(bareID)
-	owner := scriptEntityByKey(registry, bareID)
-	if owner == "" || owner == named {
-		return named, nil
-	}
-	for i := range registry {
-		if registry[i].EntityID == named {
-			return "", fmt.Errorf("script identifier %q is ambiguous: it is the entity %s and the scripts.yaml key of %s - use the exact entity_id",
-				bareID, named, owner)
-		}
-	}
-	return owner, nil
-}
-
-// scriptEntityByKey returns the entity id of the script whose scripts.yaml key is key, or "".
-func scriptEntityByKey(registry []homeassistant.EntityRegistryEntry, key string) string {
-	for i := range registry {
-		if registry[i].UniqueID == key && strings.HasPrefix(registry[i].EntityID, "script.") {
-			return registry[i].EntityID
-		}
-	}
-	return ""
-}
-
-// isUnregisteredEntityError reports whether a registry entry lookup failed because no such entity
-// is registered, including an input that is no valid entity id at all.
-func isUnregisteredEntityError(err error) bool {
-	var rejected *homeassistant.CommandRejectedError
-	if errors.As(err, &rejected) && rejected.Code == errCodeInvalidFormat {
-		return true
-	}
-	return isNotFoundError(err)
+	return client.GetEntityRegistry(ctx)
 }
 
 // resolveScriptForGet is resolveScriptTarget for reads, which must not fail on it: an ambiguous

@@ -293,6 +293,14 @@ func (c *CachedClient) GetEntityRegistry(ctx context.Context) ([]EntityRegistryE
 	return result.([]EntityRegistryEntry), nil
 }
 
+// GetEntityRegistryUncached reads the entity registry from Home Assistant, neither using nor
+// filling the cache. For callers that must not act on a list older than a rename in the Home
+// Assistant UI; they reach it via an optional-capability type assertion, like
+// InvalidateLabelRegistryCache.
+func (c *CachedClient) GetEntityRegistryUncached(ctx context.Context) ([]EntityRegistryEntry, error) {
+	return c.client.GetEntityRegistry(ctx)
+}
+
 // GetEntityRegistryEntry retrieves a single entity registry entry, bypassing the cache: the
 // underlying WS call is already a targeted single-entity fetch (unlike GetEntityRegistry, which
 // exists precisely to amortize the cost of the full-registry list call), so adding a per-entity

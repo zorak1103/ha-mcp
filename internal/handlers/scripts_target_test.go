@@ -25,7 +25,6 @@ func renamedScriptsClient() *mockScriptClient {
 		getEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
 			return entries, nil
 		},
-		getEntityRegistryEntryFn: registryEntryByID(entries...),
 	}
 	client.listScriptsFn = func(context.Context) ([]homeassistant.Entity, error) {
 		var scripts []homeassistant.Entity
@@ -87,7 +86,7 @@ func scriptWriteArgs(action, scriptID string) map[string]any {
 	case scriptActionUpdate:
 		args["alias"] = "Changed"
 	case scriptActionPatch:
-		args["operations"] = []any{map[string]any{"op": "replace", "path": "/mode", "value": "queued"}}
+		args["operations"] = []any{map[string]any{"op": "add", "path": "/mode", "value": "queued"}}
 	}
 	return args
 }
@@ -133,55 +132,17 @@ func TestManageScript_Writes_ByFriendlyName_UseRegistryKey(t *testing.T) {
 	}
 }
 
-// Home Assistant rejects a lookup by alias as an invalid entity id; that must not end the alias search.
-func TestManageScript_Update_AliasWithInvalidEntityIDFormat(t *testing.T) {
-	t.Parallel()
-	client := renamedScriptsClient()
-	lookup := client.getEntityRegistryEntryFn
-	client.getEntityRegistryEntryFn = func(ctx context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
-		if strings.Contains(entityID, " ") {
-			return nil, &homeassistant.CommandRejectedError{Code: "invalid_format", Message: "invalid entity ID"}
-		}
-		return lookup(ctx, entityID)
-	}
-	text, isError := callManageScript(t, client, scriptWriteArgs(scriptActionUpdate, "Name of script.renamed"))
-	if isError || client.lastUpdateScriptID != "first_name" {
-		t.Errorf("written key = %q, want first_name (result: %s)", client.lastUpdateScriptID, text)
-	}
-}
-
 func TestManageScript_Writes_RefuseWhenRegistryUnreadable(t *testing.T) {
 	t.Parallel()
-	failList := func(c *mockScriptClient) {
-		c.getEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-			return nil, errors.New("connection lost")
-		}
-	}
-	failEntry := func(c *mockScriptClient) {
-		c.getEntityRegistryEntryFn = func(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
-			return nil, errors.New("connection lost")
-		}
-	}
-	tests := []struct {
-		name, scriptID string
-		breakClient    func(*mockScriptClient)
-	}{
-		{"entry lookup fails", "script.example", failEntry},
-		{"list fails for a bare id", "example", failList},
-		{"list fails for an unregistered entity", "script.unknown", failList},
-		{"scripts.yaml read fails for a bare slug", "renamed", func(c *mockScriptClient) {
-			c.getConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
-				return nil, false, errors.New("connection lost")
-			}
-		}},
-	}
 	for _, action := range []string{scriptActionUpdate, scriptActionPatch, scriptActionDelete} {
-		for _, tt := range tests {
-			t.Run(action+"/"+tt.name, func(t *testing.T) {
+		for _, scriptID := range []string{"script.example", "first_name", "script.unknown"} {
+			t.Run(action+"/"+scriptID, func(t *testing.T) {
 				t.Parallel()
 				client := renamedScriptsClient()
-				tt.breakClient(client)
-				text, isError := callManageScript(t, client, scriptWriteArgs(action, tt.scriptID))
+				client.getEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+					return nil, errors.New("connection lost")
+				}
+				text, isError := callManageScript(t, client, scriptWriteArgs(action, scriptID))
 				if !isError || !strings.Contains(text, "connection lost") {
 					t.Errorf("want the registry error, got isError=%v: %s", isError, text)
 				}
@@ -193,42 +154,54 @@ func TestManageScript_Writes_RefuseWhenRegistryUnreadable(t *testing.T) {
 	}
 }
 
-// With the registry cache on, the list can predate a rename made in the Home Assistant UI; the
-// single-entry read is current.
-func TestManageScript_Writes_StaleRegistryList(t *testing.T) {
+// staleCacheClient mocks a CachedClient whose cached registry list predates changes made in the Home
+// Assistant UI; current is what Home Assistant returns now.
+type staleCacheClient struct {
+	*mockScriptClient
+	current []homeassistant.EntityRegistryEntry
+}
+
+func (c *staleCacheClient) GetEntityRegistryUncached(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+	return c.current, nil
+}
+
+func TestManageScript_Writes_IgnoreStaleRegistryCache(t *testing.T) {
 	t.Parallel()
-	stale := []homeassistant.EntityRegistryEntry{{EntityID: "script.x", UniqueID: "x"}, {EntityID: "script.a", UniqueID: "k"}}
-	const gone, ambiguous = "renamed or removed", "ambiguous"
+	stale := []homeassistant.EntityRegistryEntry{
+		{EntityID: "script.x", UniqueID: "x"}, {EntityID: "script.a", UniqueID: "k"}, {EntityID: "script.old", UniqueID: "old"},
+	}
 	tests := []struct {
-		name, scriptID, wantErr string
-		current                 []homeassistant.EntityRegistryEntry
+		name, scriptID, wantKey, wantErr string
+		current                          []homeassistant.EntityRegistryEntry
 	}{
-		{"old entity id", "script.x", gone, []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}}},
-		{"old entity id, bare", "x", gone, []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}}},
-		{"key whose entity id another script took", "k", gone, []homeassistant.EntityRegistryEntry{
-			{EntityID: "script.b", UniqueID: "k"}, {EntityID: "script.a", UniqueID: "l"}}},
-		{"key whose entity id is gone", "k", gone, []homeassistant.EntityRegistryEntry{{EntityID: "script.b", UniqueID: "k"}}},
-		{"slug another script took from the key's owner", "x", ambiguous, []homeassistant.EntityRegistryEntry{
-			{EntityID: "script.y", UniqueID: "x"}, {EntityID: "script.x", UniqueID: "old"}}},
-		{"slug whose key a script unknown to the list has", "new", ambiguous, []homeassistant.EntityRegistryEntry{
-			{EntityID: "script.new", UniqueID: "old"}, {EntityID: "script.new_2", UniqueID: "new"}}},
+		{name: "entity id from before the rename", scriptID: "script.x", wantErr: "belongs to script.y",
+			current: []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}}},
+		{name: "key of a renamed script", scriptID: "x", wantKey: "x",
+			current: []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}}},
+		{name: "key whose old entity id another script took", scriptID: "k", wantKey: "k",
+			current: []homeassistant.EntityRegistryEntry{{EntityID: "script.b", UniqueID: "k"}, {EntityID: "script.a", UniqueID: "l"}}},
+		{name: "slug another script took from the key's owner", scriptID: "x", wantErr: "ambiguous",
+			current: []homeassistant.EntityRegistryEntry{{EntityID: "script.y", UniqueID: "x"}, {EntityID: "script.x", UniqueID: "old"}}},
+		{name: "slug that became another script's key", scriptID: "new", wantErr: "ambiguous",
+			current: []homeassistant.EntityRegistryEntry{{EntityID: "script.new", UniqueID: "old"}, {EntityID: "script.new_2", UniqueID: "new"}}},
+		{name: "key that became another script's slug", scriptID: "k", wantErr: "ambiguous",
+			current: []homeassistant.EntityRegistryEntry{{EntityID: "script.a", UniqueID: "k"}, {EntityID: "script.k", UniqueID: "old"}}},
 	}
 	for _, action := range []string{scriptActionUpdate, scriptActionPatch, scriptActionDelete} {
 		for _, tt := range tests {
 			t.Run(action+"/"+tt.name, func(t *testing.T) {
 				t.Parallel()
-				client := &mockScriptClient{
+				client := &staleCacheClient{current: tt.current, mockScriptClient: &mockScriptClient{
 					getEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
 						return stale, nil
 					},
-					getEntityRegistryEntryFn: registryEntryByID(tt.current...),
-				}
+				}}
 				text, isError := callManageScript(t, client, scriptWriteArgs(action, tt.scriptID))
-				if !isError || !strings.Contains(text, tt.wantErr) {
-					t.Errorf("want a refusal, got isError=%v: %s", isError, text)
+				if key := client.lastUpdateScriptID + client.lastDeleteScriptID; key != tt.wantKey {
+					t.Errorf("written key = %q, want %q (result: %s)", key, tt.wantKey, text)
 				}
-				if key := client.lastUpdateScriptID + client.lastDeleteScriptID; key != "" {
-					t.Errorf("nothing must be written, wrote %q", key)
+				if isError != (tt.wantErr != "") || !strings.Contains(text, tt.wantErr) {
+					t.Errorf("isError = %v, text = %q, want error containing %q", isError, text, tt.wantErr)
 				}
 			})
 		}
@@ -239,26 +212,12 @@ func TestManageScript_Writes_StaleRegistryList(t *testing.T) {
 func TestManageScript_Update_DisabledScript_NoNameSearch(t *testing.T) {
 	t.Parallel()
 	client := renamedScriptsClient()
-	client.getEntityRegistryEntryFn = registryEntryByID(homeassistant.EntityRegistryEntry{
-		EntityID: "script.name", UniqueID: "name", DisabledBy: "user",
-	})
+	client.getEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+		return []homeassistant.EntityRegistryEntry{{EntityID: "script.name", UniqueID: "name", DisabledBy: "user"}}, nil
+	}
 	text, isError := callManageScript(t, client, scriptWriteArgs(scriptActionUpdate, "name"))
 	if !isError || !strings.Contains(text, "disabled") || client.lastUpdateScriptID != "" {
 		t.Errorf("want a refusal, wrote %q, got: %s", client.lastUpdateScriptID, text)
-	}
-}
-
-// Home Assistant lowercases the id of an entry lookup; delete matches no names, so "Example" is
-// not script.example.
-func TestManageScript_Delete_OtherSpellingIsNoMatch(t *testing.T) {
-	t.Parallel()
-	client := renamedScriptsClient()
-	client.getEntityRegistryEntryFn = func(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
-		return &homeassistant.EntityRegistryEntry{EntityID: "script.example", UniqueID: "old_name"}, nil
-	}
-	callManageScript(t, client, scriptWriteArgs(scriptActionDelete, "Example"))
-	if client.lastDeleteScriptID == "old_name" {
-		t.Error("deleted script.example for the input \"Example\"")
 	}
 }
 

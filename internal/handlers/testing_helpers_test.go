@@ -1186,15 +1186,15 @@ func testAutomation(id, state, friendlyName string) homeassistant.Automation {
 }
 
 // storageManagedRegistry returns a GetEntityRegistryFn reporting entityID as storage/UI-managed
-// (non-empty unique_id). The update/patch write guard no longer consults GetEntityRegistry at all
+// under its slug, as Home Assistant does for a script that was never renamed. The update/patch write guard no longer consults GetEntityRegistry at all
 // - it now reads GetConfigFileEntry (defaulting to "present" unless a test explicitly
 // overrides it via GetConfigFileEntryFn), so this helper has no bearing on that guard. It
 // remains useful for tests that need a populated entity registry for other, genuinely
-// registry-related reasons (e.g. the manage_script delete registry fallback).
+// registry-related reasons (e.g. manage_script, which takes a script's key from it).
 func storageManagedRegistry(entityID string) func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
 	return func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
 		return []homeassistant.EntityRegistryEntry{
-			{EntityID: entityID, UniqueID: "test_unique_id"},
+			{EntityID: entityID, UniqueID: entityID[strings.Index(entityID, ".")+1:]},
 		}, nil
 	}
 }
