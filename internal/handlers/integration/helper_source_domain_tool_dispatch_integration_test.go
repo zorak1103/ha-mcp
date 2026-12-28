@@ -12,7 +12,7 @@ import (
 
 // HelperSourceDomainToolDispatchTestSuite verifies manage_helper's
 // source-entity domain/device_class preflight (checkSourceEntityDomain,
-// helpers_consolidated.go) against a real Home Assistant instance. That
+// helpers_consolidated_domain.go) against a real Home Assistant instance. That
 // preflight is a handler-level feature reached only via the manage_helper
 // tool dispatch (handleCreate/handleUpdate) - unlike the other integration
 // suites in this package, which call s.Client().CreateHelper directly and

@@ -117,6 +117,7 @@ AI Client (Claude, Cline)
 - `entities_consolidated.go` → `query_entities`, `entities_statistics.go` → its `mode=statistics`; `devices_consolidated.go` → `query_devices`
 - `targets_consolidated.go` → `analyze_target`; `registry_consolidated.go` → `get_registry`
 - `entities_manage.go` → `manage_entity`, `entities_manage_options.go` → its sensor display options (merge, unit confirmation); `devices_manage.go` → `manage_device`; `devices_delete.go` → its delete path (pre-flight removal check, orphan report, `dry_run` plan)
+- `helpers_consolidated.go` → `manage_helper` + `helper_action` (tool definitions, dispatch, list, delete); its parts: `_metadata.go` (`helperTypes` registry), `_create.go`, `_update.go` (incl. stored-config merge), `_details.go`, `_action.go`, `_builders.go` (config builders), `_domain.go` (source-entity checks, non-helper guard)
 - `helpers_details_config.go` → `manage_helper get_details`' stored-configuration reader (`fetchHelperSourceConfig`, `attachHelperConfiguration`); rendered by `formatter/helper_configuration.go`
 - `registry_lookup.go` → `registryLookup`: ID/name lookup shared by `manage_area/floor/label/zone/tag/person` (`findForRead` for get, `findForWrite` for update/delete)
 - `skill.go` → `get_skill` tool + `RegisterAllResources` (wires 7 skill:// resources)

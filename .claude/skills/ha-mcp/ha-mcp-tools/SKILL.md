@@ -99,7 +99,7 @@ description: "Use when choosing which ha-mcp tool or action to call. Examples: \
 
 `manage_helper`'s `update` action documents exactly which fields each of the
 41 helper types accepts, generated from the `helperTypes` metadata table
-(`internal/handlers/helpers_consolidated.go`) so it can't drift from the
+(`internal/handlers/helpers_consolidated_metadata.go`) so it can't drift from the
 code — read the tool's own `Description` for the per-type field list rather
 than guessing.
 

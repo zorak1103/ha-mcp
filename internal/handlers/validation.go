@@ -11,7 +11,7 @@ import (
 // Domain: lowercase letters and underscores.
 // Object ID: lowercase letters, numbers, and underscores.
 //
-// Security-relevant consumer: helpers_consolidated.go's wrapperRecipeFor
+// Security-relevant consumer: helpers_consolidated_domain.go's wrapperRecipeFor
 // relies on this pattern admitting no quotes or braces to safely interpolate
 // a caller-supplied entity_id, unescaped, into a Jinja template string
 // inside a ready-to-run manage_helper(...) call. Loosening this pattern

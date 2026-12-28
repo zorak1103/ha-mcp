@@ -288,7 +288,7 @@ func TestParseHelperEntityID(t *testing.T) {
 
 // TestHelperPlatforms_ParsesEveryHelperTypeValidEntityDomain pins that
 // ParseHelperEntityID accepts an entity of every domain any helperTypes entry
-// declares in validEntityDomains (helpers_consolidated.go). HelperPlatforms is
+// declares in validEntityDomains (helpers_consolidated_metadata.go). HelperPlatforms is
 // derived from helperTypes (buildHelperPlatforms), so this can only fail if
 // the derivation breaks; a domain that ParseHelperEntityID could not parse
 // would break update/delete for that type's entities outright while create

@@ -143,9 +143,15 @@ ha-mcp/
 │   │   ├── scripts_blueprint.go # manage_script update/patch on a blueprint entry (stored entry as base, keeps use_blueprint)
 │   │   ├── blueprint_entries.go # Stored-entry read (GetConfigFileEntry) and write guard for automations/scripts
 │   │   ├── blueprint_writes.go  # Blueprint write allowlist and refusal texts
-│   │   ├── helpers_consolidated.go  # manage_helper and helper_action tools
+│   │   ├── helpers_consolidated.go  # manage_helper and helper_action tool definitions, dispatch, list and delete
+│   │   ├── helpers_consolidated_metadata.go # Helper type registry (helperTypes) and updatable field lists
+│   │   ├── helpers_consolidated_create.go # manage_helper create: entity ID resolution, icon, required fields
+│   │   ├── helpers_consolidated_update.go # manage_helper update: merge with stored config, applied-field report
+│   │   ├── helpers_consolidated_details.go # manage_helper get_details: detail builders per helper type
+│   │   ├── helpers_consolidated_action.go # helper_action handlers (toggle, set, timer, counter, ...)
+│   │   ├── helpers_consolidated_domain.go # Source entity checks and rejection of non-helper entities
 │   │   ├── helpers_arg_reader.go    # Type-safe parameter parser for helper builders
-│   │   ├── helpers_config_builders.go # Config builders for standard helper types
+│   │   ├── helpers_consolidated_builders.go # Config builders for standard helper types
 │   │   ├── helpers_config_builders_extended.go # Config builders for advanced/multi-step helpers
 │   │   ├── helpers_template_types.go # Template helper subtype definitions and schema tables
 │   │   ├── helpers_details_config.go # get_details: stored helper configuration (options flow / WS storage)
