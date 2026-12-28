@@ -1441,6 +1441,186 @@ func TestHandleAnalyzeEntity_UnreadableConfigFailsSource(t *testing.T) {
 	}
 }
 
+// decodedConfig decodes raw the way the client does, so keys the config struct
+// does not model are kept.
+func decodedConfig[T any](t *testing.T, raw string) *T {
+	t.Helper()
+	var cfg T
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("decoding config: %v", err)
+	}
+	return &cfg
+}
+
+// TestHandleAnalyzeEntity_ConfigSectionsOutsideTheSteps pins that automations and
+// scripts are also searched in their variables, fields and blueprint inputs, but
+// not in their own alias and description.
+func TestHandleAnalyzeEntity_ConfigSectionsOutsideTheSteps(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "sensor.temp"
+	automation := func(raw string) *mockAnalysisClient {
+		return oneAutomation(decodedConfig[homeassistant.AutomationConfig](t, raw))
+	}
+	script := func(raw string) *mockAnalysisClient {
+		client := oneScript(nil)
+		cfg := decodedConfig[homeassistant.ScriptConfig](t, raw)
+		client.GetScriptConfigFn = func(context.Context, string) (*homeassistant.ScriptConfig, error) { return cfg, nil }
+		return client
+	}
+	refAt := func(section string) []UsageExcerpt {
+		return []UsageExcerpt{{Section: section, Summary: "references sensor.temp"}}
+	}
+	tests := []struct {
+		name         string
+		client       *mockAnalysisClient
+		wantUsedIn   string   // joined with ", "; "" = not referenced
+		wantPaths    []string // all matches, in order
+		wantExcerpts []UsageExcerpt
+	}{
+		{
+			name:         "automation variables",
+			client:       automation(`{"variables":{"temp":"{{ states('sensor.temp') }}"}}`),
+			wantUsedIn:   "variables",
+			wantPaths:    []string{"/variables/temp"},
+			wantExcerpts: refAt("variables"),
+		},
+		{
+			name:         "automation trigger_variables",
+			client:       automation(`{"trigger_variables":{"id":"sensor.temp"}}`),
+			wantUsedIn:   "trigger_variables",
+			wantPaths:    []string{"/trigger_variables/id"},
+			wantExcerpts: refAt("trigger_variables"),
+		},
+		{
+			name:         "automation blueprint input",
+			client:       automation(`{"use_blueprint":{"path":"a/b.yaml","input":{"motion_entity":"sensor.temp","targets":["light.a","sensor.temp"]}}}`),
+			wantUsedIn:   "blueprint_input",
+			wantPaths:    []string{"/use_blueprint/input/motion_entity", "/use_blueprint/input/targets/1"},
+			wantExcerpts: refAt("blueprint_input"),
+		},
+		{
+			name:       "automation trigger and variables",
+			client:     automation(`{"triggers":[{"trigger":"state","entity_id":"sensor.temp"}],"variables":{"t":"sensor.temp"}}`),
+			wantUsedIn: "trigger, variables",
+			wantPaths:  []string{"/triggers/0/entity_id", "/variables/t"},
+			wantExcerpts: []UsageExcerpt{
+				{Section: "trigger", Summary: "state sensor.temp"},
+				{Section: "variables", Summary: "references sensor.temp"},
+			},
+		},
+		{
+			name:         "script variables",
+			client:       script(`{"sequence":[],"variables":{"temp":"sensor.temp"}}`),
+			wantUsedIn:   "variables",
+			wantPaths:    []string{"/variables/temp"},
+			wantExcerpts: refAt("variables"),
+		},
+		{
+			name:         "script fields",
+			client:       script(`{"sequence":[],"fields":{"source":{"default":"sensor.temp"}}}`),
+			wantUsedIn:   "fields",
+			wantPaths:    []string{"/fields/source/default"},
+			wantExcerpts: refAt("fields"),
+		},
+		{
+			name:         "script blueprint input",
+			client:       script(`{"use_blueprint":{"path":"a/b.yaml","input":{"source":"sensor.temp"}}}`),
+			wantUsedIn:   "blueprint_input",
+			wantPaths:    []string{"/use_blueprint/input/source"},
+			wantExcerpts: refAt("blueprint_input"),
+		},
+		{
+			name:       "script variables and fields",
+			client:     script(`{"sequence":[],"variables":{"t":"sensor.temp"},"fields":{"s":{"default":"sensor.temp"}}}`),
+			wantUsedIn: "variables, fields",
+			wantPaths:  []string{"/variables/t", "/fields/s/default"},
+			wantExcerpts: []UsageExcerpt{
+				{Section: "variables", Summary: "references sensor.temp"},
+				{Section: "fields", Summary: "references sensor.temp"},
+			},
+		},
+		{
+			name:       "script sequence and variables stay action",
+			client:     script(`{"sequence":[{"action":"light.turn_on","target":{"entity_id":"sensor.temp"}}],"variables":{"t":"sensor.temp"}}`),
+			wantUsedIn: "action",
+			wantPaths:  []string{"/sequence/0/target/entity_id", "/variables/t"},
+			wantExcerpts: []UsageExcerpt{
+				{Section: "action", Summary: "service light.turn_on"},
+				{Section: "variables", Summary: "references sensor.temp"},
+			},
+		},
+		{
+			name: "automation longer IDs, alias and description",
+			client: automation(`{"alias":"sensor.temp","description":"uses sensor.temp","variables":{"a":"sensor.temperature"},` +
+				`"trigger_variables":{"a":"sensor.temp_2"},"use_blueprint":{"path":"sensor.temp","input":{"a":"binary_sensor.temp"}}}`),
+		},
+		{
+			name: "script longer IDs, alias and description",
+			client: script(`{"alias":"sensor.temp","description":"uses sensor.temp","sequence":[],"variables":{"a":"sensor.temperature"},` +
+				`"fields":{"a":{"default":"sensor.temp_2"}},"use_blueprint":{"path":"sensor.temp","input":{"a":"binary_sensor.temp"}}}`),
+		},
+		{
+			name:   "malformed blueprint reference",
+			client: automation(`{"use_blueprint":"sensor.temp"}`),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			args := map[string]any{attrEntityID: entityID, "format": formatJSON, "verbose": true}
+			result, err := NewAnalysisHandlers().handleAnalyzeEntity(context.Background(), tt.client, args)
+			if err != nil {
+				t.Fatalf("error = %v", err)
+			}
+			text := result.Content[0].Text
+			if tt.wantUsedIn == "" {
+				if want := "error getting entity state: entity not found: sensor.temp" + unreferencedSuffix; !result.IsError || text != want {
+					t.Errorf("IsError = %v, text = %q, want the error %q", result.IsError, text, want)
+				}
+				return
+			}
+			if result.IsError {
+				t.Fatalf("IsError = true, want false: %s", text)
+			}
+			var analysis EntityAnalysis
+			if err := json.Unmarshal([]byte(text), &analysis); err != nil {
+				t.Fatalf("decoding analysis JSON: %v", err)
+			}
+			var usedIn string
+			var paths []string
+			var refPaths []ReferencePath
+			var excerpts []UsageExcerpt
+			for _, ref := range analysis.References.Automations {
+				usedIn, refPaths, excerpts = strings.Join(ref.UsedIn, ", "), ref.Paths, ref.Excerpts
+			}
+			for _, ref := range analysis.References.Scripts {
+				usedIn, refPaths, excerpts = ref.UsedIn, ref.Paths, ref.Excerpts
+			}
+			for _, p := range refPaths {
+				paths = append(paths, p.Path)
+			}
+			if usedIn != tt.wantUsedIn {
+				t.Errorf("used_in = %q, want %q", usedIn, tt.wantUsedIn)
+			}
+			if !slices.Equal(paths, tt.wantPaths) {
+				t.Errorf("paths = %v, want %v", paths, tt.wantPaths)
+			}
+			if !slices.Equal(excerpts, tt.wantExcerpts) {
+				t.Errorf("excerpts = %+v, want %+v", excerpts, tt.wantExcerpts)
+			}
+
+			natural := analyzeEntityCall(t, tt.client, entityID, "natural").Content[0].Text
+			for _, want := range append([]string{strings.ReplaceAll(tt.wantUsedIn, "trigger, variables", "trigger+variables")}, tt.wantPaths...) {
+				if !strings.Contains(natural, want) {
+					t.Errorf("natural: want %q, got:\n%s", want, natural)
+				}
+			}
+		})
+	}
+}
+
 // TestHandleAnalyzeEntity_DashboardWithoutStoredConfigIsScanned pins that only
 // HA's config_not_found (nothing is stored, e.g. the auto-generated default
 // dashboard) counts as a scanned dashboard; any other rejection fails the source.

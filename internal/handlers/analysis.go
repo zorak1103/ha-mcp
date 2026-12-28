@@ -212,7 +212,7 @@ type AreaReference struct {
 
 // UsageExcerpt describes how an entity is referenced in a specific config node.
 type UsageExcerpt struct {
-	Section string `json:"section"` // "trigger", "condition", "action"
+	Section string `json:"section"` // "trigger", "condition", "action", "variables", "trigger_variables", "fields", "blueprint_input"
 	Summary string `json:"summary"` // compact one-line description
 }
 
@@ -222,7 +222,7 @@ type AutomationReference struct {
 	Alias         string          `json:"alias,omitempty"`
 	State         string          `json:"state"`
 	LastTriggered string          `json:"last_triggered,omitempty"`
-	UsedIn        []string        `json:"used_in"` // "trigger", "condition", "action"
+	UsedIn        []string        `json:"used_in"` // "trigger", "condition", "action", "variables", "trigger_variables", "blueprint_input"
 	Paths         []ReferencePath `json:"paths,omitempty"`
 	Excerpts      []UsageExcerpt  `json:"excerpts,omitempty"`
 }
@@ -231,7 +231,7 @@ type AutomationReference struct {
 type ScriptReference struct {
 	EntityID     string          `json:"entity_id"`
 	FriendlyName string          `json:"friendly_name,omitempty"`
-	UsedIn       string          `json:"used_in"` // "action"
+	UsedIn       string          `json:"used_in"` // "action" when the sequence names it, else "variables", "fields", "blueprint_input" (comma-joined)
 	Paths        []ReferencePath `json:"paths,omitempty"`
 	Excerpts     []UsageExcerpt  `json:"excerpts,omitempty"`
 }
@@ -571,75 +571,101 @@ func countTotalReferences(refs *EntityReferences) int {
 }
 
 // findAutomationReferences scans the loaded automation configs for whole entity
-// IDs. The references found are kept when the load was interrupted (the load
-// error is returned) or configs could not be read (an error naming their number
-// and the first one is returned).
+// IDs: triggers, conditions, actions and automationSections. The references
+// found are kept when the load was interrupted (the load error is returned) or
+// configs could not be read (an error naming their number and the first one is
+// returned). An automation HA has no config for is skipped (isNoItemConfig).
 func (h *AnalysisHandlers) findAutomationReferences(ctx context.Context, client homeassistant.Client, entityID string, refs *EntityReferences, verbose bool) error {
 	automations, loadErr := h.loadAutomations(ctx, client)
 
 	unreadable := unreadableItems{what: "config", kind: "automation"}
 	for _, auto := range automations {
 		if auto.Err != nil {
-			unreadable.add(auto.Entity.EntityID, auto.Err)
+			if !isNoItemConfig(auto.Err) {
+				unreadable.add(auto.Entity.EntityID, auto.Err)
+			}
 			continue
 		}
 		if auto.Config == nil {
 			continue
 		}
-
-		usedIn := h.findEntityUsageInAutomation(auto.Config, entityID)
-		if len(usedIn) > 0 {
-			ref := AutomationReference{
-				EntityID:      auto.Entity.EntityID,
-				Alias:         auto.Entity.FriendlyName,
-				State:         auto.Entity.State,
-				LastTriggered: auto.Entity.LastTriggered,
-				UsedIn:        usedIn,
-			}
-			ref.Paths = collectAutomationReferencePaths(auto.Config, entityID)
-			if verbose {
-				ref.Excerpts = collectEntityExcerpts(auto.Config, entityID)
-			}
+		if ref, found := h.automationReference(auto, entityID, verbose); found {
 			refs.Automations = append(refs.Automations, ref)
 		}
 	}
 	return cmp.Or(loadErr, unreadable.err())
 }
 
+// automationReference describes where auto's config names entityID; found is
+// false when it does not.
+func (h *AnalysisHandlers) automationReference(auto LoadedAutomation, entityID string, verbose bool) (ref AutomationReference, found bool) {
+	usedIn, paths, excerpts := sectionReferences(automationSections(auto.Config), entityID)
+	usedIn = append(h.findEntityUsageInAutomation(auto.Config, entityID), usedIn...)
+	if len(usedIn) == 0 {
+		return AutomationReference{}, false
+	}
+	ref = AutomationReference{
+		EntityID:      auto.Entity.EntityID,
+		Alias:         auto.Entity.FriendlyName,
+		State:         auto.Entity.State,
+		LastTriggered: auto.Entity.LastTriggered,
+		UsedIn:        usedIn,
+		Paths:         append(collectAutomationReferencePaths(auto.Config, entityID), paths...),
+	}
+	if verbose {
+		ref.Excerpts = append(collectEntityExcerpts(auto.Config, entityID), excerpts...)
+	}
+	return ref, true
+}
+
 // findScriptReferences scans the loaded script configs (read via
 // GetScriptConfig, not GetScript, which costs a full get_states per script) for
-// whole entity IDs. An interrupted load and unreadable configs are reported as
-// in findAutomationReferences.
+// whole entity IDs: the sequence and scriptSections. Interrupted loads,
+// unreadable and missing configs are handled as in findAutomationReferences.
 func (h *AnalysisHandlers) findScriptReferences(ctx context.Context, client homeassistant.Client, entityID string, refs *EntityReferences, verbose bool) error {
 	scripts, loadErr := h.loadScripts(ctx, client)
 
 	unreadable := unreadableItems{what: "config", kind: "script"}
 	for _, script := range scripts {
 		if script.Err != nil {
-			unreadable.add(script.Entity.EntityID, script.Err)
+			if !isNoItemConfig(script.Err) {
+				unreadable.add(script.Entity.EntityID, script.Err)
+			}
 			continue
 		}
 		if script.Config == nil {
 			continue
 		}
-		sequence := script.Config.Sequence
-		if !referencesEntity(sequence, entityID) {
-			continue
+		if ref, found := scriptReference(script, entityID, verbose); found {
+			refs.Scripts = append(refs.Scripts, ref)
 		}
-
-		fn, _ := script.Entity.Attributes["friendly_name"].(string)
-		ref := ScriptReference{
-			EntityID:     script.Entity.EntityID,
-			FriendlyName: fn,
-			UsedIn:       usedInAction,
-		}
-		ref.Paths = collectSectionReferencePaths(sequence, "sequence", "action", entityID)
-		if verbose {
-			ref.Excerpts = collectSequenceExcerpts(sequence, entityID)
-		}
-		refs.Scripts = append(refs.Scripts, ref)
 	}
 	return cmp.Or(loadErr, unreadable.err())
+}
+
+// scriptReference describes where script's config names entityID; found is false
+// when it does not. UsedIn stays "action" whenever the sequence names it; the
+// other places are then only in the paths.
+func scriptReference(script LoadedScript, entityID string, verbose bool) (ref ScriptReference, found bool) {
+	usedIn, paths, excerpts := sectionReferences(scriptSections(script.Config), entityID)
+	sequencePaths := collectSectionReferencePaths(script.Config.Sequence, "sequence", "action", entityID)
+	if len(sequencePaths) > 0 {
+		usedIn = []string{usedInAction}
+	}
+	if len(usedIn) == 0 {
+		return ScriptReference{}, false
+	}
+	fn, _ := script.Entity.Attributes["friendly_name"].(string)
+	ref = ScriptReference{
+		EntityID:     script.Entity.EntityID,
+		FriendlyName: fn,
+		UsedIn:       strings.Join(usedIn, ", "),
+		Paths:        append(sequencePaths, paths...),
+	}
+	if verbose {
+		ref.Excerpts = append(collectSequenceExcerpts(script.Config.Sequence, entityID), excerpts...)
+	}
+	return ref, true
 }
 
 func (h *AnalysisHandlers) findSceneReferences(ctx context.Context, client homeassistant.Client, entityID string, refs *EntityReferences) error {
@@ -703,15 +729,34 @@ func (h *AnalysisHandlers) findDashboardReferences(ctx context.Context, client h
 	return cmp.Or(loadErr, unreadable.err())
 }
 
-// haErrCodeConfigNotFound is HA's error code for a lovelace/config request of a
-// dashboard without a stored config, such as the auto-generated default one.
-const haErrCodeConfigNotFound = "config_not_found"
+// Error codes of rejected Home Assistant commands.
+const (
+	// haErrCodeConfigNotFound answers lovelace/config for a dashboard without a
+	// stored config, such as the auto-generated default one.
+	haErrCodeConfigNotFound = "config_not_found"
+	// haErrCodeNotFound answers automation/config and script/config for an entity
+	// that is not loaded, such as the restored placeholder of a leftover registry
+	// entry, which get_states still lists.
+	haErrCodeNotFound = "not_found"
+)
+
+// isRejectedWithCode reports whether err is a command Home Assistant rejected
+// with the error code.
+func isRejectedWithCode(err error, code string) bool {
+	var rejected *homeassistant.CommandRejectedError
+	return errors.As(err, &rejected) && rejected.Code == code
+}
 
 // isNoStoredDashboardConfig reports whether err is HA's answer that a dashboard
 // has no stored config.
 func isNoStoredDashboardConfig(err error) bool {
-	var rejected *homeassistant.CommandRejectedError
-	return errors.As(err, &rejected) && rejected.Code == haErrCodeConfigNotFound
+	return isRejectedWithCode(err, haErrCodeConfigNotFound)
+}
+
+// isNoItemConfig reports whether err is HA's answer that it has no config for a
+// listed automation or script, so there is nothing to scan.
+func isNoItemConfig(err error) bool {
+	return isRejectedWithCode(err, haErrCodeNotFound)
 }
 
 // findHelperTemplateReferences scans template-helper Jinja template fields
@@ -785,7 +830,8 @@ func (h *AnalysisHandlers) findAreaReferencesWithSnapshot(ctx context.Context, c
 
 // findAreaAutomationReferences scans the loaded automation configs for the
 // entity's area. It reports every config that could not be read, as well as an
-// interrupted load, alongside the references it found.
+// interrupted load, alongside the references it found. An automation HA has no
+// config for is skipped (isNoItemConfig).
 func (h *AnalysisHandlers) findAreaAutomationReferences(ctx context.Context, client homeassistant.Client, entityArea string, refs *EntityReferences) error {
 	automations, loadErr := h.loadAutomations(ctx, client)
 
@@ -795,7 +841,9 @@ func (h *AnalysisHandlers) findAreaAutomationReferences(ctx context.Context, cli
 	}
 	for _, auto := range automations {
 		if auto.Err != nil {
-			scanErrs = append(scanErrs, fmt.Errorf("getting automation %s: %w", auto.Entity.EntityID, auto.Err))
+			if !isNoItemConfig(auto.Err) {
+				scanErrs = append(scanErrs, fmt.Errorf("getting automation %s: %w", auto.Entity.EntityID, auto.Err))
+			}
 			continue
 		}
 		if auto.Config == nil {
@@ -829,7 +877,9 @@ func (h *AnalysisHandlers) findAreaScriptReferences(ctx context.Context, client 
 	}
 	for _, script := range scripts {
 		if script.Err != nil {
-			scanErrs = append(scanErrs, fmt.Errorf("getting script %s: %w", script.Entity.EntityID, script.Err))
+			if !isNoItemConfig(script.Err) {
+				scanErrs = append(scanErrs, fmt.Errorf("getting script %s: %w", script.Entity.EntityID, script.Err))
+			}
 			continue
 		}
 		if script.Config == nil || !h.searchAreaInSlice(script.Config.Sequence, entityArea) {

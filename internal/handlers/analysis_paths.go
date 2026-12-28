@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
@@ -60,6 +61,82 @@ func collectAutomationReferencePaths(config *homeassistant.AutomationConfig, ent
 	paths = append(paths, collectSectionReferencePaths(config.Conditions, "conditions", "condition", entityID)...)
 	paths = append(paths, collectSectionReferencePaths(config.Actions, "actions", "action", entityID)...)
 	return paths
+}
+
+// used_in and excerpt section names of the config parts outside the step lists.
+const (
+	usedInVariables        = "variables"
+	usedInTriggerVariables = "trigger_variables"
+	usedInFields           = "fields"
+	usedInBlueprintInput   = "blueprint_input"
+)
+
+// configSection is a part of an automation or script config outside its step
+// lists (triggers, conditions, actions, sequence).
+type configSection struct {
+	name  string // used_in and excerpt section name
+	path  string // RFC 6901 pointer to value
+	value any
+}
+
+// unmodeledSections holds the searched config keys that AutomationConfig and
+// ScriptConfig do not model. HA returns use_blueprint only for a blueprint it
+// could not expand; a working one arrives expanded into the modeled keys.
+type unmodeledSections struct {
+	TriggerVariables any `json:"trigger_variables"`
+	UseBlueprint     any `json:"use_blueprint"`
+}
+
+// decodeUnmodeledSections reads them from a config's SourceJSON. source is nil
+// for a config built in code, which has none of these keys.
+func decodeUnmodeledSections(source []byte) unmodeledSections {
+	var u unmodeledSections
+	if len(source) > 0 {
+		_ = json.Unmarshal(source, &u) // cannot fail: the config was decoded from source
+	}
+	return u
+}
+
+func (u unmodeledSections) blueprintInput() configSection {
+	ref, _ := u.UseBlueprint.(map[string]any)
+	return configSection{usedInBlueprintInput, "/" + blueprintRefKey + "/input", ref["input"]}
+}
+
+// automationSections returns the searched parts of config outside its step lists.
+func automationSections(config *homeassistant.AutomationConfig) []configSection {
+	unmodeled := decodeUnmodeledSections(config.SourceJSON())
+	return []configSection{
+		{usedInVariables, "/variables", config.Variables},
+		{usedInTriggerVariables, "/trigger_variables", unmodeled.TriggerVariables},
+		unmodeled.blueprintInput(),
+	}
+}
+
+// scriptSections is automationSections for a script.
+func scriptSections(config *homeassistant.ScriptConfig) []configSection {
+	return []configSection{
+		{usedInVariables, "/variables", config.Variables},
+		{usedInFields, "/fields", config.Fields},
+		decodeUnmodeledSections(config.SourceJSON()).blueprintInput(),
+	}
+}
+
+// sectionReferences collects what the sections contribute to a reference to
+// entityID: the names of those that name it, every matching path and one excerpt
+// per such section.
+func sectionReferences(sections []configSection, entityID string) (usedIn []string, paths []ReferencePath, excerpts []UsageExcerpt) {
+	for _, sec := range sections {
+		found := collectEntityPaths(sec.value, entityID, sec.path)
+		if len(found) == 0 {
+			continue
+		}
+		usedIn = append(usedIn, sec.name)
+		for _, p := range found {
+			paths = append(paths, ReferencePath{Path: p})
+		}
+		excerpts = append(excerpts, UsageExcerpt{Section: sec.name, Summary: "references " + entityID})
+	}
+	return usedIn, paths, excerpts
 }
 
 // referencePathContext returns a compact context label for a top-level config step.
