@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -570,6 +571,78 @@ func TestFindReferences_RejectsNonStringSearch(t *testing.T) {
 			want: "search is required: pass the entity_id",
 		},
 	})
+}
+
+// TestFindReferences_ConfigSectionsOutsideTheSteps pins that find_references also searches
+// the variables, trigger variables, fields and blueprint inputs of automations and scripts,
+// after their steps, but not their alias, description or blueprint path.
+func TestFindReferences_ConfigSectionsOutsideTheSteps(t *testing.T) {
+	t.Parallel()
+
+	automation := func(raw string) *UniversalMockClient {
+		cfg := decodedConfig[homeassistant.AutomationConfig](t, raw)
+		return &UniversalMockClient{
+			ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+				return []homeassistant.Automation{{EntityID: "automation.example"}}, nil
+			},
+			GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+				return &homeassistant.Automation{EntityID: "automation.example", Config: cfg}, nil
+			},
+		}
+	}
+	script := func(raw string) *UniversalMockClient {
+		cfg := decodedConfig[homeassistant.ScriptConfig](t, raw)
+		return &UniversalMockClient{
+			ListScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
+				return []homeassistant.Entity{{EntityID: "script.example"}}, nil
+			},
+			GetScriptConfigFn: func(context.Context, string) (*homeassistant.ScriptConfig, error) { return cfg, nil },
+		}
+	}
+
+	tests := []struct {
+		name       string
+		client     *UniversalMockClient
+		sourceType string
+		want       []string
+	}{
+		{
+			name: "automation",
+			client: automation(`{"triggers":[{"trigger":"state","entity_id":"sensor.temp"}],"variables":{"t":"{{ states('sensor.temp') }}"},` +
+				`"trigger_variables":{"id":"sensor.temp"},"use_blueprint":{"path":"a/b.yaml","input":{"motion_entity":"sensor.temp"}}}`),
+			sourceType: "automation",
+			want:       []string{"/triggers/0/entity_id", "/variables/t", "/trigger_variables/id", "/use_blueprint/input/motion_entity"},
+		},
+		{
+			name: "script",
+			client: script(`{"sequence":[{"action":"scene.apply","data":{"entities":{"sensor.temp":"on"}}}],"variables":{"t":"sensor.temp"},` +
+				`"fields":{"s":{"default":"sensor.temp"}},"use_blueprint":{"path":"a/b.yaml","input":{"source":"sensor.temp"}}}`),
+			sourceType: "script",
+			want:       []string{"/sequence/0/data/entities/sensor.temp", "/variables/t", "/fields/s/default", "/use_blueprint/input/source"},
+		},
+		{
+			name:       "alias, description and blueprint path",
+			client:     automation(`{"alias":"sensor.temp","description":"sensor.temp","use_blueprint":{"path":"sensor.temp"}}`),
+			sourceType: "automation",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			payload := decodeFindReferencesJSON(context.Background(), t, NewFindReferencesHandlers(), tt.client, map[string]any{
+				"search": "sensor.temp",
+				"types":  []any{tt.sourceType},
+			})
+			var paths []string
+			for _, hit := range payload.Hits {
+				paths = append(paths, hit.Path)
+			}
+			if !slices.Equal(paths, tt.want) {
+				t.Errorf("paths = %v, want %v", paths, tt.want)
+			}
+		})
+	}
 }
 
 // TestFindReferences_CommaSeparatedEntityID pins that find_references matches an entity

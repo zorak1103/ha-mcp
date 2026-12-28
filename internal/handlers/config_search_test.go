@@ -583,6 +583,46 @@ func TestCollectMatchPaths_CommaSeparatedEntityID(t *testing.T) {
 	}
 }
 
+// TestCollectMatchPaths_EntityIDKeys pins that a map key shaped like an entity ID is
+// matched (scene.apply's entities map), once per path, while structural keys are not:
+// a text search for "target" must not hit every step.
+func TestCollectMatchPaths_EntityIDKeys(t *testing.T) {
+	t.Parallel()
+
+	exact := func(id string) func(string) bool { return func(s string) bool { return s == id } }
+	contains := func(sub string) func(string) bool {
+		return func(s string) bool { return strings.Contains(s, sub) }
+	}
+	apply := func(entities map[string]any) map[string]any {
+		return map[string]any{"action": "scene.apply", "data": map[string]any{"entities": entities}}
+	}
+
+	tests := []struct {
+		name  string
+		node  any
+		match func(string) bool
+		want  []string
+	}{
+		{"string value", apply(map[string]any{"light.a": "on", "light.b": "off"}), exact("light.a"), []string{"/data/entities/light.a"}},
+		{"object value", apply(map[string]any{"light.a": map[string]any{"state": "on"}}), exact("light.a"), []string{"/data/entities/light.a"}},
+		{"null value", apply(map[string]any{"light.a": nil}), exact("light.a"), []string{"/data/entities/light.a"}},
+		{"key and its string value match once", map[string]any{"light.a": "light.a"}, exact("light.a"), []string{"/light.a"}},
+		{"key and a nested value", map[string]any{"light.a": map[string]any{"via": "light.a"}}, exact("light.a"), []string{"/light.a", "/light.a/via"}},
+		{"substring of a key", apply(map[string]any{"light.kitchen_2": "on"}), contains("kitchen"), []string{"/data/entities/light.kitchen_2"}},
+		{"longer ID is not a whole match", apply(map[string]any{"light.a_2": "on"}), func(s string) bool { return entityIDOccursIn(s, "light.a") }, nil},
+		{"structural keys are not matched", map[string]any{"target": map[string]any{"entity_id": "light.a"}}, contains("target"), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := collectMatchPaths(tt.node, "", tt.match)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("collectMatchPaths() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestScanDashboardConfig_CommaSeparatedEntityID(t *testing.T) {
 	t.Parallel()
 
