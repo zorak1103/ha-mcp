@@ -842,10 +842,9 @@ func (h *ScriptHandlers) handleExecute(ctx context.Context, client homeassistant
 		attrEntityID: entityID,
 	}
 
-	if variables, ok := args["variables"].(map[string]any); ok {
-		for k, v := range variables {
-			data[k] = v
-		}
+	// script.turn_on reads script variables only from its "variables" key.
+	if variables, ok := args["variables"].(map[string]any); ok && len(variables) > 0 {
+		data["variables"] = variables
 	}
 
 	if _, err := client.CallService(ctx, "script", "turn_on", data); err != nil {

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -159,6 +160,7 @@ func TestScriptHandlers_ManageScript_Execute(t *testing.T) {
 		name           string
 		args           map[string]any
 		callServiceErr error
+		wantData       map[string]any // service data; nil = CallService must not be reached
 		wantError      bool
 		wantContains   string
 	}{
@@ -168,6 +170,7 @@ func TestScriptHandlers_ManageScript_Execute(t *testing.T) {
 				"action":    "execute",
 				"script_id": "morning_routine",
 			},
+			wantData:     map[string]any{"entity_id": "script.morning_routine"},
 			wantError:    false,
 			wantContains: "executed successfully",
 		},
@@ -181,6 +184,35 @@ func TestScriptHandlers_ManageScript_Execute(t *testing.T) {
 					"color":      "warm",
 				},
 			},
+			wantData: map[string]any{
+				"entity_id": "script.morning_routine",
+				"variables": map[string]any{"brightness": 100, "color": "warm"},
+			},
+			wantError:    false,
+			wantContains: "executed successfully",
+		},
+		{
+			name: "variable named entity_id does not replace the target script",
+			args: map[string]any{
+				"action":    "execute",
+				"script_id": "morning_routine",
+				"variables": map[string]any{"entity_id": "light.kitchen"},
+			},
+			wantData: map[string]any{
+				"entity_id": "script.morning_routine",
+				"variables": map[string]any{"entity_id": "light.kitchen"},
+			},
+			wantError:    false,
+			wantContains: "executed successfully",
+		},
+		{
+			name: "empty variables are left out",
+			args: map[string]any{
+				"action":    "execute",
+				"script_id": "morning_routine",
+				"variables": map[string]any{},
+			},
+			wantData:     map[string]any{"entity_id": "script.morning_routine"},
 			wantError:    false,
 			wantContains: "executed successfully",
 		},
@@ -208,6 +240,7 @@ func TestScriptHandlers_ManageScript_Execute(t *testing.T) {
 				"script_id": "morning_routine",
 			},
 			callServiceErr: errors.New("execution failed"),
+			wantData:       map[string]any{"entity_id": "script.morning_routine"},
 			wantError:      true,
 			wantContains:   "Error executing script",
 		},
@@ -217,8 +250,10 @@ func TestScriptHandlers_ManageScript_Execute(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			var gotData map[string]any
 			client := &mockScriptClient{
-				callServiceFn: func(_ context.Context, domain, service string, _ map[string]any) ([]homeassistant.Entity, error) {
+				callServiceFn: func(_ context.Context, domain, service string, data map[string]any) ([]homeassistant.Entity, error) {
+					gotData = data
 					if domain != "script" {
 						t.Errorf("wrong domain: %s", domain)
 					}
@@ -235,6 +270,10 @@ func TestScriptHandlers_ManageScript_Execute(t *testing.T) {
 			if err != nil {
 				t.Errorf("handleManageScript() returned error: %v", err)
 				return
+			}
+
+			if !reflect.DeepEqual(gotData, tt.wantData) {
+				t.Errorf("CallService data = %v, want %v", gotData, tt.wantData)
 			}
 
 			if result.IsError != tt.wantError {
