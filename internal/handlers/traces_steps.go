@@ -58,7 +58,10 @@ const (
 	traceKeyTplErrors  = "template_errors"
 )
 
-const traceDisabledText = "disabled, skipped"
+const (
+	traceDisabledText = "disabled, skipped"
+	traceEmptyText    = "\"\"" // an empty string value
+)
 
 // traceStepLists are the path segments followed by the index of a script step.
 var traceStepLists = []string{
@@ -158,32 +161,51 @@ func traceSegmentRank(seg string) int {
 }
 
 // formatTraceSteps renders the executed path of a trace/get response as a "Steps:" section with one
-// line per recorded element, or "" when nothing is recorded.
-func formatTraceSteps(response map[string]any) string {
+// line per recorded element, skipping the first offset elements. It returns "" when nothing is
+// recorded and no offset is given.
+//
+// offset counts elements in execution order, so late errors printed ahead of their place do not
+// move the offset the next call continues with.
+func formatTraceSteps(response map[string]any, offset int) string {
 	trace, _ := response["trace"].(map[string]any)
 	elements := collectTraceElements(trace)
-	if len(elements) == 0 {
+	total := len(elements)
+	switch {
+	case total == 0 && offset == 0:
 		return ""
+	case offset >= total:
+		return fmt.Sprintf("Steps:\nNo steps at offset=%d: this run has %d recorded step(s).", offset, total)
 	}
 
 	r := &traceStepRenderer{
 		config:  traceConfigNode{kind: traceNodeRoot, value: response["config"]},
 		stopped: getMapString(response, "state", "") == "stopped",
 		byPath:  make(map[string][]traceElement),
-		printed: make(map[string]bool),
+		printed: make(map[string]int),
 	}
 	for _, el := range elements {
 		r.byPath[el.path] = append(r.byPath[el.path], el)
 	}
 
+	end := min(total, offset+maxTraceStepLines)
+	late := lateTraceErrors(elements[end:])
+	if len(late) == total-end {
+		end, late = total, nil // everything after the cap is printed anyway
+	}
 	lines := []string{"Steps:"}
-	shown := elements[:min(len(elements), maxTraceStepLines)]
-	for _, el := range shown {
+	if offset > 0 {
+		lines = append(lines, fmt.Sprintf("(steps %d-%d of %d, offset=%d)", offset+1, end, total, offset))
+	}
+	for _, el := range elements[offset:end] {
 		lines = append(lines, r.line(el))
 	}
-	if rest := elements[len(shown):]; len(rest) > 0 {
-		late := lateTraceErrors(rest)
-		lines = append(lines, omittedTraceStepsLine(rest, late))
+	if end < total {
+		next := fmt.Sprintf("offset=%d", end)
+		if runID := getMapString(response, "run_id", ""); runID != "" {
+			// Without run_id the next call could select a newer run.
+			next = "run_id=" + traceOneLine(runID) + " " + next
+		}
+		lines = append(lines, omittedTraceStepsLine(elements[end:], late, next))
 		for _, el := range late {
 			lines = append(lines, r.line(el))
 		}
@@ -210,7 +232,9 @@ func lateTraceErrors(rest []traceElement) []traceElement {
 	return late
 }
 
-func omittedTraceStepsLine(rest, late []traceElement) string {
+// omittedTraceStepsLine says how many elements of rest are not printed and how to get them: next
+// holds the arguments of the call that continues there.
+func omittedTraceStepsLine(rest, late []traceElement, next string) string {
 	failed := 0
 	for _, el := range rest {
 		if el.data[traceKeyError] != nil || el.data[traceKeyTplErrors] != nil {
@@ -221,7 +245,7 @@ func omittedTraceStepsLine(rest, late []traceElement) string {
 	if hidden := failed - len(late); hidden > 0 {
 		text += fmt.Sprintf(" (%d with an error)", hidden)
 	}
-	text += "; use format=json for all of them"
+	text += "; continue with " + next
 	if len(late) > 0 {
 		text += ". Later steps with an error:"
 	}
@@ -233,20 +257,21 @@ type traceStepRenderer struct {
 	config  traceConfigNode
 	stopped bool
 	byPath  map[string][]traceElement
-	printed map[string]bool
-	open    []string // paths of the line above and the lines it hangs under
+	printed map[string]int // per path the index of the last printed element, plus one
+	open    []string       // paths of the line above and the lines it hangs under
 }
 
 // place returns the indentation and the path text for the next line. The path is relative to its
-// nearest printed ancestor while that ancestor is the line this one visibly hangs under; when lines
-// of another branch came in between (parallel), the full path is printed.
+// nearest printed ancestor while that ancestor is the line this one visibly hangs under. The full path
+// is printed when lines of another branch came in between (parallel) or when the ancestor's element
+// of this loop iteration is not printed.
 func (r *traceStepRenderer) place(el traceElement) (indent, pathText string) {
 	for len(r.open) > 0 && !strings.HasPrefix(el.path, r.open[len(r.open)-1]+"/") {
 		r.open = r.open[:len(r.open)-1]
 	}
 	depth, nearest := 0, ""
 	for i := 1; i < len(el.segs); i++ {
-		if ancestor := strings.Join(el.segs[:i], "/"); r.printed[ancestor] {
+		if ancestor := strings.Join(el.segs[:i], "/"); r.parentPrinted(ancestor, el) {
 			depth++
 			nearest = ancestor
 		}
@@ -256,8 +281,22 @@ func (r *traceStepRenderer) place(el traceElement) (indent, pathText string) {
 		pathText = strings.TrimPrefix(el.path, nearest+"/")
 	}
 	r.open = append(r.open, el.path)
-	r.printed[el.path] = true
+	r.printed[el.path] = el.index + 1
 	return strings.Repeat("  ", depth), traceOneLine(pathText)
+}
+
+// parentPrinted reports whether the ancestor element that el was recorded under, the last one of
+// that path before el, is the last printed one of its path.
+func (r *traceStepRenderer) parentPrinted(ancestor string, el traceElement) bool {
+	if r.printed[ancestor] == 0 {
+		return false
+	}
+	for _, candidate := range slices.Backward(r.byPath[ancestor]) {
+		if compareTraceElements(candidate, el) < 0 {
+			return r.printed[ancestor] == candidate.index+1
+		}
+	}
+	return false
 }
 
 func (r *traceStepRenderer) line(el traceElement) string {
@@ -448,35 +487,71 @@ func traceConditionText(in traceResultInput) string {
 	return text
 }
 
+// traceServiceTargets are the keys that name what a service call acts on; HA accepts them in target
+// and in service_data.
+var traceServiceTargets = []string{attrEntityID, "device_id", "area_id", "floor_id", "label_id"}
+
+// traceServiceText renders a service call: its name, the merged target ids and the other service
+// data. Whatever else params holds stays in rest.
 func traceServiceText(in traceResultInput) string {
-	call, _ := in.rest["params"].(map[string]any)
-	domain, service := getMapString(call, "domain", ""), getMapString(call, "service", "")
+	recorded, _ := in.rest["params"].(map[string]any)
+	domain, service := getMapString(recorded, "domain", ""), getMapString(recorded, "service", "")
 	if domain == "" || service == "" {
 		return ""
 	}
-	delete(in.rest, "params")
 	delete(in.rest, "running_script")
+	call := maps.Clone(recorded)
+	delete(call, "domain")
+	delete(call, "service")
+
+	ids := make(map[string][]string)
+	target := takeTraceTargets(call, "target", ids)
+	data := takeTraceTargets(call, "service_data", ids)
+	if len(target) > 0 {
+		call["target"] = target
+	}
+	delete(in.rest, "params")
+	if len(call) > 0 {
+		in.rest["params"] = call
+	}
 
 	var targets []string
-	for _, key := range []string{attrEntityID, "device_id", "area_id", "floor_id", "label_id"} {
-		var ids []string
-		for _, source := range []string{"target", "service_data"} {
-			data, _ := call[source].(map[string]any)
-			for _, id := range traceConfigList(data[key]) {
-				if text := traceValueText(id, maxTraceValueRunes); !slices.Contains(ids, text) {
-					ids = append(ids, text)
-				}
-			}
-		}
-		if len(ids) > 0 {
-			targets = append(targets, key+"="+formatter.TruncateRunes(strings.Join(ids, ", "), maxTraceResultRunes))
+	for _, key := range traceServiceTargets {
+		if len(ids[key]) > 0 {
+			targets = append(targets, key+"="+formatter.TruncateRunes(strings.Join(ids[key], ", "), maxTraceResultRunes))
 		}
 	}
 	text := traceOneLine(domain + "." + service)
 	if len(targets) > 0 {
 		text += " (" + strings.Join(targets, "; ") + ")"
 	}
+	if len(data) > 0 {
+		text += " " + traceValueText(data, maxTraceResultRunes)
+	}
 	return text
+}
+
+// takeTraceTargets removes the map call[source] from call, adds its target ids to ids without
+// duplicates and returns its other entries. A value that is not a map stays in call.
+func takeTraceTargets(call map[string]any, source string, ids map[string][]string) map[string]any {
+	raw, isMap := call[source].(map[string]any)
+	if !isMap {
+		if call[source] == nil {
+			delete(call, source)
+		}
+		return nil
+	}
+	delete(call, source)
+	others := maps.Clone(raw)
+	for _, key := range traceServiceTargets {
+		for _, id := range traceConfigList(raw[key]) {
+			if text := traceValueText(id, maxTraceValueRunes); !slices.Contains(ids[key], text) {
+				ids[key] = append(ids[key], text)
+			}
+		}
+		delete(others, key)
+	}
+	return others
 }
 
 func traceDelayText(in traceResultInput) string {
@@ -534,7 +609,11 @@ func traceStopText(in traceResultInput) string {
 	if !ok {
 		return ""
 	}
-	text := in.name(traceKeyStop) + "\"" + traceValueText(reason, maxTraceErrorRunes) + "\""
+	text := traceValueText(reason, maxTraceErrorRunes)
+	if text != traceEmptyText {
+		text = "\"" + text + "\""
+	}
+	text = in.name(traceKeyStop) + text
 	if in.rest[traceKeyError] == true {
 		text += " (error)"
 	}
@@ -622,7 +701,7 @@ func traceValueText(v any, maxRunes int) string {
 	text, isString := v.(string)
 	if isString {
 		if text = traceOneLine(text); text == "" {
-			return "\"\""
+			return traceEmptyText
 		}
 		return formatter.TruncateRunes(text, maxRunes)
 	}

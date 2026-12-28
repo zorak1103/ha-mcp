@@ -39,7 +39,7 @@ Then fetch the most recent trace:
 { "tool": "manage_trace", "action": "get", "domain": "automation", "run_id": "<id from list>", "entity_id": "automation.my_auto" }
 ```
 
-The `Steps:` section lists what ran, in order: the branch each `if`/`choose` took, every condition result with the compared state (`state=off, wanted_state=on`), changed variables, called services, and errors at the step that raised them. With `format=json`, pass `include_config=false` to leave out the automation config.
+The `Steps:` section lists what ran, in order: the branch each `if`/`choose` took, every condition result with the compared state (`state=off, wanted_state=on`), changed variables, called services, and errors at the step that raised them. A call shows 100 steps; for a longer run, repeat it with the `run_id` and `offset` the output names. With `format=json`, pass `include_config=false` to leave out the automation config.
 
 ## Step 4: Validate any templates
 

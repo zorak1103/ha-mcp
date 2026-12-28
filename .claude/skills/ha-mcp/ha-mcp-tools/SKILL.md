@@ -51,7 +51,7 @@ description: "Use when choosing which ha-mcp tool or action to call. Examples: \
 | Install / uninstall a HACS add-on                    | `manage_hacs` action=download/uninstall (HA < 2026.11)                 |
 | View automation / script execution trace             | `manage_trace` action=list/get, list automation_id=&lt;id&gt;          |
 | Read an automation's newest trace in one call        | `manage_trace` action=get automation_id=&lt;id&gt; (run_id optional)   |
-| See what a run did step by step (branches, errors)   | `manage_trace` action=get (json: include_config=false drops config)    |
+| See what a run did step by step (branches, errors)   | `manage_trace` action=get (long run: continue with offset)             |
 | Import a blueprint                                   | `manage_blueprint` action=import                                       |
 | Check for HA / add-on updates                        | `manage_update` action=list (pending_only=true)                        |
 | Manage todo list items                               | `manage_todo`                                                          |

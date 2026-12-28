@@ -41,7 +41,7 @@ func RegisterTraceTools(registry *mcp.Registry) {
 
 	registry.RegisterTool(mcp.Tool{
 		Name:        "manage_trace",
-		Description: "View automation and script execution traces. Supports list (traces of a domain, or of one automation/script via automation_id or entity_id), get (one run's executed steps in order: branch taken, condition results with the reason, changed variables, called services, errors at their step; pass automation_id or entity_id; run_id defaults to the newest run), and debug (consolidated automation debug report for automation_id or entity_id 'automation.<id>': config, latest trace, trigger entity states, and logbook).",
+		Description: "View automation and script execution traces. Supports list (traces of a domain, or of one automation/script via automation_id or entity_id), get (one run's executed steps in order: branch taken, condition results with the reason, changed variables, called services, errors at their step; offset pages through a long run; pass automation_id or entity_id; run_id defaults to the newest run), and debug (consolidated automation debug report for automation_id or entity_id 'automation.<id>': config, latest trace, trigger entity states, and logbook).",
 		InputSchema: mcp.JSONSchema{
 			Type: "object",
 			Properties: map[string]mcp.JSONSchema{
@@ -74,6 +74,12 @@ func RegisterTraceTools(registry *mcp.Registry) {
 				"include_config": {
 					Type:        "boolean",
 					Description: "For 'get' with format=json: false leaves out the automation/script config stored in the trace, which is often the largest part. Default: true. No effect on natural format, which never prints the config.",
+				},
+				"offset": {
+					Type: "integer",
+					Description: fmt.Sprintf("For 'get' in natural format: number of recorded steps to skip in the Steps section, which shows %d steps per call. "+
+						"When steps are left out, the output names the run_id and offset to continue with. A run that is still executing may record more steps between calls. Default: 0. "+
+						"No effect on format=json, which always holds every step, unless a too large JSON answer is returned as natural.", maxTraceStepLines),
 				},
 				"format": formatParamSchema(""),
 				"wait": {
@@ -128,6 +134,7 @@ var traceArgActions = map[string][]string{
 	"wait":   {traceActionList},
 
 	"include_config": {traceActionGet},
+	"offset":         {traceActionGet},
 }
 
 // validateTraceEntityID checks an entity_id intended for a trace lookup: it must be
@@ -438,7 +445,7 @@ func (h *TraceHandlers) handleGetTrace(ctx context.Context, client homeassistant
 		return errorResult(runIDErr), nil
 	}
 
-	includeConfig, err := parseIncludeConfig(args)
+	view, err := parseTraceView(args)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -486,11 +493,11 @@ func (h *TraceHandlers) handleGetTrace(ctx context.Context, client homeassistant
 	}
 
 	if format == formatJSON {
-		return formatTraceGetJSON(response, selectedRunID, warning, includeConfig)
+		return formatTraceGetJSON(response, selectedRunID, warning, view.includeConfig)
 	}
 
 	// Natural format
-	natural := h.formatTraceNatural(response)
+	natural := h.formatTraceNatural(response, view.stepOffset)
 	if selectedRunID != "" {
 		natural = fmt.Sprintf("Run ID: %s (latest)\n\n%s", selectedRunID, natural)
 	}
@@ -535,12 +542,25 @@ func latestTraceRunID(ctx context.Context, client homeassistant.Client, domain, 
 	return "", successResult(string(jsonData))
 }
 
-// parseIncludeConfig reads get's include_config argument, which defaults to true.
-func parseIncludeConfig(args map[string]any) (bool, error) {
-	if isAbsentArg(args["include_config"]) {
-		return true, nil
+// traceView holds the arguments that choose which part of a trace get shows.
+type traceView struct {
+	includeConfig bool // json only
+	stepOffset    int  // natural only
+}
+
+// parseTraceView reads get's include_config (default true) and offset (default 0) strictly.
+func parseTraceView(args map[string]any) (traceView, error) {
+	view := traceView{includeConfig: true}
+	var err error
+	if !isAbsentArg(args["include_config"]) {
+		if view.includeConfig, err = parseBoolArg(args, "include_config"); err != nil {
+			return view, err
+		}
 	}
-	return parseBoolArg(args, "include_config")
+	if !isAbsentArg(args["offset"]) {
+		view.stepOffset, err = nonNegativeIntArg("offset", args)
+	}
+	return view, err
 }
 
 // withoutTraceConfig returns a trace/get response without its config, leaving the response itself
@@ -626,8 +646,9 @@ func (h *TraceHandlers) formatTracesNatural(traces []any, warning string) string
 	return strings.Join(parts, "\n")
 }
 
-// formatTraceNatural formats a single trace in natural language.
-func (h *TraceHandlers) formatTraceNatural(response any) string {
+// formatTraceNatural formats a single trace in natural language, leaving out the first stepOffset
+// recorded steps of its "Steps:" section.
+func (h *TraceHandlers) formatTraceNatural(response any, stepOffset int) string {
 	traceMap, ok := response.(map[string]any)
 	if !ok {
 		return "Invalid trace data."
@@ -673,7 +694,7 @@ func (h *TraceHandlers) formatTraceNatural(response any) string {
 	if errText := getMapString(traceMap, "error", ""); errText != "" {
 		parts = append(parts, fmt.Sprintf("\nError: %s", errText))
 	}
-	if steps := formatTraceSteps(traceMap); steps != "" {
+	if steps := formatTraceSteps(traceMap, stepOffset); steps != "" {
 		parts = append(parts, "\n"+steps)
 	}
 

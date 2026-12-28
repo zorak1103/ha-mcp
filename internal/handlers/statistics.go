@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -407,36 +406,11 @@ func parseStatisticIDsStrict(args map[string]any) (valid, unrecognized []string,
 	return valid, unrecognized, nil
 }
 
-// validateLimitArg rejects a limit argument that isn't a finite, in-range,
-// non-negative integer. Accepts both float64 (the normal JSON-RPC decoding)
-// and int (a caller reaching the handler without a JSON round-trip, e.g. the
-// integration test suite's CallTool). A value that is finite and integral
-// but outside int range (e.g. 1e19) must still be rejected here: converting
-// an out-of-range float to int is implementation-defined and can produce a
-// negative result, which would silently defeat every limit/offset guard
-// downstream and restore the unbounded output this validation exists to
-// prevent (issue C2).
+// validateLimitArg rejects a limit argument that isn't a non-negative integer
+// (see nonNegativeIntArg), which ParsePaginationParams would silently coerce.
 func validateLimitArg(args map[string]any) error {
-	raw, ok := args["limit"]
-	if !ok {
-		return nil
-	}
-	var limitF float64
-	switch v := raw.(type) {
-	case float64:
-		limitF = v
-	case int:
-		limitF = float64(v)
-	default:
-		return fmt.Errorf("invalid limit %v: must be a non-negative integer", raw)
-	}
-	if math.IsNaN(limitF) || math.IsInf(limitF, 0) || limitF < 0 || limitF != math.Trunc(limitF) {
-		return fmt.Errorf("invalid limit %v: must be a non-negative integer", raw)
-	}
-	if limitF > math.MaxInt32 {
-		return fmt.Errorf("invalid limit %v: must not exceed %d", raw, math.MaxInt32)
-	}
-	return nil
+	_, err := nonNegativeIntArg("limit", args)
+	return err
 }
 
 // buildStatisticListPaginationParams parses cursor/limit/offset for

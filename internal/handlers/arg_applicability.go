@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -40,6 +41,37 @@ func stringArgValue(name string, v any) (value, errMsg string) {
 		return "", fmt.Sprintf("%s must be a string, got %T", name, v)
 	}
 	return s, ""
+}
+
+// nonNegativeIntArg is the strict reader for an integer argument such as a
+// limit or an offset; a missing key yields 0. It accepts both float64 (the
+// normal JSON-RPC decoding) and int (a caller reaching the handler without a
+// JSON round-trip, e.g. the integration test suite's CallTool). A value that
+// is finite and integral but outside int range (e.g. 1e19) must be rejected
+// too: converting an out-of-range float to int is implementation-defined and
+// can produce a negative result, which would silently defeat every
+// limit/offset guard downstream.
+func nonNegativeIntArg(name string, args map[string]any) (int, error) {
+	raw, ok := args[name]
+	if !ok {
+		return 0, nil
+	}
+	var f float64
+	switch v := raw.(type) {
+	case float64:
+		f = v
+	case int:
+		f = float64(v)
+	default:
+		return 0, fmt.Errorf("invalid %s %v: must be a non-negative integer", name, raw)
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f != math.Trunc(f) {
+		return 0, fmt.Errorf("invalid %s %v: must be a non-negative integer", name, raw)
+	}
+	if f > math.MaxInt32 {
+		return 0, fmt.Errorf("invalid %s %v: must not exceed %d", name, raw, math.MaxInt32)
+	}
+	return int(f), nil
 }
 
 // stringFilterField names one string filter argument and where its value goes.

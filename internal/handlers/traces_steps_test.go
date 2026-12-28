@@ -5,13 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
+	"github.com/zorak1103/ha-mcp/internal/logging"
+	"github.com/zorak1103/ha-mcp/internal/mcp"
 )
 
 // traceAt returns the timestamp Home Assistant would record ms milliseconds into a test run.
@@ -55,7 +61,7 @@ func stoppedTrace(t *testing.T, trace, config map[string]any) map[string]any {
 
 // renderedSteps returns the lines below "Steps:" in the natural output, nil without that section.
 func renderedSteps(response map[string]any) []string {
-	_, steps, found := strings.Cut(NewTraceHandlers().formatTraceNatural(response), "\n\nSteps:\n")
+	_, steps, found := strings.Cut(NewTraceHandlers().formatTraceNatural(response, 0), "\n\nSteps:\n")
 	if !found {
 		return nil
 	}
@@ -66,7 +72,7 @@ func assertSteps(t *testing.T, response map[string]any, want []string) {
 	t.Helper()
 	if got := renderedSteps(response); !reflect.DeepEqual(got, want) {
 		t.Errorf("steps =\n%s\nwant\n%s\nfull output:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"),
-			NewTraceHandlers().formatTraceNatural(response))
+			NewTraceHandlers().formatTraceNatural(response, 0))
 	}
 }
 
@@ -317,7 +323,28 @@ func TestFormatTraceSteps_Element(t *testing.T) {
 				"service_data": map[string]any{"entity_id": "light.a", "brightness": 5},
 				"target":       map[string]any{"entity_id": []any{"light.a", "light.b"}, "area_id": []any{"kitchen"}},
 			}}),
-			want: "action/0 service → light.turn_on (entity_id=light.a, light.b; area_id=kitchen)",
+			want: "action/0 service → light.turn_on (entity_id=light.a, light.b; area_id=kitchen) {\"brightness\":5}",
+		},
+		{
+			name: "service data is sorted and bounded",
+			step: map[string]any{"action": "x.y"},
+			extra: traceResult(map[string]any{"params": map[string]any{"domain": "x", "service": "y",
+				"service_data": map[string]any{"b": strings.Repeat("ö", 300), "a": 1}, "target": map[string]any{}}}),
+			want: "action/0 service → x.y {\"a\":1,\"b\":\"" + strings.Repeat("ö", 200-len(`{"a":1,"b":"`)) + "...",
+		},
+		{
+			name: "other call parameters stay visible",
+			step: map[string]any{"action": "x.y"},
+			extra: traceResult(map[string]any{"params": map[string]any{"domain": "x", "service": "y",
+				"service_data": "odd", "target": map[string]any{"entity_id": "x.a", "other": 1}, "return_response": true}}),
+			want: "action/0 service → x.y (entity_id=x.a), " +
+				"{\"params\":{\"return_response\":true,\"service_data\":\"odd\",\"target\":{\"other\":1}}}",
+		},
+		{
+			name:  "stop without a reason",
+			step:  map[string]any{"stop": ""},
+			extra: traceResult(map[string]any{"stop": "", "error": false}),
+			want:  "action/0 stop → \"\"",
 		},
 		{
 			name:  "service without config",
@@ -676,12 +703,12 @@ func TestFormatTraceSteps_Cap(t *testing.T) {
 		{"exactly at the cap", build(100), 100, []string{"action/99"}},
 		{
 			"beyond the cap", build(103), 101,
-			[]string{"action/99", "... 3 more step(s) left out; use format=json for all of them"},
+			[]string{"action/99", "... 3 more step(s) left out; continue with offset=100"},
 		},
 		{
 			"error beyond the cap", build(103, 101), 102,
 			[]string{
-				"... 2 more step(s) left out; use format=json for all of them. Later steps with an error:",
+				"... 2 more step(s) left out; continue with offset=100. Later steps with an error:",
 				"action/101 | ERROR: boom",
 			},
 		},
@@ -703,8 +730,291 @@ func TestFormatTraceSteps_Cap(t *testing.T) {
 		})
 	}
 	bounded := strings.Join(renderedSteps(stoppedTrace(t, build(150, manyErrors...), nil)), "\n")
-	if want := "... 30 more step(s) left out (30 with an error); use format=json for all of them."; !strings.Contains(bounded, want) {
+	if want := "... 30 more step(s) left out (30 with an error); continue with offset=100."; !strings.Contains(bounded, want) {
 		t.Errorf("output lacks %q:\n%s", want, bounded)
+	}
+}
+
+// traceGetClient answers trace/get with response and every registry lookup with a unique id.
+func traceGetClient(response any) *UniversalMockClient {
+	return &UniversalMockClient{
+		GetEntityRegistryEntryFn: func(_ context.Context, id string) (*homeassistant.EntityRegistryEntry, error) {
+			return &homeassistant.EntityRegistryEntry{EntityID: id, UniqueID: "1"}, nil
+		},
+		SendHACSCommandFn: func(_ context.Context, cmd string, _ map[string]any) (any, error) {
+			if cmd != "trace/get" {
+				return nil, fmt.Errorf("wrong command: %s", cmd)
+			}
+			return response, nil
+		},
+	}
+}
+
+// getTraceText calls manage_trace get for run r1 with the additional args and returns its text.
+func getTraceText(t *testing.T, response any, extra map[string]any) string {
+	t.Helper()
+	args := map[string]any{"action": "get", "entity_id": "automation.x", "run_id": "r1"}
+	maps.Copy(args, extra)
+	result, err := NewTraceHandlers().HandleManageTrace(context.Background(), traceGetClient(response), args)
+	if err != nil || result.IsError {
+		t.Fatalf("get failed: err=%v result=%+v", err, result)
+	}
+	return result.Content[0].Text
+}
+
+// stepLines returns the lines below "Steps:".
+func stepLines(t *testing.T, text string) []string {
+	t.Helper()
+	_, steps, found := strings.Cut(text, "\n\nSteps:\n")
+	if !found {
+		t.Fatalf("no steps in:\n%s", text)
+	}
+	return strings.Split(steps, "\n")
+}
+
+var traceContinueHint = regexp.MustCompile(`left out.*; continue with run_id=r1 offset=(\d+)`)
+
+// flatTrace builds a run of total steps action/0.. of which those in errorAt failed.
+func flatTrace(t *testing.T, total int, errorAt ...int) map[string]any {
+	t.Helper()
+	trace := map[string]any{}
+	for i := range total {
+		var extra map[string]any
+		if slices.Contains(errorAt, i) {
+			extra = map[string]any{"error": "boom"}
+		}
+		trace[fmt.Sprintf("action/%d", i)] = []any{traceEl(i, extra)}
+	}
+	response := stoppedTrace(t, trace, nil)
+	response["run_id"] = "r1"
+	return response
+}
+
+// TestManageTrace_Get_OffsetReachesEveryStep follows the printed hints from the first page on. Late
+// errors printed ahead of their page must not make a step unreachable.
+func TestManageTrace_Get_OffsetReachesEveryStep(t *testing.T) {
+	t.Parallel()
+
+	const total = 350
+	response := flatTrace(t, total, 101, 102, 230, 349)
+	var got []string
+	args := map[string]any{}
+	for page := 0; ; page++ {
+		if page > 5 {
+			t.Fatal("the hints do not end")
+		}
+		text := getTraceText(t, response, args)
+		if !strings.HasPrefix(text, "Trace Execution Path:\n\nState: stopped") {
+			t.Errorf("header lines missing:\n%s", text)
+		}
+		if again := getTraceText(t, response, args); again != text {
+			t.Error("the same call gave a different order")
+		}
+		match := traceContinueHint.FindStringSubmatch(text)
+		for _, line := range stepLines(t, text) {
+			if strings.HasPrefix(line, "... ") {
+				break // the lines below it are later errors
+			}
+			if strings.HasPrefix(line, "action/") {
+				got = append(got, strings.Fields(line)[0])
+			}
+		}
+		if match == nil {
+			break
+		}
+		next, err := strconv.Atoi(match[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		args["offset"] = float64(next)
+	}
+
+	want := make([]string, total)
+	for i := range want {
+		want[i] = fmt.Sprintf("action/%d", i)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("steps read by following the hints = %v", got)
+	}
+}
+
+func TestManageTrace_Get_Offset(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		response  map[string]any
+		offset    any
+		wantFirst []string
+		wantTail  []string
+	}{
+		{
+			"middle page", flatTrace(t, 250, 240), 100.0,
+			[]string{"(steps 101-200 of 250, offset=100)", "action/100"},
+			[]string{
+				"action/199",
+				"... 49 more step(s) left out; continue with run_id=r1 offset=200. Later steps with an error:",
+				"action/240 | ERROR: boom",
+			},
+		},
+		{
+			"last page", flatTrace(t, 250), 200,
+			[]string{"(steps 201-250 of 250, offset=200)", "action/200"}, []string{"action/249"},
+		},
+		{"zero is the first page", flatTrace(t, 2), 0.0, []string{"action/0"}, []string{"action/1"}},
+		{
+			"past the end", flatTrace(t, 250), 250.0,
+			[]string{"No steps at offset=250: this run has 250 recorded step(s)."}, nil,
+		},
+		{
+			"nothing recorded", flatTrace(t, 0), 1.0,
+			[]string{"No steps at offset=1: this run has 0 recorded step(s)."}, nil,
+		},
+		{
+			"only errors remain, so nothing is left out", flatTrace(t, 102, 100, 101), 0.0,
+			[]string{"action/0"}, []string{"action/99", "action/100 | ERROR: boom", "action/101 | ERROR: boom"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			lines := stepLines(t, getTraceText(t, tt.response, map[string]any{"offset": tt.offset}))
+			if len(lines) < len(tt.wantFirst) || !slices.Equal(lines[:len(tt.wantFirst)], tt.wantFirst) {
+				t.Errorf("lines = %q, want them to start with %q", lines, tt.wantFirst)
+			}
+			if len(lines) < len(tt.wantTail) || !slices.Equal(lines[len(lines)-len(tt.wantTail):], tt.wantTail) {
+				t.Errorf("lines = %q, want them to end with %q", lines, tt.wantTail)
+			}
+		})
+	}
+}
+
+// TestManageTrace_Get_OffsetContext pins that a line keeps its meaning when the elements it relates
+// to are not printed on the same page.
+func TestManageTrace_Get_OffsetContext(t *testing.T) {
+	t.Parallel()
+
+	const loop = "action/500/repeat/sequence/0"
+	trace := map[string]any{
+		loop: []any{traceEl(99, nil), traceEl(300, nil), traceEl(302, nil)},
+		loop + "/if": []any{
+			traceEl(100, traceResult(map[string]any{"result": false})),
+			traceEl(301, traceResult(map[string]any{"result": false})),
+			traceEl(303, map[string]any{"error": "boom"}),
+		},
+	}
+	for i := range 99 {
+		trace[fmt.Sprintf("action/%d", i)] = []any{traceEl(i, nil)}
+	}
+	for i := 101; i < 300; i++ {
+		trace[fmt.Sprintf("action/%d", i)] = []any{traceEl(i, nil)}
+	}
+	response := stoppedTrace(t, trace, map[string]any{"actions": func() []any {
+		steps := make([]any, 501)
+		steps[500] = map[string]any{"repeat": map[string]any{
+			"sequence": map[string]any{"if": "{{ x }}", "then": []any{}}}}
+		return steps
+	}()})
+
+	// Page 1 prints iteration 1 of the if step; the late error belongs to iteration 3.
+	first := stepLines(t, getTraceText(t, response, nil))
+	if want := loop + " if (1/3) → no branch taken"; first[99] != want {
+		t.Errorf("line 100 = %q, want %q", first[99], want)
+	}
+	if want := loop + "/if (3/3) | ERROR: boom"; first[len(first)-1] != want {
+		t.Errorf("late error = %q, want the full path %q", first[len(first)-1], want)
+	}
+
+	second := stepLines(t, getTraceText(t, response, map[string]any{"offset": 100.0}))
+	if want := loop + "/if (1/3) → false"; second[1] != want {
+		t.Errorf("first step of page 2 = %q, want %q", second[1], want)
+	}
+
+	last := stepLines(t, getTraceText(t, response, map[string]any{"offset": 300.0}))
+	want := []string{
+		"(steps 301-304 of 304, offset=300)",
+		loop + " if (2/3) → no branch taken", "  if (2/3) → false",
+		loop + " if (3/3)", "  if (3/3) | ERROR: boom",
+	}
+	if !slices.Equal(last, want) {
+		t.Errorf("last page = %q, want %q", last, want)
+	}
+}
+
+func TestManageTrace_Get_OffsetArgument(t *testing.T) {
+	t.Parallel()
+
+	response := flatTrace(t, 3)
+	if with, without := getTraceText(t, response, map[string]any{"format": "json", "offset": 2.0}),
+		getTraceText(t, response, map[string]any{"format": "json"}); with != without {
+		t.Errorf("json must ignore offset: %s", with)
+	}
+	if lines := stepLines(t, getTraceText(t, response, map[string]any{"offset": nil})); len(lines) != 3 {
+		t.Errorf("null offset = %q, want all steps", lines)
+	}
+
+	for _, tt := range []struct {
+		action  string
+		offset  any
+		wantErr string
+	}{
+		{"get", -1.0, "invalid offset -1: must be a non-negative integer"},
+		{"get", 1.5, "invalid offset 1.5: must be a non-negative integer"},
+		{"get", "5", "invalid offset 5: must be a non-negative integer"},
+		{"get", 1e19, "must not exceed"},
+		{"list", 5.0, "offset (only for action=get)"},
+		{"debug", 0.0, "offset (only for action=get)"},
+	} {
+		client := &UniversalMockClient{SendHACSCommandFn: func(_ context.Context, cmd string, _ map[string]any) (any, error) {
+			t.Errorf("unexpected %s call", cmd)
+			return nil, nil
+		}}
+		result, err := NewTraceHandlers().HandleManageTrace(context.Background(), client,
+			map[string]any{"action": tt.action, "entity_id": "automation.x", "run_id": nil, "offset": tt.offset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := result.Content[0].Text; !result.IsError || !strings.Contains(text, tt.wantErr) {
+			t.Errorf("%s offset=%v: IsError=%v text=%q, want error %q", tt.action, tt.offset, result.IsError, text, tt.wantErr)
+		}
+	}
+}
+
+// TestManageTrace_Get_OffsetThroughServer follows the printed hint with format=json under the
+// server's default size limit, which answers with the natural format instead.
+func TestManageTrace_Get_OffsetThroughServer(t *testing.T) {
+	t.Parallel()
+
+	registry := mcp.NewRegistry()
+	RegisterTraceTools(registry)
+	client := traceGetClient(flatTrace(t, 400))
+	server := mcp.NewServer(nil, client, registry, 0, logging.New(logging.LevelOff)).HTTPServer().Handler
+
+	call := func(offset int) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"manage_trace","arguments":`+
+			`{"action":"get","entity_id":"automation.x","run_id":"r1","format":"json","offset":%d}}}`, offset)
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", strings.NewReader(body)))
+		var response struct {
+			Result mcp.ToolsCallResult `json:"result"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || len(response.Result.Content) == 0 {
+			t.Fatalf("response %q: %v", w.Body.String(), err)
+		}
+		return response.Result.Content[0].Text
+	}
+
+	first := call(0)
+	if !strings.Contains(first, "too large for format=json") {
+		t.Fatalf("the fixture must exceed the size limit: %.200s", first)
+	}
+	match := traceContinueHint.FindStringSubmatch(first)
+	if match == nil || match[1] != "100" {
+		t.Fatalf("no continue hint in:\n%s", first)
+	}
+	if lines := stepLines(t, call(100)); lines[0] != "(steps 101-200 of 400, offset=100)" || lines[1] != "action/100" {
+		t.Errorf("second page starts with %q", lines[:2])
 	}
 }
 
