@@ -71,8 +71,8 @@ const (
 	usedInBlueprintInput   = "blueprint_input"
 )
 
-// configSection is one searched part of a config. find_references also uses it,
-// without a name, for the step lists (triggers, conditions, actions, sequence).
+// configSection is one searched part of a config. The step lists (triggers,
+// conditions, actions, sequence) have no name.
 type configSection struct {
 	name  string // used_in and excerpt section name
 	path  string // RFC 6901 pointer to value
@@ -119,6 +119,23 @@ func scriptSections(config *homeassistant.ScriptConfig) []configSection {
 		{usedInFields, "/fields", config.Fields},
 		decodeUnmodeledSections(config.SourceJSON()).blueprintInput(),
 	}
+}
+
+// searchedAutomationSections returns every searched part of config: the step lists
+// and automationSections.
+func searchedAutomationSections(config *homeassistant.AutomationConfig) []configSection {
+	return append([]configSection{
+		{path: "/triggers", value: config.Triggers},
+		{path: "/conditions", value: config.Conditions},
+		{path: "/actions", value: config.Actions},
+	}, automationSections(config)...)
+}
+
+// searchedScriptSections is searchedAutomationSections for a script.
+func searchedScriptSections(config *homeassistant.ScriptConfig) []configSection {
+	return append([]configSection{
+		{path: "/sequence", value: config.Sequence},
+	}, scriptSections(config)...)
 }
 
 // sectionReferences collects what the sections contribute to a reference to

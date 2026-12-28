@@ -22,34 +22,38 @@ type DeviceReference struct {
 	State string `json:"state,omitempty"` // automations only; "off" still depends on the device
 }
 
-// forEachStringLeaf calls visit for every string value in a decoded JSON tree
-// (map keys are not visited).
-func forEachStringLeaf(node any, visit func(string)) {
+// forEachSearchedString calls visit for every string value in a decoded JSON tree and
+// every map key shaped like an entity ID (scene.apply's entities map), the strings
+// collectMatchPaths matches. Unlike it, one walk serves all candidate devices.
+func forEachSearchedString(node any, visit func(string)) {
 	switch v := node.(type) {
 	case string:
 		visit(v)
 	case map[string]any:
-		for _, child := range v {
-			forEachStringLeaf(child, visit)
+		for key, child := range v {
+			if entityIDPattern.MatchString(key) {
+				visit(key)
+			}
+			forEachSearchedString(child, visit)
 		}
 	case []any:
 		for _, child := range v {
-			forEachStringLeaf(child, visit)
+			forEachSearchedString(child, visit)
 		}
 	}
 }
 
-// deviceRefCollector matches config string leaves against the candidate devices.
+// deviceRefCollector matches the strings of a config against the candidate devices.
 type deviceRefCollector struct {
 	candidates map[string][]string // device ID -> its registry entity IDs
 	found      map[string]map[DeviceReference]bool
 }
 
-func (c *deviceRefCollector) scan(ref DeviceReference, sections ...[]any) {
+func (c *deviceRefCollector) scan(ref DeviceReference, sections []configSection) {
 	for _, section := range sections {
-		forEachStringLeaf(section, func(leaf string) {
+		forEachSearchedString(section.value, func(s string) {
 			for deviceID, entityIDs := range c.candidates {
-				if c.found[deviceID][ref] || !leafReferencesDevice(leaf, deviceID, entityIDs) {
+				if c.found[deviceID][ref] || !stringReferencesDevice(s, deviceID, entityIDs) {
 					continue
 				}
 				if c.found[deviceID] == nil {
@@ -61,13 +65,13 @@ func (c *deviceRefCollector) scan(ref DeviceReference, sections ...[]any) {
 	}
 }
 
-// leafReferencesDevice matches a device ID as a substring (32 hex characters, also
+// stringReferencesDevice matches a device ID as a substring (32 hex characters, also
 // inside templates like device_entities('<id>')) and entity IDs as whole words.
-func leafReferencesDevice(leaf, deviceID string, entityIDs []string) bool {
-	if strings.Contains(leaf, deviceID) {
+func stringReferencesDevice(s, deviceID string, entityIDs []string) bool {
+	if strings.Contains(s, deviceID) {
 		return true
 	}
-	return slices.ContainsFunc(entityIDs, func(id string) bool { return entityIDOccursIn(leaf, id) })
+	return slices.ContainsFunc(entityIDs, func(id string) bool { return entityIDOccursIn(s, id) })
 }
 
 func (c *deviceRefCollector) result() map[string][]DeviceReference {
@@ -133,7 +137,7 @@ func scanAutomationRefs(c *deviceRefCollector, automations []LoadedAutomation, l
 			continue
 		}
 		ref := DeviceReference{Type: configSourceAutomation, ID: a.Entity.EntityID, State: a.Entity.State}
-		c.scan(ref, a.Config.Triggers, a.Config.Conditions, a.Config.Actions)
+		c.scan(ref, searchedAutomationSections(a.Config))
 	}
 	return errs
 }
@@ -151,7 +155,7 @@ func scanScriptRefs(c *deviceRefCollector, scripts []LoadedScript, loadErr error
 		if s.Config == nil {
 			continue
 		}
-		c.scan(DeviceReference{Type: configSourceScript, ID: s.Entity.EntityID}, s.Config.Sequence)
+		c.scan(DeviceReference{Type: configSourceScript, ID: s.Entity.EntityID}, searchedScriptSections(s.Config))
 	}
 	return errs
 }
