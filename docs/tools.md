@@ -156,9 +156,12 @@ Universal tool for runtime helper operations:
 
 **Flexible ID Lookup**: For `get`, `update`, and `patch`, the `script_id` parameter accepts multiple formats:
 - Entity ID: `script.morning_routine`
+- Key in `scripts.yaml` (the entity's `unique_id`): `morning_routine`. It differs from the entity ID once the entity was renamed.
 - Alias or friendly name: `morning routine` (case-insensitive partial match). `update`/`patch` refuse with an "ambiguous" error listing candidates if the identifier matches more than one script — use the exact entity_id in that case.
 
-`delete` and `execute` accept only an entity_id or bare id, no alias/friendly-name matching.
+`delete` accepts an entity_id or the `scripts.yaml` key, `execute` an entity_id or its part after `script.`; neither matches aliases or friendly names.
+
+`update`, `patch` and `delete` write the entry the entity registry names for the script, so renamed scripts work. A bare id that is the entity of one script and the key of another is refused as "ambiguous": use the full entity_id. A `patch` with `dry_run` says when the real run would be refused because the script is not in `scripts.yaml`.
 
 **Key Parameters (create/update):**
 

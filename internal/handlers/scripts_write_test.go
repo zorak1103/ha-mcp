@@ -298,6 +298,7 @@ func TestScriptHandlers_ManageScript_Delete(t *testing.T) {
 		args                        map[string]any
 		deleteScriptErr             error
 		getEntityRegistryFn         func(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
+		getEntityRegistryEntryFn    func(ctx context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error)
 		removeEntityRegistryEntryFn func(ctx context.Context, entityID string) error
 		wantError                   bool
 		wantContains                string
@@ -415,11 +416,15 @@ func TestScriptHandlers_ManageScript_Delete(t *testing.T) {
 			wantContains: "registry fallback also failed: registry removal failed",
 		},
 		{
+			// The key comes from the single-entry read; only the fallback's list read fails.
 			name: "not found but registry lookup fails",
 			args: map[string]any{
 				"action":    "delete",
-				"script_id": "example_toggle_2",
+				"script_id": "script.example_toggle_2",
 			},
+			getEntityRegistryEntryFn: registryEntryByID(homeassistant.EntityRegistryEntry{
+				EntityID: "script.example_toggle_2", UniqueID: "example_toggle_2",
+			}),
 			deleteScriptErr: &homeassistant.APIError{
 				StatusCode: 404,
 				Message:    "script not found: example_toggle_2",
@@ -441,6 +446,7 @@ func TestScriptHandlers_ManageScript_Delete(t *testing.T) {
 					return tt.deleteScriptErr
 				},
 				getEntityRegistryFn:         tt.getEntityRegistryFn,
+				getEntityRegistryEntryFn:    tt.getEntityRegistryEntryFn,
 				removeEntityRegistryEntryFn: tt.removeEntityRegistryEntryFn,
 			}
 
