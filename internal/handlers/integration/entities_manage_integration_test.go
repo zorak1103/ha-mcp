@@ -286,6 +286,8 @@ func (s *EntityManageIntegrationTestSuite) TestEntityAliasModes() {
 
 	got := resultText(s.CallTool("manage_entity", map[string]any{"action": "get", "entity_id": entityID}))
 	s.Contains(got, "Aliases: alias one, alias two")
+	got = resultText(s.CallTool("analyze_entity", map[string]any{"entity_id": entityID}))
+	s.Contains(got, "- Aliases: alias one, alias two", "analyze_entity must show the stored aliases (#532)")
 
 	update("remove", "alias one")
 	s.Equal(append(slices.Clone(initial), "alias two"), stored(), "remove must keep the other aliases")
