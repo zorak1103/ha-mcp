@@ -131,6 +131,7 @@ ha-mcp/
 │   │   ├── entities_presence.go # Presence analysis for query_entities (mode=presence)
 │   │   ├── entities_health.go   # Health mode: detect and remove dead entities (mode=health)
 │   │   ├── entities_manage.go   # manage_entity tool handler (entity registry get/update/delete)
+│   │   ├── entities_manage_options.go # manage_entity sensor display options (unit, precision)
 │   │   ├── devices_consolidated.go # Consolidated query_devices tool (health)
 │   │   ├── devices_health.go    # Device health: detect and remove problematic devices
 │   │   ├── devices_manage.go    # manage_device tool handler (device registry get/update/delete)

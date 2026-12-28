@@ -567,3 +567,55 @@ func (s *EntityManageIntegrationTestSuite) TestEntityClearNameShowsAutomationAli
 func stringPtr(s string) *string {
 	return &s
 }
+
+// TestSensorDisplayOptions drives manage_entity through set, merge, an unusable
+// unit and clear of the sensor display options (issue #528).
+func (s *EntityManageIntegrationTestSuite) TestSensorDisplayOptions() {
+	name := GenerateTestID("sensor_options")
+	entityID := BuildEntityID("sensor", name)
+	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), entityID) })
+	s.Require().NoError(s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
+		Platform: "template",
+		Config: map[string]any{
+			"name": name, "template_type": "sensor", "state": "{{ 20 }}",
+			"device_class": "temperature", "unit_of_measurement": "°C", "state_class": "measurement",
+		},
+	}))
+	_, err := s.WaitForEntity(entityID, 5*time.Second)
+	s.Require().NoError(err)
+
+	unit := func() any {
+		state, stateErr := s.Client().GetState(s.Context(), entityID)
+		s.Require().NoError(stateErr)
+		return state.Attributes["unit_of_measurement"]
+	}
+	initialUnit := unit()
+	target := "K"
+
+	update := func(args map[string]any) string {
+		args["action"], args["entity_id"] = "update", entityID
+		result := s.CallTool("manage_entity", args)
+		s.Require().False(result.IsError, resultText(result))
+		text := ""
+		for _, c := range result.Content {
+			text += c.Text + "\n"
+		}
+		return text
+	}
+
+	s.NotContains(update(map[string]any{"unit_of_measurement": target}), "WARNING:")
+	s.Equal(target, unit(), "Home Assistant should report the new display unit")
+
+	update(map[string]any{"display_precision": 1})
+	got := resultText(s.CallTool("manage_entity", map[string]any{"action": "get", "entity_id": entityID}))
+	s.Contains(got, "display_precision=1")
+	s.Contains(got, "unit_of_measurement="+target, "setting the precision must keep the unit")
+
+	s.Contains(update(map[string]any{"unit_of_measurement": "kg"}), "WARNING:")
+
+	update(map[string]any{"unit_of_measurement": "", "display_precision": ""})
+	got = resultText(s.CallTool("manage_entity", map[string]any{"action": "get", "entity_id": entityID}))
+	s.NotContains(got, " display_precision=")
+	s.NotContains(got, "unit_of_measurement=")
+	s.Eventually(func() bool { return unit() == initialUnit }, 5*time.Second, 200*time.Millisecond, "clearing should restore the unit")
+}

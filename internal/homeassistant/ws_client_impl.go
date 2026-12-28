@@ -745,6 +745,13 @@ func (c *wsClientImpl) UpdateEntityRegistryEntry(ctx context.Context, entityID s
 	if config.NewEntityID != nil {
 		params["new_entity_id"] = *config.NewEntityID
 	}
+	if config.OptionsDomain != "" {
+		params["options_domain"] = config.OptionsDomain
+		params["options"] = nil // JSON null removes the domain's block
+		if config.Options != nil {
+			params["options"] = config.Options
+		}
+	}
 
 	result, err := c.ws.SendCommand(ctx, "config/entity_registry/update", params)
 	if err != nil {

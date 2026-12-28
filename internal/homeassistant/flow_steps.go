@@ -144,6 +144,9 @@ func coerceForField(f OptionsFlowField, v any, key, stepID string) any {
 // down, and are always re-emitted on update even when the caller
 // supplies nothing for them - the section key is itself vol.Optional, so
 // omitting it would delete the whole nested dict.
+//
+// A nil value in userConfig asks to clear that field: its key is left out of
+// the payload in both modes (see setStepValue).
 func buildStepSubmission(mode flowMode, ix stepSchemaIndex, userConfig map[string]any, consumed map[string]bool, stepID string) map[string]any {
 	if ix.empty {
 		return forwardEverythingUnnested(userConfig, consumed, stepID)
@@ -174,21 +177,34 @@ func buildStepSubmission(mode flowMode, ix stepSchemaIndex, userConfig map[strin
 		if mode == flowModeUpdate && fieldIsReadOnly(field) {
 			continue
 		}
-		coerced := coerceForField(field, val, key, stepID)
-		if section == "" {
-			base[key] = coerced
-		} else {
-			sectionValues, _ := base[section].(map[string]any)
-			if sectionValues == nil {
-				sectionValues = make(map[string]any)
-				base[section] = sectionValues
-			}
-			sectionValues[key] = coerced
-		}
+		setStepValue(base, section, key, coerceForField(field, val, key, stepID))
 		consumed[key] = true
 	}
 
 	return base
+}
+
+// setStepValue stores val under key in base, or in base's section when section
+// is not empty. A nil val removes the key instead: Home Assistant drops a stored
+// optional value only when its key is absent, and rejects a literal null.
+func setStepValue(base map[string]any, section, key string, val any) {
+	target := base
+	if section != "" {
+		sectionValues, _ := base[section].(map[string]any)
+		if sectionValues == nil {
+			if val == nil {
+				return
+			}
+			sectionValues = make(map[string]any)
+			base[section] = sectionValues
+		}
+		target = sectionValues
+	}
+	if val == nil {
+		delete(target, key)
+		return
+	}
+	target[key] = val
 }
 
 // flattenStepValues merges one step's values (as buildStepSubmission shapes
@@ -249,6 +265,10 @@ func forwardEverythingUnnested(userConfig map[string]any, consumed map[string]bo
 	result := make(map[string]any, len(userConfig))
 	for key, val := range userConfig {
 		if consumed[key] {
+			continue
+		}
+		if val == nil { // clear request, see setStepValue
+			consumed[key] = true
 			continue
 		}
 		if isDurationField(key) || (key == "window_size" && filterDurationWindowSteps[stepID]) {

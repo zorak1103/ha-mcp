@@ -104,7 +104,7 @@ Tool schema size directly affects LLM context window limits and per-request infe
 
 | Function                | ha-mcp (this project)                                                                            | Community ha-mcp                                   | Official HA MCP Server                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------- | ----------------------------------------- |
-| Entity registry         | `get_registry` type=entities, `manage_entity` (name, icon, labels, area)                         | `ha_rename_entity`                                 | ❌ Not supported                           |
+| Entity registry         | `get_registry` type=entities, `manage_entity` (name, icon, labels, area, sensor unit/precision)  | `ha_rename_entity`                                 | ❌ Not supported                           |
 | Device registry         | `get_registry` type=devices, `manage_device` (name, area, labels)                                | `ha_update_device`, `ha_remove_device`             | Context prompt only                       |
 | Area & Floor management | `manage_area`, `manage_floor` (list, get, create, update, delete)                                | `ha_config_{list,set,remove}_{area,floor}`         | Read-only area context in prompt          |
 | Label & Zone management | `manage_label`, `manage_zone` (list, get, create, update, delete)                                | `ha_config_{get,set,remove}_label`, `ha_*_zone`    | ❌ Not supported                           |

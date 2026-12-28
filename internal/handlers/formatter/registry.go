@@ -487,6 +487,17 @@ func NewJSONRegistryFormatter() *JSONRegistryFormatter {
 	return &JSONRegistryFormatter{}
 }
 
+// withoutEntityOptions returns a copy of entries without their per-domain
+// options, which almost every entity carries and only manage_entity get shows.
+func withoutEntityOptions(entries []homeassistant.EntityRegistryEntry) []homeassistant.EntityRegistryEntry {
+	out := make([]homeassistant.EntityRegistryEntry, len(entries))
+	for i := range entries {
+		out[i] = entries[i]
+		out[i].Options = nil
+	}
+	return out
+}
+
 // FormatEntityRegistry formats entity registry entries as JSON.
 func (f *JSONRegistryFormatter) FormatEntityRegistry(
 	_ context.Context,
@@ -496,7 +507,7 @@ func (f *JSONRegistryFormatter) FormatEntityRegistry(
 	if entries == nil {
 		entries = []homeassistant.EntityRegistryEntry{}
 	}
-	data, err := json.Marshal(entries)
+	data, err := json.Marshal(withoutEntityOptions(entries))
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal entity registry: %w", err)
 	}
@@ -577,7 +588,7 @@ func (f *JSONRegistryFormatter) FormatAllRegistries(
 	}
 
 	combined := map[string]any{
-		"entities": entities,
+		"entities": withoutEntityOptions(entities),
 		"devices":  devices,
 		"areas":    areas,
 	}

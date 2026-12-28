@@ -346,7 +346,7 @@ func buildSensorCalcHelperTypesGroup() map[string]helperTypeMetadata {
 			entityPrefix:       "sensor",
 			supportedActions:   []string{},
 			requiredFields:     []string{"source"},
-			optionalFields:     []string{"icon", "round", "time_window", "unit_time", "unit_prefix"},
+			optionalFields:     []string{"icon", "round", "time_window", "max_sub_interval", "unit_time", "unit_prefix"},
 			validEntityDomains: []string{"sensor"},
 		},
 		"integral": {
@@ -354,7 +354,7 @@ func buildSensorCalcHelperTypesGroup() map[string]helperTypeMetadata {
 			entityPrefix:       "sensor",
 			supportedActions:   []string{"reset"},
 			requiredFields:     []string{"source"},
-			optionalFields:     []string{"icon", "method", "round", "unit_time", "unit_prefix"},
+			optionalFields:     []string{"icon", "method", "round", "max_sub_interval", "unit_time", "unit_prefix"},
 			validEntityDomains: []string{"sensor"},
 		},
 		"utility_meter": {
@@ -748,6 +748,10 @@ func (h *ConsolidatedHelperHandlers) manageHelperTool() mcp.Tool {
 		"time_window": {
 			Type:        "string",
 			Description: "Time window for derivative calculation (derivative)",
+		},
+		"max_sub_interval": {
+			Type:        "string",
+			Description: "Recalculate at least this often even when the source reports nothing, as a duration like '00:01:00' (derivative, integral). 'none' removes it.",
 		},
 		"unit_time": {
 			Type:        "string",
@@ -2573,6 +2577,7 @@ func buildConfigEntryUpdateConfig(entryCtx configEntryUpdateContext, args map[st
 	// new duration-shaped field added here must also be added to that list.
 	r.integer("round")
 	r.str("time_window")
+	r.strOrClear("max_sub_interval")
 	r.str("unit_time")
 	r.str("unit_prefix")
 	r.str("method")
@@ -2803,6 +2808,7 @@ func buildDerivativeConfig(config, args map[string]any) error {
 	r := newArgReader(config, args)
 	r.integer("round")
 	r.str("time_window")
+	r.strOrClear("max_sub_interval")
 	r.str("unit_time")
 	r.str("unit_prefix")
 	r.strID("source")
@@ -2813,6 +2819,7 @@ func buildIntegralConfig(config, args map[string]any) error {
 	r := newArgReader(config, args)
 	r.str("method")
 	r.integer("round")
+	r.strOrClear("max_sub_interval")
 	r.str("unit_time")
 	r.str("unit_prefix")
 	r.strID("source")
