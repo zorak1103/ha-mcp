@@ -137,6 +137,12 @@ func TestManageScript_Create_SendsNoReload(t *testing.T) {
 			}
 			return &homeassistant.Entity{EntityID: entityID, State: "off"}, nil
 		}
+		client.GetEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+			if !appears {
+				return nil, nil
+			}
+			return []homeassistant.EntityRegistryEntry{{EntityID: "script.morning_routine", UniqueID: "morning_routine", Platform: "script"}}, nil
+		}
 		return client
 	}
 

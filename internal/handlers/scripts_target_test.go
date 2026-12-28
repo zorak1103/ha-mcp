@@ -338,6 +338,87 @@ func TestManageScript_Create_RefusesExistingKey(t *testing.T) {
 	}
 }
 
+// TestManageScript_Create_ReportsRegistryEntityID pins issue #568: create waits for the script whose
+// registry unique_id is the new key, not for whatever script holds script.<script_id>.
+func TestManageScript_Create_ReportsRegistryEntityID(t *testing.T) {
+	t.Parallel()
+	const pending = "Home Assistant has not loaded it yet"
+	other := homeassistant.EntityRegistryEntry{EntityID: "script.renamed", UniqueID: "first_name", Platform: "script"}
+	foreign := homeassistant.EntityRegistryEntry{EntityID: "light.x", UniqueID: "renamed", Platform: "hue"}
+	suffixed := homeassistant.EntityRegistryEntry{EntityID: "script.renamed_2", UniqueID: "renamed", Platform: "script"}
+	own := homeassistant.EntityRegistryEntry{EntityID: "script.renamed", UniqueID: "renamed", Platform: "script"}
+
+	tests := []struct {
+		name          string
+		after         []homeassistant.EntityRegistryEntry // the registry once Home Assistant reloaded
+		registryErr   error
+		missingState  string
+		want, notWant []string
+	}{
+		{
+			name: "slug taken by a renamed script", after: []homeassistant.EntityRegistryEntry{other, foreign, suffixed},
+			want: []string{"created successfully", "entity_id: script.renamed_2"}, notWant: []string{"warning"},
+		},
+		{
+			name: "slug free", after: []homeassistant.EntityRegistryEntry{foreign, own},
+			want: []string{"created successfully"}, notWant: []string{"warning", "entity_id"},
+		},
+		{
+			name: "never registered", after: []homeassistant.EntityRegistryEntry{other, foreign},
+			want: []string{"created successfully", pending, "may differ from script.renamed"},
+		},
+		{
+			name: "registered but without a state", after: []homeassistant.EntityRegistryEntry{other, suffixed},
+			missingState: "script.renamed_2",
+			want:         []string{"entity_id: script.renamed_2", pending}, notWant: []string{"may differ"},
+		},
+		{
+			name: "registry unreadable", registryErr: errors.New("connection lost"),
+			want: []string{"created successfully", "warning", "may differ from script.renamed"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			reads := 0
+			client := &mockScriptClient{getConfigFileEntryFn: freeConfigFileKey}
+			client.getEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+				reads++
+				if tt.registryErr != nil {
+					return nil, tt.registryErr
+				}
+				if reads == 1 { // Home Assistant has not reloaded yet
+					return []homeassistant.EntityRegistryEntry{other}, nil
+				}
+				return tt.after, nil
+			}
+			client.getStateFn = func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+				if entityID == tt.missingState {
+					return nil, fmt.Errorf("%w: %s", homeassistant.ErrEntityNotFound, entityID)
+				}
+				return &homeassistant.Entity{EntityID: entityID, State: "off"}, nil
+			}
+			text, isError := callManageScript(t, client, map[string]any{
+				"action": "create", "script_id": "renamed", "alias": "New",
+				"sequence": []any{map[string]any{"delay": 1}},
+			})
+			if isError {
+				t.Fatalf("unexpected error result: %s", text)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("text = %q, want it to contain %q", text, want)
+				}
+			}
+			for _, notWant := range tt.notWant {
+				if strings.Contains(text, notWant) {
+					t.Errorf("text = %q, must not contain %q", text, notWant)
+				}
+			}
+		})
+	}
+}
+
 func TestManageScript_Execute_ResolvesAndChecksScript(t *testing.T) {
 	t.Parallel()
 	state := func(value string, err error) func(context.Context, string) (*homeassistant.Entity, error) {

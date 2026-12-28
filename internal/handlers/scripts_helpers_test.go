@@ -38,6 +38,10 @@ type mockScriptClient struct {
 	// entityDeleted tracks whether DeleteScript was successfully called.
 	// Used to make GetState return "not found" after delete (for fast waitForEntityDisappear in tests).
 	entityDeleted bool
+
+	// createdKey is the key of the last successful CreateScript; without getEntityRegistryFn the
+	// registry then lists script.<createdKey>, as Home Assistant does after its own reload.
+	createdKey string
 }
 
 func (m *mockScriptClient) ListScripts(ctx context.Context) ([]homeassistant.Entity, error) {
@@ -78,13 +82,12 @@ func (m *mockScriptClient) GetScriptConfig(ctx context.Context, entityID string)
 
 func (m *mockScriptClient) CreateScript(ctx context.Context, scriptID string, config homeassistant.ScriptConfig) error {
 	if m.createScriptFn != nil {
-		err := m.createScriptFn(ctx, scriptID, config)
-		if err == nil {
-			m.entityDeleted = false
+		if err := m.createScriptFn(ctx, scriptID, config); err != nil {
+			return err
 		}
-		return err
 	}
 	m.entityDeleted = false
+	m.createdKey = scriptID
 	return nil
 }
 
@@ -114,6 +117,9 @@ func (m *mockScriptClient) DeleteScript(ctx context.Context, scriptID string) er
 func (m *mockScriptClient) GetEntityRegistry(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error) {
 	if m.getEntityRegistryFn != nil {
 		return m.getEntityRegistryFn(ctx)
+	}
+	if m.createdKey != "" {
+		return []homeassistant.EntityRegistryEntry{{EntityID: "script." + m.createdKey, UniqueID: m.createdKey, Platform: "script"}}, nil
 	}
 	return nil, nil
 }
