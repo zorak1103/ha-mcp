@@ -96,6 +96,59 @@ func (s *ScriptToolDispatchTestSuite) TestScriptUpdateViaTool() {
 	}
 }
 
+// TestExecuteWithVariablesViaTool pins issue #545: manage_script execute hands its variables to the
+// script, so a required select field accepts a valid option and the sequence can read it.
+func (s *ScriptToolDispatchTestSuite) TestExecuteWithVariablesViaTool() {
+	targetName := GenerateTestID("script_exec_target")
+	targetEntityID := BuildEntityID("input_text", targetName)
+	scriptID := GenerateTestID("script_exec")
+	scriptEntityID := BuildEntityID("script", scriptID)
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteScript(s.Context(), scriptID)
+		_ = s.Client().DeleteHelper(s.Context(), targetEntityID)
+	})
+
+	err := s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
+		Platform: "input_text",
+		Config:   map[string]any{"name": targetName},
+	})
+	s.Require().NoError(err, "Failed to create target input_text")
+	_, err = s.WaitForEntity(targetEntityID, 10*time.Second)
+	s.Require().NoError(err)
+
+	err = s.Client().CreateScript(s.Context(), scriptID, homeassistant.ScriptConfig{
+		Alias: scriptID,
+		Mode:  "single",
+		Fields: map[string]any{
+			"mode_field": map[string]any{
+				"required": true,
+				"selector": map[string]any{"select": map[string]any{"options": []any{"A", "B"}}},
+			},
+		},
+		Sequence: []any{map[string]any{
+			"action": "input_text.set_value",
+			"target": map[string]any{"entity_id": targetEntityID},
+			"data":   map[string]any{"value": "{{ mode_field }}"},
+		}},
+	})
+	s.Require().NoError(err, "Failed to create script")
+	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	s.Require().NoError(err, "Script did not appear")
+
+	result := s.CallTool("manage_script", map[string]any{
+		"action":    "execute",
+		"script_id": scriptEntityID,
+		"variables": map[string]any{"mode_field": "B"},
+	})
+	s.Require().False(result.IsError, "execute with variables should succeed: %s", resultText(result))
+
+	s.Require().Eventually(func() bool {
+		state, stateErr := s.Client().GetState(s.Context(), targetEntityID)
+		return stateErr == nil && state.State == "B"
+	}, 10*time.Second, 200*time.Millisecond, "the script should have written the passed variable")
+}
+
 // TestGetNaturalListsAllActionTargets pins issue #404 for scripts: natural manage_script get lists
 // every target of a step (entities, devices, areas) instead of collapsing them into "(+N more)".
 func (s *ScriptToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {
