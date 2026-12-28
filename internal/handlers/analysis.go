@@ -384,12 +384,24 @@ func (h *AnalysisHandlers) newEntityAnalysis(ctx context.Context, snapshot *Anal
 		analysis.State = state.State
 		analysis.Attributes = state.Attributes
 		analysis.LastChanged = state.LastChanged.Format(time.RFC3339)
+		refreshRegistryEntry(ctx, snapshot, client, entityID)
 	} else if entry := snapshot.FindEntityRegistryEntry(entityID); entry != nil {
 		analysis.FriendlyName = snapshot.EntityDisplayName(entry)
 		analysis.NoState = noStateReason(entry)
 	}
 	analysis.Registry = h.extractRegistryInfo(snapshot, entityID)
 	return analysis, nil
+}
+
+// refreshRegistryEntry puts the entity's single registry entry into the snapshot:
+// Home Assistant's registry list has no aliases. The entity has a state, so a
+// failed lookup is no error; the snapshot keeps what the list had.
+func refreshRegistryEntry(ctx context.Context, snapshot *AnalysisSnapshot, client homeassistant.Client, entityID string) {
+	entry, err := client.GetEntityRegistryEntry(ctx, entityID)
+	if err != nil || entry == nil || entry.EntityID == "" {
+		return
+	}
+	snapshot.EntityRegistry = withRegistryEntry(snapshot.EntityRegistry, *entry)
 }
 
 // noStateReason says why a registered entity has no state.
@@ -1348,7 +1360,7 @@ func (h *AnalysisHandlers) extractRegistryInfo(snapshot *AnalysisSnapshot, entit
 		HiddenBy:      entry.HiddenBy,
 		Icon:          entry.Icon,
 		Labels:        entry.Labels,
-		Aliases:       entry.Aliases,
+		Aliases:       namedAliases(entry.Aliases),
 	}
 
 	// Resolve area: entity area takes precedence, then device area
