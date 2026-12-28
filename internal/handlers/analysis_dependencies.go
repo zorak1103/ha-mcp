@@ -23,6 +23,13 @@ type EntityDependencies struct {
 	Dependencies *DependencyCategories `json:"dependencies"`
 	Summary      string                `json:"summary"`
 
+	// UnknownReferences lists the entities known only from a value (type "reference" and
+	// Variables) that Home Assistant does not have: deleted ones, and values that are no
+	// entity ID (a file name, an action name), which have the same shape.
+	UnknownReferences []string `json:"unknown_references,omitempty"`
+	// ReferenceCheckError says why UnknownReferences could not be determined.
+	ReferenceCheckError string `json:"reference_check_error,omitempty"`
+
 	// configMissing: HA returned no config, so empty Dependencies do not mean "none".
 	configMissing bool
 }
@@ -78,6 +85,8 @@ func (h *AnalysisHandlers) handleGetEntityDependencies(ctx context.Context, clie
 		}, nil
 	}
 
+	markUnknownReferences(ctx, client, deps)
+
 	format := formatter.ParseFormat(getStringArg(args, "format"))
 	if format == formatter.FormatNatural {
 		return successResult(h.formatDependenciesNatural(deps)), nil
@@ -95,6 +104,58 @@ func (h *AnalysisHandlers) handleGetEntityDependencies(ctx context.Context, clie
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{mcp.NewTextContent(string(output))},
 	}, nil
+}
+
+// markUnknownReferences fills deps.UnknownReferences. The references stay in their lists, since
+// a deleted entity is worth seeing. A failed check is reported, not taken for "all known".
+func markUnknownReferences(ctx context.Context, client homeassistant.Client, deps *EntityDependencies) {
+	unknown, err := unknownEntityIDs(ctx, client, deps.Dependencies.referencedIDs())
+	if err != nil {
+		deps.ReferenceCheckError = fmt.Sprintf("could not check which references are entities: %v", err)
+		return
+	}
+	deps.UnknownReferences = unknown
+}
+
+// referencedIDs returns the sorted IDs known only from the shape of a value.
+func (d *DependencyCategories) referencedIDs() []string {
+	ids := slices.Clone(d.Variables)
+	for _, entry := range slices.Concat(d.Triggers, d.Conditions, d.Actions) {
+		if entry.Type == dependencyTypeReference {
+			ids = append(ids, entry.EntityID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// unknownEntityIDs returns those of ids that have neither a state nor a registry entry (a
+// disabled entity has only the latter). It loads each list only while IDs are left to check.
+func unknownEntityIDs(ctx context.Context, client homeassistant.Client, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	states, err := client.GetStates(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("getting states: %w", err)
+	}
+	known := make(map[string]bool, len(states))
+	for i := range states {
+		known[states[i].EntityID] = true
+	}
+	isKnown := func(id string) bool { return known[id] }
+	if ids = slices.DeleteFunc(ids, isKnown); len(ids) == 0 {
+		return nil, nil
+	}
+
+	entries, err := client.GetEntityRegistry(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("getting entity registry: %w", err)
+	}
+	for i := range entries {
+		known[entries[i].EntityID] = true
+	}
+	return slices.DeleteFunc(ids, isKnown), nil
 }
 
 func (h *AnalysisHandlers) getAutomationDependencies(ctx context.Context, client homeassistant.Client, entityID string) (*EntityDependencies, error) {
@@ -292,7 +353,7 @@ var templateLookupPattern = regexp.MustCompile(`\b(?:(?:states|is_state|state_at
 var templateStateProperties = map[string]bool{"attributes": true, "context": true}
 
 func isTemplate(s string) bool {
-	return strings.Contains(s, "{{") || strings.Contains(s, "{%")
+	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
 }
 
 // templateEntityIDs returns the entity IDs that pattern (templateEntityPattern or
@@ -316,33 +377,12 @@ func templateEntityIDs(s string, pattern *regexp.Regexp) []string {
 	return ids
 }
 
-// templateTagPattern matches the Jinja tags that render nothing themselves, and
-// templateOutputPattern those that render a value.
-var (
-	templateTagPattern    = regexp.MustCompile(`(?s)\{%.*?%\}|\{#.*?#\}`)
-	templateOutputPattern = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
-)
-
-// templateTextEntityIDs returns the entity IDs in the text a template renders literally:
-// {% if x %}light.a{% else %}light.b{% endif %}. A rendered value becomes a character no
-// ID can hold, so that a part glued to it (light.{{ room }}) is not taken for an ID.
-func templateTextEntityIDs(s string) []string {
-	text := templateOutputPattern.ReplaceAllString(templateTagPattern.ReplaceAllString(s, ","), "?")
-	var ids []string
-	for _, part := range splitEntityIDString(text) {
-		if entityIDPattern.MatchString(part) {
-			ids = append(ids, part)
-		}
-	}
-	return ids
-}
-
 // entityIDsInValue returns the entity IDs a config string names: those in a template, or
 // the string itself when it is an entity ID or a comma-separated list of them. Other text
 // names none; unlike the reverse lookups there is no known ID to search it for.
 func entityIDsInValue(s string) []string {
 	if isTemplate(s) {
-		return append(templateEntityIDs(s, templateEntityPattern), templateTextEntityIDs(s)...)
+		return append(templateEntityIDs(s, templateEntityPattern), parseTemplateText(s).entityIDs()...)
 	}
 	ids := splitEntityIDString(s)
 	for _, id := range ids {

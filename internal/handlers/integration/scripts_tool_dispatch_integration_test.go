@@ -361,7 +361,9 @@ func (s *ScriptToolDispatchTestSuite) TestDependenciesOfNestedSteps() {
 				"scene_id":          scriptID,
 				"snapshot_entities": []any{entity("snapshot")},
 			}},
-			map[string]any{"variables": map[string]any{"lamp": entity("variable")}},
+			map[string]any{"variables": map[string]any{
+				"lamp": entity("variable"), "file": "snapshot.jpg", "self": scriptEntityID,
+			}},
 		},
 	})
 	s.Require().NoError(err, "Failed to create script")
@@ -373,6 +375,15 @@ func (s *ScriptToolDispatchTestSuite) TestDependenciesOfNestedSteps() {
 	for _, want := range []string{entity("repeat"), entity("parallel"), entity("if"), entity("wait"), entity("scene"), entity("snapshot"), entity("variable"), area, device} {
 		s.Contains(resultText(result), want)
 	}
+
+	// Issue #575: values with the shape of an entity ID that no entity has are marked.
+	result = s.CallTool("get_entity_dependencies", map[string]any{"entity_id": scriptEntityID, "format": "json"})
+	s.Require().False(result.IsError, "get_entity_dependencies should succeed: %s", resultText(result))
+	var deps struct {
+		Unknown []string `json:"unknown_references"`
+	}
+	s.Require().NoError(json.Unmarshal([]byte(resultText(result)), &deps))
+	s.ElementsMatch([]string{entity("snapshot"), entity("variable"), "snapshot.jpg"}, deps.Unknown)
 }
 
 // TestCreateLegacyWaitTriggerWithOptionsGivesHint pins that a legacy trigger written with the
