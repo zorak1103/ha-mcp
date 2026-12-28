@@ -321,8 +321,9 @@ func (s *ScriptToolDispatchTestSuite) TestDependenciesFromScriptConfig() {
 	s.Contains(resultText(result), "input_boolean.turn_on")
 }
 
-// TestDependenciesOfNestedSteps pins issues #547 and #548: get_entity_dependencies lists entities
-// inside repeat, parallel, if and wait_for_trigger, and the natural format shows areas and devices.
+// TestDependenciesOfNestedSteps pins issues #543, #547 and #548: get_entity_dependencies lists entities
+// inside repeat, parallel, if and wait_for_trigger and those that are map keys of scene.apply, and
+// the natural format shows areas and devices.
 func (s *ScriptToolDispatchTestSuite) TestDependenciesOfNestedSteps() {
 	scriptID := GenerateTestID("script_nested")
 	scriptEntityID := BuildEntityID("script", scriptID)
@@ -352,6 +353,10 @@ func (s *ScriptToolDispatchTestSuite) TestDependenciesOfNestedSteps() {
 			map[string]any{"wait_for_trigger": []any{
 				map[string]any{"trigger": "state", "entity_id": entity("wait")},
 			}},
+			map[string]any{
+				"action": "scene.apply",
+				"data":   map[string]any{"entities": map[string]any{entity("scene"): "on"}},
+			},
 		},
 	})
 	s.Require().NoError(err, "Failed to create script")
@@ -360,7 +365,7 @@ func (s *ScriptToolDispatchTestSuite) TestDependenciesOfNestedSteps() {
 
 	result := s.CallTool("get_entity_dependencies", map[string]any{"entity_id": scriptEntityID})
 	s.Require().False(result.IsError, "get_entity_dependencies should succeed: %s", resultText(result))
-	for _, want := range []string{entity("repeat"), entity("parallel"), entity("if"), entity("wait"), area, device} {
+	for _, want := range []string{entity("repeat"), entity("parallel"), entity("if"), entity("wait"), entity("scene"), area, device} {
 		s.Contains(resultText(result), want)
 	}
 }

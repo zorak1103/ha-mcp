@@ -60,6 +60,19 @@ func TestGetEntityDependencies_NestedSteps(t *testing.T) {
 		{"if", map[string]any{"if": []any{stateCondition("light.a")}, "then": []any{toggleStep("light.b")}}, []string{"light.a", "light.b"}},
 		{"if template", map[string]any{"if": "{{ true }}", "then": []any{toggleStep("light.b")}}, []string{"light.b"}},
 		{"wait_for_trigger", map[string]any{"wait_for_trigger": []any{map[string]any{"trigger": "state", "entity_id": "light.a"}}}, []string{"light.a"}},
+		{"scene.apply map keys", map[string]any{"action": "scene.apply", "data": map[string]any{
+			"transition": 2,
+			"entities": map[string]any{
+				"light.b": map[string]any{"state": "on", "brightness": 120},
+				"light.a": "on",
+			},
+		}}, []string{"light.a", "light.b"}},
+		{"nested scene.apply map keys", map[string]any{"if": "{{ true }}", "then": []any{
+			map[string]any{"action": "scene.apply", "data": map[string]any{"entities": map[string]any{"light.a": "on"}}},
+		}}, []string{"light.a"}},
+		{"map keys that are no entity IDs", map[string]any{"action": "scene.apply", "data": map[string]any{
+			"entities": map[string]any{"light.a": "on", "brightness": 1, "Not.An.ID": "on"},
+		}}, []string{"light.a"}},
 		{"shorthand conditions", map[string]any{"if": []any{map[string]any{"or": []any{
 			map[string]any{"and": []any{stateCondition("light.a")}},
 			map[string]any{"not": []any{stateCondition("light.b")}},
@@ -419,6 +432,7 @@ func TestAnalysisHandlers_shouldRecurseIntoKey(t *testing.T) {
 		{name: "then key should recurse", key: "then", want: true},
 		{name: "else key should recurse", key: "else", want: true},
 		{name: "default key should recurse", key: "default", want: true},
+		{name: "entities key should recurse", key: "entities", want: true},
 		{name: "entity_id key should not recurse", key: "entity_id", want: false},
 		{name: "service key should not recurse", key: "service", want: false},
 		{name: "random key should not recurse", key: "random_key", want: false},
