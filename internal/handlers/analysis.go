@@ -121,7 +121,7 @@ func (h *AnalysisHandlers) analyzeEntityTool() mcp.Tool {
 func (h *AnalysisHandlers) getEntityDependenciesTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "get_entity_dependencies",
-		Description: "Get all entities that an automation or script depends on. Shows triggers, conditions, and action targets.",
+		Description: "Get all entities that an automation or script depends on. Shows triggers, conditions, and action targets, including entities only named in a value or template (type 'reference'). 'variables' lists the entities named in variables, trigger_variables, script fields and blueprint input.",
 		InputSchema: mcp.JSONSchema{
 			Type:        "object",
 			Description: "Parameters for getting entity dependencies",

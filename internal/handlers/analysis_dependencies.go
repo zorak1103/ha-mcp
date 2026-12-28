@@ -277,13 +277,14 @@ func addReferences(seen map[string]DependencyEntry, entityIDs []string) {
 
 // templateEntityPattern matches the entity IDs in a Jinja template: a quoted string that
 // is one entity ID (states('light.a')) or a states.light.a access. Bare names are not
-// matched, since trigger.to_state has the same shape.
-var templateEntityPattern = regexp.MustCompile(`['"]([a-z_]+\.[a-z0-9_]+)['"]|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
+// matched, since trigger.to_state has the same shape. Group 1 is the quoted ID, group 2 a
+// concatenation after it, group 3 the accessed ID.
+var templateEntityPattern = regexp.MustCompile(`['"]([a-z_]+\.[a-z0-9_]+)['"](\s*[~+])?|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
 
 // templateLookupPattern is templateEntityPattern for a template that renders a name (a
 // templated action): a quoted 'light.turn_on' is no entity there, so a quoted ID counts only
-// as the first argument of a state function.
-var templateLookupPattern = regexp.MustCompile(`\b(?:states|is_state|state_attr|is_state_attr|has_value|expand)\(\s*['"]([a-z_]+\.[a-z0-9_]+)['"]|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
+// as the first argument of a state function or as an index of states. Same groups.
+var templateLookupPattern = regexp.MustCompile(`\b(?:(?:states|is_state|state_attr|is_state_attr|has_value|expand)\(|states\[)\s*['"]([a-z_]+\.[a-z0-9_]+)['"](\s*[~+])?|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
 
 // templateStateProperties are the state object properties that templates name as quoted
 // paths (map(attribute='attributes.friendly_name')), which look like entity IDs.
@@ -294,18 +295,21 @@ func isTemplate(s string) bool {
 }
 
 // templateEntityIDs returns the entity IDs that pattern (templateEntityPattern or
-// templateLookupPattern) finds in s, or none when s is no template. State property paths
-// and imported template files (tools.jinja) are left out.
+// templateLookupPattern) finds in s, or none when s is no template. Left out are state
+// property paths, imported template files (tools.jinja) and the parts of a concatenated ID
+// ('sensor.battery_' ~ room; no entity ID ends in an underscore).
 func templateEntityIDs(s string, pattern *regexp.Regexp) []string {
 	if !isTemplate(s) {
 		return nil
 	}
 	var ids []string
 	for _, match := range pattern.FindAllStringSubmatch(s, -1) {
-		id := cmp.Or(match[1], match[2])
-		if domain, object, _ := strings.Cut(id, "."); !templateStateProperties[domain] && object != "jinja" {
-			ids = append(ids, id)
+		id := cmp.Or(match[1], match[3])
+		domain, object, _ := strings.Cut(id, ".")
+		if match[2] != "" || strings.HasSuffix(id, "_") || templateStateProperties[domain] || object == "jinja" {
+			continue
 		}
+		ids = append(ids, id)
 	}
 	return ids
 }
@@ -388,13 +392,18 @@ var userKeyedMaps = map[string]bool{
 }
 
 // recurseIntoNestedStructures searches every value of m, as the reverse lookups do; of the
-// names under nameKeys only the state lookups in a template count. It goes in sorted key
+// names under nameKeys only templates count: every ID in a condition, which renders a
+// boolean, but only the state lookups where the template renders a name. It goes in sorted key
 // order: an entity keeps its first entry, so the order must be stable.
 func (h *AnalysisHandlers) recurseIntoNestedStructures(m map[string]any, userKeys bool, seen map[string]DependencyEntry) {
 	for _, key := range slices.Sorted(maps.Keys(m)) {
 		if names := formatter.StringList(m[key]); nameKeys[key] && !userKeys && len(names) > 0 {
+			pattern := templateLookupPattern
+			if key == "condition" {
+				pattern = templateEntityPattern
+			}
 			for _, name := range names {
-				addReferences(seen, templateEntityIDs(name, templateLookupPattern))
+				addReferences(seen, templateEntityIDs(name, pattern))
 			}
 			continue
 		}
@@ -411,10 +420,14 @@ func (h *AnalysisHandlers) recurseIntoNestedStructures(m map[string]any, userKey
 // comma-separated string ("light.a, light.b"), so every item is split on ",", each part
 // trimmed of spaces and empty parts dropped, keeping the order. HA splits only a bare
 // string (a list item with a comma fails its validation); splitting list items as well is
-// harmless leniency for configs HA would reject anyway.
+// harmless leniency for configs HA would reject anyway. A template is not an ID and is
+// left out; the walk over all values finds the IDs in it.
 func (h *AnalysisHandlers) extractEntityIDs(m map[string]any) []string {
 	var ids []string
 	for _, item := range formatter.StringList(m[attrEntityID]) {
+		if isTemplate(item) {
+			continue
+		}
 		ids = append(ids, splitEntityIDString(item)...)
 	}
 	return ids

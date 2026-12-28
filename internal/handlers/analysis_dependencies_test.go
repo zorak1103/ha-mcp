@@ -465,6 +465,21 @@ func TestGetEntityDependencies_EntitiesOutsideEntityID(t *testing.T) {
 		{"action list inside a variable", map[string]any{"variables": map[string]any{
 			"steps": []any{map[string]any{"action": "light.turn_on"}},
 		}}, nil},
+		{"condition template with quoted IDs", map[string]any{
+			"condition": "{{ expand('light.a', 'light.b') | list | count > 0 and states['light.c'].state == 'on' }}",
+		}, []string{"light.a", "light.b", "light.c"}},
+		{"action template with states index", map[string]any{
+			"action": "{{ 'light.turn_on' if states['sensor.a'].state == 'on' else 'light.turn_off' }}",
+		}, []string{"sensor.a"}},
+		{"entity_id template", map[string]any{"action": "light.turn_on", "target": map[string]any{
+			"entity_id": "{{ ['light.a','light.b'] | first }}",
+		}}, []string{"light.a", "light.b"}},
+		{"entity_id template without IDs", map[string]any{"variables": map[string]any{
+			"entity_id": "{{ trigger.entity_id }}",
+		}}, nil},
+		{"concatenated IDs", map[string]any{"variables": map[string]any{
+			"x": "{{ states('sensor.battery_' ~ room) }} {{ states('sensor.room' ~ n) }} {{ states(\"sensor.x\"+n) }} {{ states('sensor.a') + 1 }}",
+		}}, []string{"sensor.a"}},
 		{"template import", map[string]any{"variables": map[string]any{
 			"x": "{% from 'tools.jinja' import f %}{{ f('light.a') }}",
 		}}, []string{"light.a"}},
