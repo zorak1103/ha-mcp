@@ -50,6 +50,7 @@ var auditFileOwners = map[string][]string{
 	"entities_manage.go":                  {"manage_entity"},
 	"entities_manage_options.go":          {"manage_entity"},
 	"entities_presence.go":                {"query_entities"},
+	"entities_statistics.go":              {"query_entities"},
 	"find_references.go":                  {"find_references"},
 	"floors.go":                           {"manage_floor"},
 	"hacs.go":                             {"manage_hacs"},

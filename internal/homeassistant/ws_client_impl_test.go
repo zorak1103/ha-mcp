@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1222,6 +1223,40 @@ func TestWSClientImpl_BrowseMedia(t *testing.T) {
 	}
 }
 
+// TestWSClientImpl_GetStatistics_WindowAndOrder pins that the window is sent as given and that rows
+// follow the request order: cursor pagination needs the same order on every call.
+func TestWSClientImpl_GetStatistics_WindowAndOrder(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 3)
+	ids := []string{"sensor.d", "sensor.a", "sensor.c", "sensor.b", "sensor.a"}
+	impl := newWSClientImplWithSender(&mockWSClientSender{
+		sendCommandFunc: func(_ context.Context, _ string, params map[string]any) (*WSResultMessage, error) {
+			if params["start_time"] != "2026-02-01T00:00:00Z" || params["end_time"] != "2026-02-04T00:00:00Z" {
+				t.Errorf("window = %v to %v", params["start_time"], params["end_time"])
+			}
+			return makeWSResultMsg(map[string][]StatisticsResult{
+				"sensor.a": {{Start: 1}, {Start: 2}}, "sensor.b": {{Start: 1}}, "sensor.c": {{Start: 1}}, "sensor.d": {{Start: 1}},
+			}), nil
+		},
+	})
+
+	for range 20 {
+		stats, err := impl.GetStatistics(context.Background(), ids, "day", start, end)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got := make([]string, 0, len(stats))
+		for _, s := range stats {
+			got = append(got, s.StatisticID)
+		}
+		if want := []string{"sensor.d", "sensor.a", "sensor.a", "sensor.c", "sensor.b"}; !slices.Equal(got, want) {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestWSClientImpl_GetStatistics(t *testing.T) {
 	t.Parallel()
 
@@ -1249,7 +1284,7 @@ func TestWSClientImpl_GetStatistics(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	stats, err := impl.GetStatistics(ctx, []string{"sensor.energy", "sensor.power"}, "hour")
+	stats, err := impl.GetStatistics(ctx, []string{"sensor.energy", "sensor.power"}, "hour", time.Now().Add(-24*time.Hour), time.Now())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2824,7 +2859,7 @@ func TestWSClientImplWithSender_GetStatistics(t *testing.T) {
 	}
 
 	client := newWSClientImplWithSender(mock)
-	stats, err := client.GetStatistics(context.Background(), []string{"sensor.energy"}, "hour")
+	stats, err := client.GetStatistics(context.Background(), []string{"sensor.energy"}, "hour", time.Now().Add(-24*time.Hour), time.Now())
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -3519,7 +3554,7 @@ func TestWSClientImplWithSender_GetStatistics_Error(t *testing.T) {
 	}
 
 	client := newWSClientImplWithSender(mock)
-	_, err := client.GetStatistics(context.Background(), []string{"sensor.test"}, "hour")
+	_, err := client.GetStatistics(context.Background(), []string{"sensor.test"}, "hour", time.Now().Add(-24*time.Hour), time.Now())
 
 	if err == nil || !strings.Contains(err.Error(), "get statistics failed") {
 		t.Errorf("expected get statistics failed error, got: %v", err)
@@ -3536,7 +3571,7 @@ func TestWSClientImplWithSender_GetStatistics_UnmarshalError(t *testing.T) {
 	}
 
 	client := newWSClientImplWithSender(mock)
-	_, err := client.GetStatistics(context.Background(), []string{"sensor.test"}, "hour")
+	_, err := client.GetStatistics(context.Background(), []string{"sensor.test"}, "hour", time.Now().Add(-24*time.Hour), time.Now())
 
 	if err == nil || !strings.Contains(err.Error(), "failed to unmarshal") {
 		t.Errorf("expected unmarshal error, got: %v", err)

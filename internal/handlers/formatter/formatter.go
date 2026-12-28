@@ -49,6 +49,11 @@ type HistoryOptions struct {
 	Verbose      bool
 	Limit        int
 	EntityExists bool // Set to true if entity exists (via GetState), used for empty history messaging
+	// BeforeRetention marks a period that ended before HA's default recorder retention began, so
+	// purged states are the most likely reason for an empty history.
+	BeforeRetention bool
+	// HasStatistics marks an entity with long-term statistics, which outlive the recorder retention.
+	HasStatistics bool
 	// Location is the zone natural timestamps are shown in; nil means UTC. The output does not
 	// name it, the caller has to.
 	Location *time.Location

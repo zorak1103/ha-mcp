@@ -376,7 +376,7 @@ func (m *mockClientForPool) UpdateDashboard(_ context.Context, _ string, _ Dashb
 func (m *mockClientForPool) DeleteDashboard(_ context.Context, _ string) error {
 	return nil
 }
-func (m *mockClientForPool) GetStatistics(_ context.Context, _ []string, _ string) ([]StatisticsResult, error) {
+func (m *mockClientForPool) GetStatistics(_ context.Context, _ []string, _ string, _, _ time.Time) ([]StatisticsResult, error) {
 	return nil, nil
 }
 func (m *mockClientForPool) GetTriggersForTarget(_ context.Context, _ Target, _ *bool) ([]string, error) {

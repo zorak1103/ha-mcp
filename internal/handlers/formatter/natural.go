@@ -118,17 +118,7 @@ Please verify:
 - The entity exists in your Home Assistant instance
 - You have access permissions to view this entity`, entityID), nil
 		}
-		return fmt.Sprintf(`No history found for %s.
-
-Possible reasons:
-- Entity may be excluded from recorder configuration
-- Entity may have been newly created
-- No state changes occurred in the requested period
-
-Tips:
-- Check recorder configuration to ensure entity is not excluded
-- For new entities, history may not be available yet
-- Try increasing the time range if using filters`, entityID), nil
+		return formatNoHistory(entityID, opts), nil
 	}
 
 	var parts []string
@@ -172,6 +162,34 @@ Tips:
 	}
 
 	return strings.Join(parts, "\n"), nil
+}
+
+// formatNoHistory explains an empty history of an existing entity, the most likely reason first.
+func formatNoHistory(entityID string, opts HistoryOptions) string {
+	const retention = "The requested period may be older than the recorder retention (purge_keep_days, default 10 days)"
+	reasons := []string{
+		"Entity may be excluded from recorder configuration",
+		"Entity may have been newly created",
+		"No state changes occurred in the requested period",
+	}
+	if opts.BeforeRetention {
+		reasons = slices.Insert(reasons, 0, retention)
+	} else {
+		reasons = append(reasons, retention)
+	}
+
+	var tips []string
+	if opts.HasStatistics {
+		tips = append(tips, fmt.Sprintf(
+			"This entity has a state_class, so long-term statistics may cover the period: query_entities with mode=statistics, statistic_ids=[%q] and the same time range", entityID))
+	}
+	tips = append(tips,
+		"Check recorder configuration to ensure entity is not excluded",
+		"For new entities, history may not be available yet",
+		"Try increasing the time range if using filters")
+
+	return fmt.Sprintf("No history found for %s.\n\nPossible reasons:\n- %s\n\nTips:\n- %s",
+		entityID, strings.Join(reasons, "\n- "), strings.Join(tips, "\n- "))
 }
 
 // formatHistoryAttributes formats relevant attributes for verbose history output.

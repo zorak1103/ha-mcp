@@ -413,7 +413,7 @@ func (m *mockNonCloserClient) UpdateDashboard(_ context.Context, _ string, _ Das
 func (m *mockNonCloserClient) DeleteDashboard(_ context.Context, _ string) error {
 	return nil
 }
-func (m *mockNonCloserClient) GetStatistics(_ context.Context, _ []string, _ string) ([]StatisticsResult, error) {
+func (m *mockNonCloserClient) GetStatistics(_ context.Context, _ []string, _ string, _, _ time.Time) ([]StatisticsResult, error) {
 	return []StatisticsResult{}, nil
 }
 func (m *mockNonCloserClient) GetTriggersForTarget(_ context.Context, _ Target, _ *bool) ([]string, error) {

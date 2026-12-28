@@ -137,7 +137,7 @@ type Client interface {
 	DeleteDashboard(ctx context.Context, dashboardID string) error
 
 	// Statistics operations
-	GetStatistics(ctx context.Context, statIDs []string, period string) ([]StatisticsResult, error)
+	GetStatistics(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]StatisticsResult, error)
 
 	// Target operations - get applicable triggers, conditions, and services for targets
 	GetTriggersForTarget(ctx context.Context, target Target, expandGroup *bool) ([]string, error)

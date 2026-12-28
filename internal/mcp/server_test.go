@@ -336,7 +336,7 @@ func (m *mockHAClient) DeleteDashboard(_ context.Context, _ string) error {
 	return nil
 }
 
-func (m *mockHAClient) GetStatistics(_ context.Context, _ []string, _ string) ([]homeassistant.StatisticsResult, error) {
+func (m *mockHAClient) GetStatistics(_ context.Context, _ []string, _ string, _, _ time.Time) ([]homeassistant.StatisticsResult, error) {
 	return nil, nil
 }
 

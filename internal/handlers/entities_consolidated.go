@@ -57,9 +57,9 @@ var queryEntitiesArgModes = map[string][]string{
 	"group_by":      {queryModeCurrent},
 	attrEntityID:    {queryModeHistory},
 	attrEntityIDs:   {queryModeHistory},
-	"start_time":    {queryModeHistory},
-	"end_time":      {queryModeHistory},
-	"hours":         {queryModeHistory},
+	"start_time":    {queryModeHistory, queryModeStatistics},
+	"end_time":      {queryModeHistory, queryModeStatistics},
+	"hours":         {queryModeHistory, queryModeStatistics},
 	"attribute":     {queryModeHistory},
 	"statistic_ids": {queryModeStatistics},
 	"period":        {queryModeStatistics},
@@ -593,7 +593,7 @@ func queryEntitiesDescription() string {
 Modes:
 - current: Get current entity states with optional filters (domain, state, name_contains, pagination)
 - history: Get historical state changes for one entity (entity_id) or several (entity_ids)
-- statistics: Get long-term statistics for entities (requires statistic_ids array)
+- statistics: Get long-term statistics for entities (requires statistic_ids array). Covers the last 24 hours unless hours or start_time/end_time is given; reaches data older than the recorder keeps history
 - domains: List all available entity domains with counts
 - presence: Analyze person entities and device tracker correlation
 - health: Detect problematic entities (unavailable, unknown, disabled, orphaned, stale)
@@ -604,6 +604,7 @@ Examples:
 - Get history of several entities: {"mode": "history", "entity_ids": ["climate.bedroom", "sensor.temperature"], "hours": 6}
 - When did an attribute change: {"mode": "history", "entity_id": "climate.bedroom", "attribute": "preset_mode", "hours": 24}
 - Get statistics: {"mode": "statistics", "statistic_ids": ["sensor.energy"]}
+- Daily statistics of an old period: {"mode": "statistics", "statistic_ids": ["sensor.energy"], "period": "day", "start_time": "2024-01-01T00:00:00Z", "end_time": "2024-02-01T00:00:00Z"}
 - List domains: {"mode": "domains"}
 - Health check: {"mode": "health"}
 - Health filtered: {"mode": "health", "categories": ["unavailable", "unknown"]}`
@@ -665,15 +666,15 @@ func queryEntitiesProperties() map[string]mcp.JSONSchema {
 		},
 		"start_time": {
 			Type:        "string",
-			Description: "Start time in RFC3339 format (e.g., '2024-01-15T10:00:00Z'). Only for mode=history",
+			Description: "Start time in RFC3339 format (e.g., '2024-01-15T10:00:00Z'), default 24 hours ago. Only for mode=history/statistics",
 		},
 		"end_time": {
 			Type:        "string",
-			Description: "End time in RFC3339 format (e.g., '2024-01-15T18:00:00Z'). Only for mode=history",
+			Description: "End time in RFC3339 format (e.g., '2024-01-15T18:00:00Z'), default now. Only for mode=history/statistics",
 		},
 		"hours": {
 			Type:        "number",
-			Description: "Number of hours to look back. Only for mode=history",
+			Description: "Number of hours to look back from now (takes precedence over start_time). Only for mode=history/statistics",
 		},
 		"attribute": {
 			Type:        "string",
@@ -687,7 +688,7 @@ func queryEntitiesProperties() map[string]mcp.JSONSchema {
 		},
 		"period": {
 			Type:        "string",
-			Description: "Statistics period: 5minute, hour, day, week, month. Only for mode=statistics",
+			Description: "Statistics period: 5minute, hour (default), day, week, month. 5minute data is purged with the recorder history, the others are kept. Only for mode=statistics",
 			Enum:        []string{"5minute", "hour", "day", "week", "month"},
 		},
 		// Common parameters
@@ -1120,142 +1121,6 @@ func (h *ConsolidatedEntityQueryHandlers) formatStatesNaturalByIntegration(
 	}, nil
 }
 
-// handleStatistics handles mode=statistics requests (adapted from statistics.go).
-func (h *ConsolidatedEntityQueryHandlers) handleStatistics(
-	ctx context.Context,
-	client homeassistant.Client,
-	args map[string]any,
-) (*mcp.ToolsCallResult, error) {
-	statIDs, err := parseStatisticIDsLenient(args)
-	if err != nil {
-		return errorResult(err.Error()), nil
-	}
-
-	period := "hour"
-	if p, ok := args["period"].(string); ok && p != "" {
-		period = p
-	}
-
-	statistics, err := client.GetStatistics(ctx, statIDs, period)
-	if err != nil {
-		return errorResult(fmt.Sprintf("Error getting statistics: %v", err)), nil
-	}
-
-	filtersMap := buildStatisticsFiltersMap(statIDs, period)
-	paginationParams, err := ParsePaginationParams(args, filtersMap)
-	if err != nil {
-		return errorResult(fmt.Sprintf("error parsing pagination parameters: %v", err)), nil
-	}
-
-	// Parse format parameter
-	formatStr, _ := args["format"].(string)
-	format := formatter.ParseFormat(formatStr)
-
-	// Use natural format
-	if format == formatter.FormatNatural {
-		return h.formatStatisticsNatural(ApplyPagination(statistics, paginationParams), paginationParams)
-	}
-
-	// JSON format (backward compatible), a page shrunk to the byte budget
-	render := func(page PaginatedResponse[homeassistant.StatisticsResult]) ([]byte, error) {
-		items := page.Items
-		if items == nil {
-			items = []homeassistant.StatisticsResult{} // an array, never null
-		}
-		result, marshalErr := json.Marshal(items)
-		if marshalErr != nil {
-			return nil, marshalErr
-		}
-		return buildPaginatedStatisticsResponse(page, result), nil
-	}
-	_, response, err := ApplyBudgetedPagination(statistics, paginationParams, mcp.JSONResponseBudgetFromContext(ctx), render)
-	if err != nil {
-		return errorResult(fmt.Sprintf("Error formatting statistics: %v", err)), nil
-	}
-
-	return &mcp.ToolsCallResult{
-		Content: []mcp.ContentBlock{mcp.NewTextContent(string(response))},
-	}, nil
-}
-
-// formatStatisticsNatural formats statistics using natural language.
-func (h *ConsolidatedEntityQueryHandlers) formatStatisticsNatural(
-	paginated PaginatedResponse[homeassistant.StatisticsResult],
-	paginationParams PaginationParams,
-) (*mcp.ToolsCallResult, error) {
-	var output strings.Builder
-
-	// Group by statistic_id
-	groupedStats := make(map[string][]homeassistant.StatisticsResult)
-	for _, stat := range paginated.Items {
-		groupedStats[stat.StatisticID] = append(groupedStats[stat.StatisticID], stat)
-	}
-
-	// Sort statistic IDs for consistent output
-	var statIDs []string
-	for id := range groupedStats {
-		statIDs = append(statIDs, id)
-	}
-	slices.Sort(statIDs)
-
-	fmt.Fprintf(&output, "Statistics for %d entities:\n\n", len(statIDs))
-
-	for _, statID := range statIDs {
-		stats := groupedStats[statID]
-		fmt.Fprintf(&output, "## %s\n", statID)
-		fmt.Fprintf(&output, "%d data points\n\n", len(stats))
-
-		// Show recent entries
-		showCount := min(5, len(stats))
-		for i := len(stats) - showCount; i < len(stats); i++ {
-			stat := stats[i]
-			timestamp := stat.StartTime().Format(time.RFC3339)
-			values := formatStatValues(stat)
-			if values != "" {
-				fmt.Fprintf(&output, "- %s: %s\n", timestamp, values)
-			}
-		}
-		output.WriteString("\n")
-	}
-
-	// Add pagination info if paginated
-	if paginated.Pagination.HasMore && paginated.Pagination.NextCursor != nil {
-		fmt.Fprintf(&output, "\n[Page %d of results. Use cursor='%s' for next page]",
-			(paginated.Pagination.Offset/paginationParams.Limit)+1,
-			*paginated.Pagination.NextCursor)
-	}
-
-	return &mcp.ToolsCallResult{
-		Content: []mcp.ContentBlock{mcp.NewTextContent(output.String())},
-	}, nil
-}
-
-// formatStatValues formats individual stat fields.
-func formatStatValues(stat homeassistant.StatisticsResult) string {
-	var values []string
-
-	if stat.Mean != nil {
-		values = append(values, fmt.Sprintf("mean=%.2f", *stat.Mean))
-	}
-	if stat.Min != nil {
-		values = append(values, fmt.Sprintf("min=%.2f", *stat.Min))
-	}
-	if stat.Max != nil {
-		values = append(values, fmt.Sprintf("max=%.2f", *stat.Max))
-	}
-	if stat.Sum != nil {
-		values = append(values, fmt.Sprintf("sum=%.2f", *stat.Sum))
-	}
-	if stat.State != nil {
-		values = append(values, fmt.Sprintf("state=%.2f", *stat.State))
-	}
-	if stat.Change != nil {
-		values = append(values, fmt.Sprintf("change=%.2f", *stat.Change))
-	}
-
-	return strings.Join(values, ", ")
-}
-
 // handleDomains handles mode=domains requests (adapted from handleListDomains).
 func (h *ConsolidatedEntityQueryHandlers) handleDomains(
 	ctx context.Context,
@@ -1337,61 +1202,6 @@ func (h *ConsolidatedEntityQueryHandlers) formatDomainsNatural(
 	return &mcp.ToolsCallResult{
 		Content: []mcp.ContentBlock{mcp.NewTextContent(output.String())},
 	}
-}
-
-// parseStatisticIDsLenient extracts and validates statistic_ids from args.
-func parseStatisticIDsLenient(args map[string]any) ([]string, error) {
-	statIDsRaw, ok := args["statistic_ids"]
-	if !ok {
-		return nil, fmt.Errorf("statistic_ids is required")
-	}
-
-	statIDsSlice, ok := statIDsRaw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("statistic_ids must be an array")
-	}
-
-	statIDs := make([]string, 0, len(statIDsSlice))
-	for _, id := range statIDsSlice {
-		if s, ok := id.(string); ok {
-			statIDs = append(statIDs, s)
-		}
-	}
-
-	if len(statIDs) == 0 {
-		return nil, fmt.Errorf("at least one statistic_id is required")
-	}
-
-	return statIDs, nil
-}
-
-// buildStatisticsFiltersMap creates a map of filter values for pagination hash.
-func buildStatisticsFiltersMap(statIDs []string, period string) map[string]any {
-	filters := make(map[string]any)
-	filters["statistic_ids"] = statIDs
-	filters["period"] = period
-	return filters
-}
-
-// paginatedStatisticsResponse wraps statistics output with pagination metadata.
-type paginatedStatisticsResponse struct {
-	Items      json.RawMessage    `json:"items"`
-	Pagination PaginationMetadata `json:"pagination"`
-}
-
-// buildPaginatedStatisticsResponse creates the final response JSON.
-func buildPaginatedStatisticsResponse(paginated PaginatedResponse[homeassistant.StatisticsResult], itemsOutput []byte) []byte {
-	// If no pagination was applied (limit=0), return items directly for backwards compatibility
-	if paginated.Pagination.Limit == 0 {
-		return itemsOutput
-	}
-
-	response := paginatedStatisticsResponse{
-		Items:      itemsOutput,
-		Pagination: paginated.Pagination,
-	}
-	result, _ := json.Marshal(response)
-	return result
 }
 
 // RegisterConsolidatedEntityQueryTools registers the consolidated query_entities tool.

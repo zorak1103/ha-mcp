@@ -1572,15 +1572,14 @@ func (c *wsClientImpl) DeleteDashboard(ctx context.Context, dashboardID string) 
 // Statistics Operations (WebSocket-only)
 // =============================================================================
 
-// GetStatistics retrieves long-term statistics for entities.
-func (c *wsClientImpl) GetStatistics(ctx context.Context, statIDs []string, period string) ([]StatisticsResult, error) {
-	// Default to last 24 hours if no start_time provided
-	startTime := time.Now().Add(-24 * time.Hour)
-
+// GetStatistics retrieves long-term statistics for entities. Rows follow the order of statIDs,
+// so that offset and cursor pagination see the same sequence on every call.
+func (c *wsClientImpl) GetStatistics(ctx context.Context, statIDs []string, period string, start, end time.Time) ([]StatisticsResult, error) {
 	params := map[string]any{
 		"statistic_ids": statIDs,
 		"period":        period,
-		"start_time":    startTime.Format(time.RFC3339),
+		"start_time":    start.Format(time.RFC3339),
+		"end_time":      end.Format(time.RFC3339),
 	}
 
 	result, err := c.ws.SendCommand(ctx, "recorder/statistics_during_period", params)
@@ -1595,7 +1594,9 @@ func (c *wsClientImpl) GetStatistics(ctx context.Context, statIDs []string, peri
 	}
 
 	var allStats []StatisticsResult
-	for statID, stats := range statsMap {
+	for _, statID := range statIDs {
+		stats := statsMap[statID]
+		delete(statsMap, statID) // an id requested twice is returned once
 		// Populate StatisticID from map key (HA API returns it only as key, not in entries)
 		for i := range stats {
 			stats[i].StatisticID = statID
