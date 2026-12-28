@@ -4243,6 +4243,46 @@ func TestWSClientImplWithSender_UpdateDeviceRegistryEntry_DisabledBySerializatio
 	}
 }
 
+// Issue #530: Home Assistant lists the computed-name placeholder in an entity's
+// aliases as null and drops "" on write, so it must go back out as null.
+func TestWSClientImplWithSender_EntityAliases_PlaceholderRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	var sent map[string]any
+	mock := &mockWSClientSender{
+		sendCommandFunc: func(_ context.Context, msgType string, params map[string]any) (*WSResultMessage, error) {
+			entry := map[string]any{"entity_id": "light.x", "aliases": []any{nil, "lamp"}}
+			if msgType == "config/entity_registry/get" {
+				return makeWSResultMsg(entry), nil
+			}
+			sent = params
+			return makeWSResultMsg(map[string]any{"entity_entry": entry}), nil
+		},
+	}
+	client := newWSClientImplWithSender(mock)
+	entry, err := client.GetEntityRegistryEntry(context.Background(), "light.x")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err := client.UpdateEntityRegistryEntry(context.Background(), "light.x", EntityRegistryUpdateConfig{Aliases: entry.Aliases}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got, err := json.Marshal(sent["aliases"])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(got) != `[null,"lamp"]` {
+		t.Errorf("sent aliases = %s, want [null,\"lamp\"]", got)
+	}
+
+	if _, err := client.UpdateEntityRegistryEntry(context.Background(), "light.x", EntityRegistryUpdateConfig{Aliases: []string{}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, _ := json.Marshal(sent["aliases"]); string(got) != "[]" {
+		t.Errorf("sent aliases = %s, want [] (clear)", got)
+	}
+}
+
 // Issue #446: entity name, icon and area_id clear with JSON null; "" is the
 // internal clear sentinel and must not be sent verbatim.
 func TestWSClientImplWithSender_UpdateEntityRegistryEntry_ClearSerialization(t *testing.T) {

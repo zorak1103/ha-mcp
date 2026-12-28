@@ -243,7 +243,7 @@ func TestManageEntity_UpdateSensorOptions_ChecksRenamedEntity(t *testing.T) {
 
 func TestManageEntity_GetShowsSensorOptions(t *testing.T) {
 	t.Parallel()
-	mock := &UniversalMockClient{GetEntityRegistryFn: registryFn(homeassistant.EntityRegistryEntry{
+	mock := &UniversalMockClient{GetEntityRegistryEntryFn: registryEntryByID(homeassistant.EntityRegistryEntry{
 		EntityID: optionsTestEntity,
 		Options: map[string]any{
 			"sensor":       map[string]any{"unit_of_measurement": "L/min", "display_precision": 1.0, "suggested_display_precision": nil},
@@ -273,7 +273,7 @@ func TestManageEntity_JSONOmitsNonSensorOptions(t *testing.T) {
 		"lock": map[string]any{"default_code": "4711"},
 	}}
 	mock := &UniversalMockClient{
-		GetEntityRegistryFn: registryFn(entry),
+		GetEntityRegistryEntryFn: registryEntryByID(entry),
 		UpdateEntityRegistryEntryFn: func(context.Context, string, homeassistant.EntityRegistryUpdateConfig) (*homeassistant.EntityRegistryEntry, error) {
 			updated := entry
 			return &updated, nil

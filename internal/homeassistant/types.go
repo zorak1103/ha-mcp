@@ -631,7 +631,10 @@ type EntityRegistryEntry struct {
 	Icon           string   `json:"icon,omitempty"`
 	UniqueID       string   `json:"unique_id,omitempty"`
 	Labels         []string `json:"labels,omitempty"`
-	Aliases        []string `json:"aliases,omitempty"`
+	// Aliases is only set by GetEntityRegistryEntry and UpdateEntityRegistryEntry;
+	// the registry list has none. An "" stands for Home Assistant's null, the
+	// placeholder for the entity's computed name.
+	Aliases []string `json:"aliases,omitempty"`
 	// Options holds the per-domain entity options ("sensor", "conversation", ...),
 	// each value being that domain's options object. It can hold secrets (a lock's
 	// default_code), so never output it unfiltered.
@@ -671,12 +674,14 @@ type AreaRegistryEntry struct {
 // EntityRegistryUpdateConfig represents configuration for updating an entity registry entry.
 // Fields use pointer types to distinguish "not provided" from "set to empty".
 type EntityRegistryUpdateConfig struct {
-	Name        *string  `json:"name,omitempty"`
-	Icon        *string  `json:"icon,omitempty"`
-	AreaID      *string  `json:"area_id,omitempty"`
-	DisabledBy  *string  `json:"disabled_by,omitempty"`
-	HiddenBy    *string  `json:"hidden_by,omitempty"`
-	Labels      []string `json:"labels,omitempty"`
+	Name       *string  `json:"name,omitempty"`
+	Icon       *string  `json:"icon,omitempty"`
+	AreaID     *string  `json:"area_id,omitempty"`
+	DisabledBy *string  `json:"disabled_by,omitempty"`
+	HiddenBy   *string  `json:"hidden_by,omitempty"`
+	Labels     []string `json:"labels,omitempty"`
+	// Aliases replaces the whole list. An "" is sent as null, the placeholder for
+	// the entity's computed name.
 	Aliases     []string `json:"aliases,omitempty"`
 	NewEntityID *string  `json:"new_entity_id,omitempty"`
 	// OptionsDomain names the entity options block Options replaces; empty means

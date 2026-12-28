@@ -501,6 +501,19 @@ func (m *UniversalMockClient) GetEntityRegistry(ctx context.Context) ([]homeassi
 	return []homeassistant.EntityRegistryEntry{}, nil
 }
 
+// registryEntryByID is a GetEntityRegistryEntryFn that serves entries by entity
+// ID and rejects any other ID the way Home Assistant does.
+func registryEntryByID(entries ...homeassistant.EntityRegistryEntry) func(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
+	return func(_ context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
+		for _, entry := range entries {
+			if entry.EntityID == entityID {
+				return &entry, nil
+			}
+		}
+		return nil, fmt.Errorf("get entity registry entry failed: %w: not_found - Entity not found", homeassistant.ErrCommandRejected)
+	}
+}
+
 func (m *UniversalMockClient) GetEntityRegistryEntry(ctx context.Context, entityID string) (*homeassistant.EntityRegistryEntry, error) {
 	if m.GetEntityRegistryEntryFn != nil {
 		return m.GetEntityRegistryEntryFn(ctx, entityID)
