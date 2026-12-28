@@ -61,7 +61,12 @@ func (s *FindReferencesToolDispatchTestSuite) TestFindReferencesAcrossScriptAndD
 				"service": "input_boolean.turn_on",
 				"target":  map[string]any{"entity_id": targetEntityID},
 			},
+			map[string]any{
+				"action": "scene.apply",
+				"data":   map[string]any{"entities": map[string]any{targetEntityID: "on"}},
+			},
 		},
+		Variables: map[string]any{"ref": targetEntityID},
 	}
 	err = s.Client().CreateScript(s.Context(), scriptID, scriptConfig)
 	s.Require().NoError(err, "Failed to create script")
@@ -107,6 +112,8 @@ func (s *FindReferencesToolDispatchTestSuite) TestFindReferencesAcrossScriptAndD
 
 	text := resultText(result)
 	s.Contains(text, scriptEntityID, "expected the script reference to be found")
+	s.Contains(text, scriptEntityID+" /sequence/1/data/entities/"+targetEntityID, "expected the scene.apply map key to be found")
+	s.Contains(text, scriptEntityID+" /variables/ref", "expected the reference in variables to be found")
 	s.Contains(text, urlPath, "expected the dashboard reference to be found")
 }
 

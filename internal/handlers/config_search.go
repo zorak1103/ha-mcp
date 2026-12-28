@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +29,10 @@ type ConfigHit struct {
 
 // collectMatchPaths recursively walks node looking for string leaves that satisfy
 // match, returning the RFC 6901 pointer path to each match, rooted at prefix.
-// Map keys are visited in sorted order for deterministic output. A string under an
+// Map keys are visited in sorted order for deterministic output. A key shaped like an
+// entity ID (scene.apply's entities map) is matched too; other keys are config
+// structure and are not, or a text search for "target" would hit every step. A key
+// and its string value share one path, which is returned once. A string under an
 // entity_id key also matches when any of its comma-separated parts does (see
 // entityIDStringMatches); it still yields one path. This is the generic core behind
 // collectEntityPaths (whole entity IDs) and the predicate-based dashboard/free-text
@@ -51,26 +55,29 @@ func collectMatchPaths(node any, prefix string, match func(string) bool) []strin
 		}
 		return paths
 	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-
-		var paths []string
-		for _, k := range keys {
-			path := prefix + "/" + jsonpatch.EscapeSegment(k)
-			if s, ok := v[k].(string); ok && k == attrEntityID {
-				if entityIDStringMatches(s, match) {
-					paths = append(paths, path)
-				}
-				continue
-			}
-			paths = append(paths, collectMatchPaths(v[k], path, match)...)
-		}
-		return paths
+		return collectMapMatchPaths(v, prefix, match)
 	}
 	return nil
+}
+
+// collectMapMatchPaths is collectMatchPaths for a map: its keys and their values.
+func collectMapMatchPaths(m map[string]any, prefix string, match func(string) bool) []string {
+	var paths []string
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		path := prefix + "/" + jsonpatch.EscapeSegment(k)
+		keyMatches := entityIDPattern.MatchString(k) && match(k)
+		if s, ok := m[k].(string); ok {
+			if keyMatches || match(s) || (k == attrEntityID && entityIDStringMatches(s, match)) {
+				paths = append(paths, path)
+			}
+			continue
+		}
+		if keyMatches {
+			paths = append(paths, path)
+		}
+		paths = append(paths, collectMatchPaths(m[k], path, match)...)
+	}
+	return paths
 }
 
 // splitEntityIDString splits an entity_id string the way HA's cv.comp_entity_ids

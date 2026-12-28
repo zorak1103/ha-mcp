@@ -63,7 +63,9 @@ Returns matches grouped by type with the object id, JSON path (where applicable)
 Pass the entity_id or any text to look for as the required argument search, e.g. {"search": "climate.living_room"}.
 
 Matching: substring by default (search "light.kitchen" also finds "light.kitchen_2" and entity_ids inside Jinja templates); ` +
-			`match_mode "exact" matches only leaf values equal to search and skips template text.`,
+			`match_mode "exact" matches only values equal to search and skips template text. ` +
+			`Map keys that are entity_ids (scene.apply entities) are matched too. Automations and scripts are searched in ` +
+			`their steps, variables, trigger_variables, fields and blueprint inputs, not in alias or description.`,
 		InputSchema: mcp.JSONSchema{
 			Type:        schemaTypeObject,
 			Description: "Parameters for a cross-config reference search",
@@ -76,7 +78,7 @@ Matching: substring by default (search "light.kitchen" also finds "light.kitchen
 				"match_mode": {
 					Type: "string",
 					Description: "'substring' (default) matches search as a substring anywhere, including inside " +
-						"Jinja templates. 'exact' matches only leaf values equal to search.",
+						"Jinja templates. 'exact' matches only values (or entity_id map keys) equal to search.",
 					Enum: []string{"substring", "exact"},
 				},
 				"types": {
@@ -263,7 +265,8 @@ func findReferencesRequestedTypes(args map[string]any) map[string]bool {
 	return result
 }
 
-// scanAutomationsForReferences scans every automation's triggers/conditions/actions.
+// scanAutomationsForReferences scans every automation's triggers/conditions/actions
+// and automationSections.
 // If the load is interrupted it returns the hits of the configs read so far together with an error.
 func scanAutomationsForReferences(ctx context.Context, loader *ConfigLoader, client homeassistant.Client, match func(string) bool) ([]ConfigHit, error) {
 	automations, loadErr := loader.Automations(ctx, client)
@@ -273,16 +276,17 @@ func scanAutomationsForReferences(ctx context.Context, loader *ConfigLoader, cli
 		if auto.Err != nil || auto.Config == nil {
 			continue
 		}
-		hits = append(hits, configSectionHits("automation", auto.Entity.EntityID, match,
-			namedSection{"triggers", auto.Config.Triggers},
-			namedSection{"conditions", auto.Config.Conditions},
-			namedSection{"actions", auto.Config.Actions},
-		)...)
+		sections := append([]configSection{
+			{path: "/triggers", value: auto.Config.Triggers},
+			{path: "/conditions", value: auto.Config.Conditions},
+			{path: "/actions", value: auto.Config.Actions},
+		}, automationSections(auto.Config)...)
+		hits = append(hits, configSectionHits("automation", auto.Entity.EntityID, match, sections...)...)
 	}
 	return hits, loadErr
 }
 
-// scanScriptsForReferences scans every script's sequence. The loader reads each
+// scanScriptsForReferences scans every script's sequence and scriptSections. The loader reads each
 // config via GetScriptConfig: ListScripts returns live entity state only (no
 // "sequence" attribute), and GetScript would cost a full get_states per script.
 // If the load is interrupted it returns the hits of the configs read so far together with an error.
@@ -294,9 +298,10 @@ func scanScriptsForReferences(ctx context.Context, loader *ConfigLoader, client 
 		if script.Err != nil || script.Config == nil {
 			continue
 		}
-		hits = append(hits, configSectionHits("script", script.Entity.EntityID, match,
-			namedSection{"sequence", script.Config.Sequence},
-		)...)
+		sections := append([]configSection{
+			{path: "/sequence", value: script.Config.Sequence},
+		}, scriptSections(script.Config)...)
+		hits = append(hits, configSectionHits("script", script.Entity.EntityID, match, sections...)...)
 	}
 	return hits, loadErr
 }
@@ -315,7 +320,7 @@ func scanScenesForReferences(ctx context.Context, client homeassistant.Client, m
 			continue
 		}
 		hits = append(hits, configSectionHits("scene", scene.EntityID, match,
-			namedSection{configKeyEntityID, entities},
+			configSection{path: "/" + configKeyEntityID, value: entities},
 		)...)
 	}
 	return hits, nil
@@ -336,19 +341,13 @@ func scanAllDashboardsForReferences(ctx context.Context, loader *ConfigLoader, c
 	return hits, loadErr
 }
 
-// namedSection pairs a top-level config array with the pointer-path segment name it lives under.
-type namedSection struct {
-	name  string
-	items []any
-}
-
-// configSectionHits collects match hits across a set of named top-level config
-// sections (e.g. an automation's triggers/conditions/actions), tagging each with
+// configSectionHits collects match hits across a set of config sections (e.g. an
+// automation's triggers/conditions/actions/variables), tagging each with
 // objectType and objectID.
-func configSectionHits(objectType, objectID string, match func(string) bool, sections ...namedSection) []ConfigHit {
+func configSectionHits(objectType, objectID string, match func(string) bool, sections ...configSection) []ConfigHit {
 	var hits []ConfigHit
 	for _, sec := range sections {
-		for _, p := range collectMatchPaths(sec.items, "/"+sec.name, match) {
+		for _, p := range collectMatchPaths(sec.value, sec.path, match) {
 			hits = append(hits, ConfigHit{Type: objectType, ObjectID: objectID, Path: p})
 		}
 	}

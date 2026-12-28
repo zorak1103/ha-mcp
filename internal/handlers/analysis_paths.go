@@ -15,9 +15,9 @@ type ReferencePath struct {
 	Context string `json:"context,omitempty"`
 }
 
-// collectEntityPaths recursively walks node looking for string leaves that name
-// entityID as a whole ID (entityIDOccursIn: the value itself, a comma-separated
-// list, a template) and returns the RFC 6901 pointer path to each match, rooted
+// collectEntityPaths recursively walks node looking for string leaves and
+// entity ID map keys that name entityID as a whole ID (entityIDOccursIn: the value
+// itself, a comma-separated list, a template) and returns the RFC 6901 pointer path to each match, rooted
 // at prefix. Map keys are visited in sorted order for deterministic output.
 func collectEntityPaths(node any, entityID, prefix string) []string {
 	return collectMatchPaths(node, prefix, func(s string) bool { return entityIDOccursIn(s, entityID) })
@@ -71,8 +71,8 @@ const (
 	usedInBlueprintInput   = "blueprint_input"
 )
 
-// configSection is a part of an automation or script config outside its step
-// lists (triggers, conditions, actions, sequence).
+// configSection is one searched part of a config. find_references also uses it,
+// without a name, for the step lists (triggers, conditions, actions, sequence).
 type configSection struct {
 	name  string // used_in and excerpt section name
 	path  string // RFC 6901 pointer to value

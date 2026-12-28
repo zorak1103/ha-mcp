@@ -1531,6 +1531,15 @@ func TestHandleAnalyzeEntity_ConfigSectionsOutsideTheSteps(t *testing.T) {
 			wantExcerpts: refAt("blueprint_input"),
 		},
 		{
+			name:       "entity ID as a map key",
+			client:     script(`{"sequence":[{"action":"scene.apply","data":{"entities":{"sensor.temp":"on"}}}]}`),
+			wantUsedIn: "action",
+			wantPaths:  []string{"/sequence/0/data/entities/sensor.temp"},
+			wantExcerpts: []UsageExcerpt{
+				{Section: "action", Summary: "service scene.apply"},
+			},
+		},
+		{
 			name:       "script variables and fields",
 			client:     script(`{"sequence":[],"variables":{"t":"sensor.temp"},"fields":{"s":{"default":"sensor.temp"}}}`),
 			wantUsedIn: "variables, fields",
