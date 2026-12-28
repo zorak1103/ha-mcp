@@ -1153,7 +1153,7 @@ func TestFormatTraceNatural_ScriptSequenceSteps(t *testing.T) {
 		},
 	}
 
-	got := handler.formatTraceNatural(response)
+	got := handler.formatTraceNatural(response, 0)
 	want := "Sequence steps: 3 executed"
 	if !strings.Contains(got, want) {
 		t.Errorf("output = %q, want it to contain %q (3 top-level steps: 0, 1, 2)", got, want)
@@ -1179,7 +1179,7 @@ func TestFormatTraceNatural_Automation(t *testing.T) {
 		},
 	}
 
-	got := handler.formatTraceNatural(response)
+	got := handler.formatTraceNatural(response, 0)
 	for _, want := range []string{"Trigger: time (06:30:00)", "Actions: 2 executed", "Conditions: 1 evaluated"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q\nfull output:\n%s", want, got)
@@ -1203,7 +1203,7 @@ func TestFormatTraceNatural_ErrorAndScriptExecution(t *testing.T) {
 		"trace":            map[string]any{},
 	}
 
-	got := handler.formatTraceNatural(response)
+	got := handler.formatTraceNatural(response, 0)
 	for _, want := range []string{
 		"State: stopped",
 		"Result: failed_conditions",

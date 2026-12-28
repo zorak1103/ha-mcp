@@ -184,6 +184,7 @@ ha-mcp/
 │   │   ├── marketplace_format.go # Marketplace natural-language output formatting
 │   │   ├── marketplace_errors.go # Marketplace WebSocket error mapping to actionable messages
 │   │   ├── traces.go            # Trace viewing handler (automation/script execution traces)
+│   │   ├── traces_steps.go      # Executed-path rendering for manage_trace get ("Steps:" section)
 │   │   ├── blueprints.go        # Blueprint management handler (list/import)
 │   │   ├── updates.go           # Update management handler (list/install/skip)
 │   │   ├── todos.go             # Todo list management handler (list/get_items/add/update/remove)
