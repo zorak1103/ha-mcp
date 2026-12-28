@@ -297,3 +297,24 @@ func TestManageEntity_JSONOmitsNonSensorOptions(t *testing.T) {
 		t.Error("the registry entry was modified")
 	}
 }
+
+// The poll usually ends in the middle of a state read; that failed read must
+// not hide what an earlier one reported.
+func TestManageEntity_UnitWarning_KeepsLastReadOnTimeout(t *testing.T) {
+	t.Parallel()
+	var got homeassistant.EntityRegistryUpdateConfig
+	mock := sensorOptionsMock(nil, "", &got)
+	calls := 0
+	mock.GetStateFn = func(ctx context.Context, entityID string) (*homeassistant.Entity, error) {
+		calls++
+		if calls > 1 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return &homeassistant.Entity{EntityID: entityID, State: "1", Attributes: map[string]any{"unit_of_measurement": "m³/h"}}, nil
+	}
+	text := allResultText(runEntityUpdate(t, mock, optionsTestEntity, map[string]any{"unit_of_measurement": "kg"}))
+	if !strings.Contains(text, `still reports "m³/h"`) {
+		t.Errorf("want the last reported unit in the warning, got: %s", text)
+	}
+}

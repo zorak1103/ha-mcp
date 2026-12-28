@@ -135,7 +135,10 @@ func displayUnitWarning(ctx context.Context, client homeassistant.Client, entry 
 	hasState := false
 	live := pollUntil(ctx, pollerConfigFromContext(ctx), func(pollCtx context.Context) bool {
 		state, err := client.GetState(pollCtx, entry.EntityID)
-		hasState = err == nil && state != nil && !isRestoredPlaceholder(state)
+		if err != nil || state == nil {
+			return false // keep what an earlier read saw
+		}
+		hasState = !isRestoredPlaceholder(state)
 		if !hasState {
 			return false // a placeholder keeps the old unit until the entity is loaded
 		}
