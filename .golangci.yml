@@ -55,12 +55,14 @@ linters:
 
       # goconst v1.10.0 (golangci-lint v2.12) "extended detection" now flags
       # strings used as JSON Schema type keywords and map keys in composite
-      # literals — contexts the old detector missed. These are standard
-      # JSON Schema vocabulary terms (not magic strings) that do not benefit
-      # from extraction to named constants.
+      # literals — contexts the old detector missed. "string" and "object" are
+      # standard JSON Schema vocabulary and "action" is the argument name of
+      # the consolidated tools (not magic strings); they do not benefit from
+      # extraction to named constants. Without this, the use that reaches
+      # min-occurrences is reported in every file that has the literal.
       - linters:
           - goconst
-        text: "string `string` has"
+        text: "string `(string|object|action)` has"
     
     # Warn if exclusion rule is never used
     warn-unused: true
@@ -207,7 +209,7 @@ linters:
       # v2.12 "extended detection" now catches strings in map-key and struct
       # field assignment positions across all handler schema definitions (~40
       # files). Threshold raised to 60 so the check fires only on genuinely
-      # pervasive literals (all remaining are either JSON Schema vocabulary
+      # pervasive literals (all remaining are either vocabulary
       # excluded above or strings with an existing constant).
       min-occurrences: 60
       ignore-tests: true
