@@ -9,7 +9,7 @@ import (
 // of both the JSON schema (helpers_consolidated.go's manageHelperTool,
 // helpers_schema_extended.go's buildExtendedHelperProperties) and the
 // builders that read args - see realHelperStorageConfig's doc comment
-// (helpers_consolidated_test.go) for why an independently-authored model is
+// (helpers_consolidated_merge_test.go) for why an independently-authored model is
 // the point: a table generated from either side could never disagree with
 // it, making the test a tautology.
 type helperArgKind int
