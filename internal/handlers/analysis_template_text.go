@@ -13,10 +13,18 @@ import (
 var (
 	templateCommentPattern   = regexp.MustCompile(`(?s)\{#.*?#\}`)
 	templateOutputPattern    = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
-	templateLiteralPattern   = regexp.MustCompile(`'([^']*)'|"([^"]*)"`)
+	templateLiteralPattern   = regexp.MustCompile(`'[^']*'|"[^"]*"`)
 	templateTagPattern       = regexp.MustCompile(`(?s)\{%[-+]?\s*(\w*).*?%\}`)
 	templateTrimLeftPattern  = regexp.MustCompile(`\s+(\{[{%#]-)`)
 	templateTrimRightPattern = regexp.MustCompile(`(-[}%#]\})\s+`)
+)
+
+// These match an output tag, its literals reduced by markLiteral, whose rendered text can start
+// or end with a separator: the literal opens or closes the expression or a branch of its
+// inline if.
+var (
+	templateLeadingSeparator  = regexp.MustCompile(`(?:^\{\{[-\s(]*|\belse[\s(]+)",[,x]"\s*(?:[~+]|if\b|else\b|-?\}\})`)
+	templateTrailingSeparator = regexp.MustCompile(`(?:^\{\{[-\s(]*|\belse[\s(]+|[~+]\s*)"[,x],"\s*(?:if\b|else\b|-?\}\})`)
 )
 
 // renderedValue stands for a rendered value in template text. No entity ID can hold it, so a
@@ -53,23 +61,32 @@ func parseTemplateText(s string) *templateText {
 }
 
 // renderedText returns the stand-in for an output tag: renderedValue, with a comma on each side
-// where one of its string literals has a separator ({{ ',' if not loop.last }}), so that the
-// ID next to it stays a whole one.
+// where the tag can render a separator from a string literal ({{ ',' if not loop.last }}), so
+// that the ID next to it stays a whole one. Literals that are only arguments or operands
+// (replace(' ', ”), x == ' ') do not count.
 func renderedText(output string) string {
-	before, after := "", ""
-	for _, match := range templateLiteralPattern.FindAllStringSubmatch(output, -1) {
-		literal := match[1] + match[2] // only one of them matched
-		if literal == "" {
-			continue
-		}
-		if separates(firstRune(literal)) {
-			before = ","
-		}
-		if separates(lastRune(literal)) {
-			after = ","
-		}
+	marked := templateLiteralPattern.ReplaceAllStringFunc(output, markLiteral)
+	text := renderedValue
+	if templateLeadingSeparator.MatchString(marked) {
+		text = "," + text
 	}
-	return before + renderedValue + after
+	if templateTrailingSeparator.MatchString(marked) {
+		text += ","
+	}
+	return text
+}
+
+// markLiteral reduces a quoted string to two characters in double quotes, which say whether it
+// starts and ends with a list separator (",") or not ("x").
+func markLiteral(quoted string) string {
+	mark := func(r rune) string {
+		if r == ',' || unicode.IsSpace(r) {
+			return ","
+		}
+		return "x"
+	}
+	literal := quoted[1 : len(quoted)-1]
+	return `"` + mark(firstRune(literal)) + mark(lastRune(literal)) + `"`
 }
 
 // linkTag links the pieces around the tag after piece i and returns the blocks open after
@@ -154,9 +171,10 @@ func separated(pieces []string, links [][]int, i int, nearest func(string) rune,
 	return false
 }
 
-// separates reports whether r ends an entity ID in template text.
+// separates reports whether r next to an entity ID ends it. Word characters and a rendered
+// value continue it; other punctuation, such as the quotes in a JSON list, does not.
 func separates(r rune) bool {
-	return r == ',' || unicode.IsSpace(r)
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_.-"+renderedValue, r)
 }
 
 func firstRune(s string) rune {
