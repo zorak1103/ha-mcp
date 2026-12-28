@@ -265,8 +265,7 @@ func findReferencesRequestedTypes(args map[string]any) map[string]bool {
 	return result
 }
 
-// scanAutomationsForReferences scans every automation's triggers/conditions/actions
-// and automationSections.
+// scanAutomationsForReferences scans every automation's searchedAutomationSections.
 // If the load is interrupted it returns the hits of the configs read so far together with an error.
 func scanAutomationsForReferences(ctx context.Context, loader *ConfigLoader, client homeassistant.Client, match func(string) bool) ([]ConfigHit, error) {
 	automations, loadErr := loader.Automations(ctx, client)
@@ -276,17 +275,12 @@ func scanAutomationsForReferences(ctx context.Context, loader *ConfigLoader, cli
 		if auto.Err != nil || auto.Config == nil {
 			continue
 		}
-		sections := append([]configSection{
-			{path: "/triggers", value: auto.Config.Triggers},
-			{path: "/conditions", value: auto.Config.Conditions},
-			{path: "/actions", value: auto.Config.Actions},
-		}, automationSections(auto.Config)...)
-		hits = append(hits, configSectionHits("automation", auto.Entity.EntityID, match, sections...)...)
+		hits = append(hits, configSectionHits("automation", auto.Entity.EntityID, match, searchedAutomationSections(auto.Config)...)...)
 	}
 	return hits, loadErr
 }
 
-// scanScriptsForReferences scans every script's sequence and scriptSections. The loader reads each
+// scanScriptsForReferences scans every script's searchedScriptSections. The loader reads each
 // config via GetScriptConfig: ListScripts returns live entity state only (no
 // "sequence" attribute), and GetScript would cost a full get_states per script.
 // If the load is interrupted it returns the hits of the configs read so far together with an error.
@@ -298,10 +292,7 @@ func scanScriptsForReferences(ctx context.Context, loader *ConfigLoader, client 
 		if script.Err != nil || script.Config == nil {
 			continue
 		}
-		sections := append([]configSection{
-			{path: "/sequence", value: script.Config.Sequence},
-		}, scriptSections(script.Config)...)
-		hits = append(hits, configSectionHits("script", script.Entity.EntityID, match, sections...)...)
+		hits = append(hits, configSectionHits("script", script.Entity.EntityID, match, searchedScriptSections(script.Config)...)...)
 	}
 	return hits, loadErr
 }

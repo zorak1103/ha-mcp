@@ -34,19 +34,21 @@ func TestEntityIDOccursIn(t *testing.T) {
 	}
 }
 
-func TestForEachStringLeaf(t *testing.T) {
+func TestForEachSearchedString(t *testing.T) {
 	t.Parallel()
 
 	node := map[string]any{
 		"a": "x",
 		"b": []any{"y", map[string]any{"c": "z"}, 3.0, true, nil},
 		"k": "w",
+		// scene.apply names its entities as map keys; other keys are structure.
+		"entities": map[string]any{"light.example": "on", "light.other": map[string]any{"state": "off"}},
 	}
 	var got []string
-	forEachStringLeaf(node, func(s string) { got = append(got, s) })
+	forEachSearchedString(node, func(s string) { got = append(got, s) })
 	slices.Sort(got)
-	if want := []string{"w", "x", "y", "z"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("leaves = %v, want %v", got, want)
+	if want := []string{"light.example", "light.other", "off", "on", "w", "x", "y", "z"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("strings = %v, want %v", got, want)
 	}
 }
 
@@ -112,6 +114,81 @@ func TestScanDeviceReferences(t *testing.T) {
 	}
 	if !reflect.DeepEqual(refs, want) {
 		t.Errorf("refs = %+v\nwant %+v", refs, want)
+	}
+}
+
+// TestScanDeviceReferences_AllConfigSections checks every place of a config that can name
+// a device or its entities. The configs are decoded from JSON, as HA sends them, because
+// trigger_variables and use_blueprint exist only in the source.
+func TestScanDeviceReferences_AllConfigSections(t *testing.T) {
+	t.Parallel()
+
+	const (
+		automation = "automation"
+		script     = "script"
+	)
+	tests := []struct {
+		name   string
+		kind   string
+		config string
+		want   bool
+	}{
+		{"automation trigger", automation, `{"triggers": [{"trigger": "state", "entity_id": "light.dev1"}]}`, true},
+		{"automation condition", automation, `{"conditions": [{"condition": "state", "entity_id": "light.dev1"}]}`, true},
+		{"automation action map key", automation, `{"actions": [{"action": "scene.apply", "data": {"entities": {"light.dev1": "on"}}}]}`, true},
+		{"automation variables", automation, `{"variables": {"lamp": "light.dev1"}}`, true},
+		{"automation trigger_variables", automation, `{"trigger_variables": {"lamp": "light.dev1"}}`, true},
+		{"automation blueprint input", automation, `{"use_blueprint": {"path": "x.yaml", "input": {"dev": "` + refDev1 + `"}}}`, true},
+		{"automation other entity as map key", automation, `{"actions": [{"action": "scene.apply", "data": {"entities": {"light.dev1_2": "on"}}}]}`, false},
+		{"automation description", automation, `{"description": "was light.dev1"}`, false},
+		{"script sequence map key", script, `{"sequence": [{"action": "scene.apply", "data": {"entities": {"light.dev1": {"state": "on"}}}}]}`, true},
+		{"script variables", script, `{"variables": {"lamp": "light.dev1"}}`, true},
+		{"script fields", script, `{"fields": {"lamp": {"default": "light.dev1"}}}`, true},
+		{"script blueprint input", script, `{"use_blueprint": {"path": "x.yaml", "input": {"lamp": "light.dev1"}}}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := &UniversalMockClient{}
+			m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) { return nil, nil }
+			m.ListScriptsFn = func(context.Context) ([]homeassistant.Entity, error) { return nil, nil }
+			ref := DeviceReference{Type: tt.kind, ID: tt.kind + ".x"}
+			if tt.kind == automation {
+				ref.State = "on"
+				var cfg homeassistant.AutomationConfig
+				if err := json.Unmarshal([]byte(tt.config), &cfg); err != nil {
+					t.Fatal(err)
+				}
+				a := homeassistant.Automation{EntityID: ref.ID, State: ref.State}
+				m.ListAutomationsFn = func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{a}, nil
+				}
+				m.GetAutomationFn = func(context.Context, string) (*homeassistant.Automation, error) {
+					return &homeassistant.Automation{EntityID: ref.ID, Config: &cfg}, nil
+				}
+			} else {
+				var cfg homeassistant.ScriptConfig
+				if err := json.Unmarshal([]byte(tt.config), &cfg); err != nil {
+					t.Fatal(err)
+				}
+				m.ListScriptsFn = func(context.Context) ([]homeassistant.Entity, error) {
+					return []homeassistant.Entity{{EntityID: ref.ID}}, nil
+				}
+				m.GetScriptConfigFn = func(context.Context, string) (*homeassistant.ScriptConfig, error) { return &cfg, nil }
+			}
+
+			refs, unchecked, err := NewDeviceQueryHandlers().scanDeviceReferences(context.Background(), m, map[string][]string{refDev1: {"light.dev1"}})
+			if err != nil || len(unchecked) != 0 {
+				t.Fatalf("unchecked = %v, err = %v; want none", unchecked, err)
+			}
+			want := map[string][]DeviceReference{}
+			if tt.want {
+				want[refDev1] = []DeviceReference{ref}
+			}
+			if !reflect.DeepEqual(refs, want) {
+				t.Errorf("refs = %+v, want %+v", refs, want)
+			}
+		})
 	}
 }
 
