@@ -157,6 +157,50 @@ func (s *ScriptToolDispatchTestSuite) TestDependenciesFromScriptConfig() {
 	s.Contains(resultText(result), "input_boolean.turn_on")
 }
 
+// TestDependenciesOfNestedSteps pins issues #547 and #548: get_entity_dependencies lists entities
+// inside repeat, parallel, if and wait_for_trigger, and the natural format shows areas and devices.
+func (s *ScriptToolDispatchTestSuite) TestDependenciesOfNestedSteps() {
+	scriptID := GenerateTestID("script_nested")
+	scriptEntityID := BuildEntityID("script", scriptID)
+	entity := func(suffix string) string { return BuildEntityID("input_boolean", scriptID+"_"+suffix) }
+	area, device := scriptID+"_area", scriptID+"_device"
+	turnOn := func(target map[string]any) map[string]any {
+		return map[string]any{"action": "input_boolean.turn_on", "target": target}
+	}
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteScript(s.Context(), scriptID)
+	})
+
+	err := s.Client().CreateScript(s.Context(), scriptID, homeassistant.ScriptConfig{
+		Alias: scriptID,
+		Mode:  "single",
+		Sequence: []any{
+			map[string]any{"repeat": map[string]any{
+				"count":    2,
+				"sequence": []any{turnOn(map[string]any{"entity_id": entity("repeat")})},
+			}},
+			map[string]any{"parallel": []any{turnOn(map[string]any{"entity_id": entity("parallel")})}},
+			map[string]any{
+				"if":   []any{map[string]any{"condition": "state", "entity_id": entity("if"), "state": "on"}},
+				"then": []any{turnOn(map[string]any{"area_id": area, "device_id": device})},
+			},
+			map[string]any{"wait_for_trigger": []any{
+				map[string]any{"trigger": "state", "entity_id": entity("wait")},
+			}},
+		},
+	})
+	s.Require().NoError(err, "Failed to create script")
+	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	s.Require().NoError(err, "Script did not appear")
+
+	result := s.CallTool("get_entity_dependencies", map[string]any{"entity_id": scriptEntityID})
+	s.Require().False(result.IsError, "get_entity_dependencies should succeed: %s", resultText(result))
+	for _, want := range []string{entity("repeat"), entity("parallel"), entity("if"), entity("wait"), area, device} {
+		s.Contains(resultText(result), want)
+	}
+}
+
 // TestCreateLegacyWaitTriggerWithOptionsGivesHint pins that a legacy trigger written with the
 // purpose-specific options/target wrapper in a wait_for_trigger step is rejected with the
 // flat-keys hint, as for automations.
