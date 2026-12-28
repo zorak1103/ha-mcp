@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -31,10 +32,12 @@ type DependencyCategories struct {
 	Triggers   []DependencyEntry `json:"triggers,omitempty"`
 	Conditions []DependencyEntry `json:"conditions,omitempty"`
 	Actions    []DependencyEntry `json:"actions,omitempty"`
-	Variables  []string          `json:"variables,omitempty"`
-	Areas      []string          `json:"areas,omitempty"`
-	Devices    []string          `json:"devices,omitempty"`
-	Services   []string          `json:"services,omitempty"`
+	// Variables lists the entities named outside the step lists: variables,
+	// trigger_variables, script fields and blueprint input.
+	Variables []string `json:"variables,omitempty"`
+	Areas     []string `json:"areas,omitempty"`
+	Devices   []string `json:"devices,omitempty"`
+	Services  []string `json:"services,omitempty"`
 }
 
 // DependencyEntry represents a single dependency.
@@ -128,6 +131,8 @@ func (h *AnalysisHandlers) getAutomationDependencies(ctx context.Context, client
 	// Extract actions
 	deps.Dependencies.Actions = h.extractDependenciesFromSlice(automation.Config.Actions, usedInAction)
 
+	deps.Dependencies.Variables = h.extractVariableEntities(automationSections(automation.Config))
+
 	// Extract services used
 	deps.Dependencies.Services = h.extractServicesFromSlice(automation.Config.Actions)
 
@@ -174,6 +179,7 @@ func (h *AnalysisHandlers) getScriptDependencies(ctx context.Context, client hom
 
 	// Scripts only have actions (sequence)
 	deps.Dependencies.Actions = h.extractDependenciesFromSlice(cfg.Sequence, usedInAction)
+	deps.Dependencies.Variables = h.extractVariableEntities(scriptSections(cfg))
 	deps.Dependencies.Services = h.extractServicesFromSlice(cfg.Sequence)
 	deps.Dependencies.Areas = h.extractAreasFromSlice(cfg.Sequence)
 	deps.Dependencies.Devices = h.extractDevicesFromSlice(cfg.Sequence)
@@ -192,6 +198,17 @@ func (h *AnalysisHandlers) extractDependenciesFromSlice(items []any, _ string) [
 	}
 
 	return h.dependenciesToSortedSlice(seen)
+}
+
+// extractVariableEntities returns the sorted entity IDs named in the given config sections.
+func (h *AnalysisHandlers) extractVariableEntities(sections []configSection) []string {
+	seen := make(map[string]DependencyEntry)
+	for _, sec := range sections {
+		if m, ok := sec.value.(map[string]any); ok {
+			h.extractDependenciesFromMap(m, true, seen)
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // dependenciesToSortedSlice converts a dependency map to a sorted slice.
@@ -213,10 +230,12 @@ func (h *AnalysisHandlers) extractDependenciesRecursive(val any, seen map[string
 	}
 
 	switch v := val.(type) {
+	case string:
+		addReferences(seen, entityIDsInValue(v))
 	case []any:
 		h.extractDependenciesFromSliceRecursive(v, seen)
 	case map[string]any:
-		h.extractDependenciesFromMap(v, seen)
+		h.extractDependenciesFromMap(v, false, seen)
 	}
 }
 
@@ -227,16 +246,115 @@ func (h *AnalysisHandlers) extractDependenciesFromSliceRecursive(items []any, se
 	}
 }
 
-// extractDependenciesFromMap extracts dependencies from a map structure.
-func (h *AnalysisHandlers) extractDependenciesFromMap(m map[string]any, seen map[string]DependencyEntry) {
+// extractDependenciesFromMap extracts dependencies from a map structure. userKeys says that
+// the keys of m are chosen by the user (see userKeyedMaps).
+func (h *AnalysisHandlers) extractDependenciesFromMap(m map[string]any, userKeys bool, seen map[string]DependencyEntry) {
 	h.extractDirectEntityDependency(m, seen)
 	h.extractTargetEntityDependency(m, seen)
 	h.extractKeyEntityDependencies(m, seen)
-	h.recurseIntoNestedStructures(m, seen)
+	h.recurseIntoNestedStructures(m, userKeys, seen)
+}
+
+// dependencyTypeReference marks an entity known only from a value that is not an entity_id.
+const dependencyTypeReference = "reference"
+
+// addDependency records entry. An entity keeps its first entry, except that an entry
+// that says how the entity is used replaces a plain reference.
+func addDependency(seen map[string]DependencyEntry, entry DependencyEntry) {
+	if old, exists := seen[entry.EntityID]; exists &&
+		(old.Type != dependencyTypeReference || entry.Type == dependencyTypeReference) {
+		return
+	}
+	seen[entry.EntityID] = entry
+}
+
+// addReferences records entities known only from a value that is not an entity_id.
+func addReferences(seen map[string]DependencyEntry, entityIDs []string) {
+	for _, entityID := range entityIDs {
+		addDependency(seen, DependencyEntry{EntityID: entityID, Type: dependencyTypeReference, Description: "Named in a value"})
+	}
+}
+
+// templateEntityPattern matches the entity IDs in a Jinja template: a quoted string that
+// is one entity ID (states('light.a')) or a states.light.a access. Bare names are not
+// matched, since trigger.to_state has the same shape. Group 1 is the quoted ID, group 2 a
+// concatenation after it (with the quote of a separator literal such as ', ', which ends
+// the ID), group 3 the accessed ID.
+var templateEntityPattern = regexp.MustCompile(`['"]([a-z_]+\.[a-z0-9_]+)['"](\s*[~+]\s*(?:['"][,\s])?)?|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
+
+// templateLookupPattern is templateEntityPattern for a template that renders a name (a
+// templated action): a quoted 'light.turn_on' is no entity there, so a quoted ID counts only
+// as the first argument of a state function or as an index of states. Same groups.
+var templateLookupPattern = regexp.MustCompile(`\b(?:(?:states|is_state|state_attr|is_state_attr|has_value|expand)\(|states\[)\s*['"]([a-z_]+\.[a-z0-9_]+)['"](\s*[~+]\s*(?:['"][,\s])?)?|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
+
+// templateStateProperties are the state object properties that templates name as quoted
+// paths (map(attribute='attributes.friendly_name')), which look like entity IDs.
+var templateStateProperties = map[string]bool{"attributes": true, "context": true}
+
+func isTemplate(s string) bool {
+	return strings.Contains(s, "{{") || strings.Contains(s, "{%")
+}
+
+// templateEntityIDs returns the entity IDs that pattern (templateEntityPattern or
+// templateLookupPattern) finds in s, or none when s is no template. Left out are state
+// property paths, imported template files (tools.jinja) and the parts of a concatenated ID
+// ('sensor.battery_' ~ room; no entity ID ends in an underscore).
+func templateEntityIDs(s string, pattern *regexp.Regexp) []string {
+	if !isTemplate(s) {
+		return nil
+	}
+	var ids []string
+	for _, match := range pattern.FindAllStringSubmatch(s, -1) {
+		id := cmp.Or(match[1], match[3])
+		domain, object, _ := strings.Cut(id, ".")
+		concatenated := match[2] != "" && !strings.ContainsAny(match[2], `'"`)
+		if concatenated || strings.HasSuffix(id, "_") || templateStateProperties[domain] || object == "jinja" {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// templateTagPattern matches the Jinja tags that render nothing themselves, and
+// templateOutputPattern those that render a value.
+var (
+	templateTagPattern    = regexp.MustCompile(`(?s)\{%.*?%\}|\{#.*?#\}`)
+	templateOutputPattern = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+)
+
+// templateTextEntityIDs returns the entity IDs in the text a template renders literally:
+// {% if x %}light.a{% else %}light.b{% endif %}. A rendered value becomes a character no
+// ID can hold, so that a part glued to it (light.{{ room }}) is not taken for an ID.
+func templateTextEntityIDs(s string) []string {
+	text := templateOutputPattern.ReplaceAllString(templateTagPattern.ReplaceAllString(s, ","), "?")
+	var ids []string
+	for _, part := range splitEntityIDString(text) {
+		if entityIDPattern.MatchString(part) {
+			ids = append(ids, part)
+		}
+	}
+	return ids
+}
+
+// entityIDsInValue returns the entity IDs a config string names: those in a template, or
+// the string itself when it is an entity ID or a comma-separated list of them. Other text
+// names none; unlike the reverse lookups there is no known ID to search it for.
+func entityIDsInValue(s string) []string {
+	if isTemplate(s) {
+		return append(templateEntityIDs(s, templateEntityPattern), templateTextEntityIDs(s)...)
+	}
+	ids := splitEntityIDString(s)
+	for _, id := range ids {
+		if !entityIDPattern.MatchString(id) {
+			return nil
+		}
+	}
+	return ids
 }
 
 // extractDirectEntityDependency adds every entity of the map's (string or list)
-// entity_id as a dependency; an entity already in seen keeps its first entry.
+// entity_id as a dependency (see addDependency).
 func (h *AnalysisHandlers) extractDirectEntityDependency(m map[string]any, seen map[string]DependencyEntry) {
 	entityIDs := h.extractEntityIDs(m)
 	if len(entityIDs) == 0 {
@@ -246,19 +364,12 @@ func (h *AnalysisHandlers) extractDirectEntityDependency(m map[string]any, seen 
 	triggerType := h.extractTriggerType(m)
 	description := h.generateTriggerDescription(m, triggerType)
 	for _, entityID := range entityIDs {
-		if _, exists := seen[entityID]; exists {
-			continue
-		}
-		seen[entityID] = DependencyEntry{
-			EntityID:    entityID,
-			Type:        triggerType,
-			Description: description,
-		}
+		addDependency(seen, DependencyEntry{EntityID: entityID, Type: triggerType, Description: description})
 	}
 }
 
 // extractTargetEntityDependency adds every entity of the target field's (string or
-// list) entity_id as a dependency; an entity already in seen keeps its first entry.
+// list) entity_id as a dependency (see addDependency).
 func (h *AnalysisHandlers) extractTargetEntityDependency(m map[string]any, seen map[string]DependencyEntry) {
 	target, ok := m["target"].(map[string]any)
 	if !ok {
@@ -266,68 +377,65 @@ func (h *AnalysisHandlers) extractTargetEntityDependency(m map[string]any, seen 
 	}
 
 	for _, entityID := range h.extractEntityIDs(target) {
-		if _, exists := seen[entityID]; exists {
-			continue
-		}
-		seen[entityID] = DependencyEntry{
-			EntityID:    entityID,
-			Type:        "target",
-			Description: "Action target",
-		}
+		addDependency(seen, DependencyEntry{EntityID: entityID, Type: "target", Description: "Action target"})
 	}
 }
 
 // extractKeyEntityDependencies adds every map key shaped like an entity ID (scene.apply's
-// entities map) as a dependency, as collectMapMatchPaths does for the reverse lookups; an
-// entity already in seen keeps its first entry.
+// entities map) as a dependency (see addDependency), as collectMapMatchPaths does for the
+// reverse lookups.
 func (h *AnalysisHandlers) extractKeyEntityDependencies(m map[string]any, seen map[string]DependencyEntry) {
 	for key := range m {
-		if !entityIDPattern.MatchString(key) {
-			continue
-		}
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = DependencyEntry{
-			EntityID:    key,
-			Type:        "target",
-			Description: "Action target",
+		if entityIDPattern.MatchString(key) {
+			addDependency(seen, DependencyEntry{EntityID: key, Type: "target", Description: "Action target"})
 		}
 	}
 }
 
-// recurseIntoNestedStructures recurses into nested structures for dependency extraction,
-// in sorted key order: an entity keeps its first entry, so the order must be stable.
-func (h *AnalysisHandlers) recurseIntoNestedStructures(m map[string]any, seen map[string]DependencyEntry) {
+// nameKeys hold the name of an action, trigger, condition or event. Such a name can be
+// shaped like an entity ID (light.turn_on, timer.finished) but is none.
+var nameKeys = map[string]bool{
+	"action":     true,
+	"service":    true,
+	"trigger":    true,
+	"platform":   true,
+	"condition":  true,
+	"event":      true,
+	"event_type": true,
+}
+
+// userKeyedMaps hold maps whose direct keys the user or the called action chooses, so a key
+// such as "trigger" is an ordinary name there and nameKeys does not apply.
+var userKeyedMaps = map[string]bool{
+	"variables":         true,
+	"trigger_variables": true,
+	"input":             true,
+	"event_data":        true,
+	"data":              true,
+}
+
+// recurseIntoNestedStructures searches every value of m, as the reverse lookups do; of the
+// names under nameKeys only templates count: every ID in a condition, which renders a
+// boolean, but only the state lookups where the template renders a name. It goes in sorted key
+// order: an entity keeps its first entry, so the order must be stable.
+func (h *AnalysisHandlers) recurseIntoNestedStructures(m map[string]any, userKeys bool, seen map[string]DependencyEntry) {
 	for _, key := range slices.Sorted(maps.Keys(m)) {
-		if h.shouldRecurseIntoKey(key) {
-			h.extractDependenciesRecursive(m[key], seen)
+		if names := formatter.StringList(m[key]); nameKeys[key] && !userKeys && len(names) > 0 {
+			pattern := templateLookupPattern
+			if key == "condition" {
+				pattern = templateEntityPattern
+			}
+			for _, name := range names {
+				addReferences(seen, templateEntityIDs(name, pattern))
+			}
+			continue
 		}
+		if child, ok := m[key].(map[string]any); ok {
+			h.extractDependenciesFromMap(child, userKeyedMaps[key], seen)
+			continue
+		}
+		h.extractDependenciesRecursive(m[key], seen)
 	}
-}
-
-// shouldRecurseIntoKey determines if a key should be recursively searched for dependencies.
-func (h *AnalysisHandlers) shouldRecurseIntoKey(key string) bool {
-	recursiveKeys := map[string]bool{
-		"data":               true,
-		"entities":           true,
-		"choose":             true,
-		"sequence":           true,
-		targetInfoConditions: true,
-		"then":               true,
-		"else":               true,
-		"default":            true,
-		"repeat":             true,
-		"while":              true,
-		"until":              true,
-		"parallel":           true,
-		"if":                 true,
-		"wait_for_trigger":   true,
-		"and":                true,
-		"or":                 true,
-		"not":                true,
-	}
-	return recursiveKeys[key]
 }
 
 // extractEntityIDs returns the entity IDs of the map's entity_id, which HA accepts
@@ -335,10 +443,14 @@ func (h *AnalysisHandlers) shouldRecurseIntoKey(key string) bool {
 // comma-separated string ("light.a, light.b"), so every item is split on ",", each part
 // trimmed of spaces and empty parts dropped, keeping the order. HA splits only a bare
 // string (a list item with a comma fails its validation); splitting list items as well is
-// harmless leniency for configs HA would reject anyway.
+// harmless leniency for configs HA would reject anyway. A template is not an ID and is
+// left out; the walk over all values finds the IDs in it.
 func (h *AnalysisHandlers) extractEntityIDs(m map[string]any) []string {
 	var ids []string
 	for _, item := range formatter.StringList(m[attrEntityID]) {
+		if isTemplate(item) {
+			continue
+		}
 		ids = append(ids, splitEntityIDString(item)...)
 	}
 	return ids
@@ -570,6 +682,9 @@ func (h *AnalysisHandlers) generateDependencySummary(deps *EntityDependencies) s
 	}
 	if len(deps.Dependencies.Actions) > 0 {
 		parts = append(parts, fmt.Sprintf("- %d action target(s)", len(deps.Dependencies.Actions)))
+	}
+	if len(deps.Dependencies.Variables) > 0 {
+		parts = append(parts, fmt.Sprintf("- Variables: %s", strings.Join(deps.Dependencies.Variables, ", ")))
 	}
 	if len(deps.Dependencies.Services) > 0 {
 		parts = append(parts, fmt.Sprintf("- Services: %s", strings.Join(deps.Dependencies.Services, ", ")))

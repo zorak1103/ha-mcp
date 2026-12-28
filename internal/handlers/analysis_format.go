@@ -322,7 +322,7 @@ func (h *AnalysisHandlers) formatDependenciesNatural(deps *EntityDependencies) s
 	// Dependencies section
 	d := deps.Dependencies
 	totalDeps := len(d.Triggers) + len(d.Conditions) + len(d.Actions)
-	if totalDeps+len(d.Services)+len(d.Areas)+len(d.Devices) == 0 {
+	if totalDeps+len(d.Variables)+len(d.Services)+len(d.Areas)+len(d.Devices) == 0 {
 		parts = append(parts, "\nNo entity dependencies found.")
 		return strings.Join(parts, "\n")
 	}
@@ -331,6 +331,7 @@ func (h *AnalysisHandlers) formatDependenciesNatural(deps *EntityDependencies) s
 	parts = appendDependencyEntries(parts, "Triggers", d.Triggers)
 	parts = appendDependencyEntries(parts, "Conditions", d.Conditions)
 	parts = appendDependencyEntries(parts, "Actions", d.Actions)
+	parts = appendDependencyNames(parts, "Variables", d.Variables)
 	parts = appendDependencyNames(parts, "Services", d.Services)
 	parts = appendDependencyNames(parts, "Areas", d.Areas)
 	parts = appendDependencyNames(parts, "Devices", d.Devices)
