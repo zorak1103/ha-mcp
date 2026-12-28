@@ -1695,6 +1695,9 @@ func (h *AnalysisHandlers) generateDependencySummary(deps *EntityDependencies) s
 	if len(deps.Dependencies.Areas) > 0 {
 		parts = append(parts, fmt.Sprintf("- Areas: %s", strings.Join(deps.Dependencies.Areas, ", ")))
 	}
+	if len(deps.Dependencies.Devices) > 0 {
+		parts = append(parts, fmt.Sprintf("- Devices: %s", strings.Join(deps.Dependencies.Devices, ", ")))
+	}
 
 	return strings.Join(parts, " ")
 }

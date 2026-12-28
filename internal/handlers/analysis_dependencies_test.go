@@ -210,3 +210,17 @@ func TestGetEntityDependencies_AutomationAreasAndDevices(t *testing.T) {
 		})
 	}
 }
+
+// TestGenerateDependencySummary_Devices verifies that the JSON summary names devices.
+func TestGenerateDependencySummary_Devices(t *testing.T) {
+	t.Parallel()
+
+	got := NewAnalysisHandlers().generateDependencySummary(&EntityDependencies{
+		EntityID:     "automation.evening",
+		Type:         "automation",
+		Dependencies: &DependencyCategories{Devices: []string{"dev1", "dev2"}},
+	})
+	if want := "'automation.evening' (automation) dependencies: - Devices: dev1, dev2"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+}
