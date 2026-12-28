@@ -1122,13 +1122,21 @@ func (h *AnalysisHandlers) getScriptDependencies(ctx context.Context, client hom
 		Dependencies: &DependencyCategories{},
 	}
 
-	// Scripts only have actions (sequence)
-	if sequence, ok := state.Attributes["sequence"].([]any); ok {
-		deps.Dependencies.Actions = h.extractDependenciesFromSlice(sequence, usedInAction)
-		deps.Dependencies.Services = h.extractServicesFromSlice(sequence)
-		deps.Dependencies.Areas = h.extractAreasFromSlice(sequence)
-		deps.Dependencies.Devices = h.extractDevicesFromSlice(sequence)
+	// The state has no "sequence" attribute; only the stored config does.
+	cfg, err := client.GetScriptConfig(ctx, entityID)
+	if err != nil {
+		return nil, err
 	}
+	if cfg == nil {
+		deps.Summary = "Script configuration not available"
+		return deps, nil
+	}
+
+	// Scripts only have actions (sequence)
+	deps.Dependencies.Actions = h.extractDependenciesFromSlice(cfg.Sequence, usedInAction)
+	deps.Dependencies.Services = h.extractServicesFromSlice(cfg.Sequence)
+	deps.Dependencies.Areas = h.extractAreasFromSlice(cfg.Sequence)
+	deps.Dependencies.Devices = h.extractDevicesFromSlice(cfg.Sequence)
 
 	deps.Summary = h.generateDependencySummary(deps)
 

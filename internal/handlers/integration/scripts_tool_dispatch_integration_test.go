@@ -128,6 +128,35 @@ func (s *ScriptToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {
 	s.NotContains(text, "more)")
 }
 
+// TestDependenciesFromScriptConfig pins issue #542: get_entity_dependencies lists the entities and
+// services of a script's stored sequence, which Home Assistant does not expose as a state attribute.
+func (s *ScriptToolDispatchTestSuite) TestDependenciesFromScriptConfig() {
+	scriptID := GenerateTestID("script_deps")
+	scriptEntityID := BuildEntityID("script", scriptID)
+	targetEntityID := BuildEntityID("input_boolean", scriptID)
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteScript(s.Context(), scriptID)
+	})
+
+	err := s.Client().CreateScript(s.Context(), scriptID, homeassistant.ScriptConfig{
+		Alias: scriptID,
+		Mode:  "single",
+		Sequence: []any{map[string]any{
+			"action": "input_boolean.turn_on",
+			"target": map[string]any{"entity_id": targetEntityID},
+		}},
+	})
+	s.Require().NoError(err, "Failed to create script")
+	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	s.Require().NoError(err, "Script did not appear")
+
+	result := s.CallTool("get_entity_dependencies", map[string]any{"entity_id": scriptEntityID})
+	s.Require().False(result.IsError, "get_entity_dependencies should succeed: %s", resultText(result))
+	s.Contains(resultText(result), targetEntityID)
+	s.Contains(resultText(result), "input_boolean.turn_on")
+}
+
 // TestCreateLegacyWaitTriggerWithOptionsGivesHint pins that a legacy trigger written with the
 // purpose-specific options/target wrapper in a wait_for_trigger step is rejected with the
 // flat-keys hint, as for automations.
