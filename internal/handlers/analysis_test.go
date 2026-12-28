@@ -1876,14 +1876,16 @@ func TestAnalysisHandlers_handleGetEntityDependencies(t *testing.T) {
 						State:    "off",
 						Attributes: map[string]any{
 							"friendly_name": "Test Script",
-							"sequence": []any{
-								map[string]any{"service": "light.turn_off"},
-							},
 						},
 					}, nil
 				},
+				GetScriptConfigFn: func(context.Context, string) (*homeassistant.ScriptConfig, error) {
+					return &homeassistant.ScriptConfig{
+						Sequence: []any{map[string]any{"service": "light.turn_off"}},
+					}, nil
+				},
 			},
-			wantContains: "script.test_script",
+			wantContains: "light.turn_off",
 			wantError:    false,
 		},
 		{
@@ -4432,6 +4434,118 @@ func TestAnalysisHandlers_generateTriggerDescription_State(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGetEntityDependencies_Script verifies that a script's dependencies come from its
+// stored config: Home Assistant does not expose "sequence" as a state attribute.
+func TestGetEntityDependencies_Script(t *testing.T) {
+	t.Parallel()
+
+	const scriptEntityID = "script.evening"
+	state := func(_ context.Context, id string) (*homeassistant.Entity, error) {
+		return &homeassistant.Entity{
+			EntityID:   id,
+			State:      "off",
+			Attributes: map[string]any{"friendly_name": "Evening", "mode": "single", "current": 0},
+		}, nil
+	}
+	call := func(t *testing.T, client homeassistant.Client) (text string, isError bool) {
+		t.Helper()
+		result, err := NewAnalysisHandlers().handleGetEntityDependencies(context.Background(), client, map[string]any{
+			"entity_id": scriptEntityID,
+			"format":    "json",
+		})
+		if err != nil {
+			t.Fatalf("handleGetEntityDependencies() returned error: %v", err)
+		}
+		if result == nil || len(result.Content) == 0 {
+			t.Fatal("handleGetEntityDependencies() returned no content")
+		}
+		return result.Content[0].Text, result.IsError
+	}
+	parse := func(t *testing.T, text string) EntityDependencies {
+		t.Helper()
+		var deps EntityDependencies
+		if err := json.Unmarshal([]byte(text), &deps); err != nil {
+			t.Fatalf("json.Unmarshal: %v\n%s", err, text)
+		}
+		if deps.Dependencies == nil {
+			t.Fatalf("dependencies missing: %s", text)
+		}
+		return deps
+	}
+
+	t.Run("reads the sequence from the config", func(t *testing.T) {
+		t.Parallel()
+		text, isError := call(t, &mockAnalysisClient{
+			GetStateFn: state,
+			GetScriptConfigFn: func(_ context.Context, id string) (*homeassistant.ScriptConfig, error) {
+				if id != scriptEntityID {
+					return nil, fmt.Errorf("wrong entity ID: %s", id)
+				}
+				return &homeassistant.ScriptConfig{Sequence: []any{
+					map[string]any{"action": "light.turn_on", "target": map[string]any{
+						"entity_id": []any{"light.hall", "light.porch"},
+						"area_id":   "kitchen",
+						"device_id": "device1",
+					}},
+				}}, nil
+			},
+		})
+		if isError {
+			t.Fatalf("IsError = true: %s", text)
+		}
+		deps := parse(t, text)
+		if deps.FriendlyName != "Evening" {
+			t.Errorf("friendly_name = %q, want %q", deps.FriendlyName, "Evening")
+		}
+		var actions []string
+		for _, a := range deps.Dependencies.Actions {
+			actions = append(actions, a.EntityID)
+		}
+		for _, c := range []struct {
+			name      string
+			got, want []string
+		}{
+			{"actions", actions, []string{"light.hall", "light.porch"}},
+			{"services", deps.Dependencies.Services, []string{"light.turn_on"}},
+			{"areas", deps.Dependencies.Areas, []string{"kitchen"}},
+			{"devices", deps.Dependencies.Devices, []string{"device1"}},
+		} {
+			if !slices.Equal(c.got, c.want) {
+				t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
+			}
+		}
+	})
+
+	t.Run("reports a failed config read", func(t *testing.T) {
+		t.Parallel()
+		text, isError := call(t, &mockAnalysisClient{
+			GetStateFn: state,
+			GetScriptConfigFn: func(context.Context, string) (*homeassistant.ScriptConfig, error) {
+				return nil, errors.New("boom")
+			},
+		})
+		if !isError || !strings.Contains(text, "boom") {
+			t.Errorf("got IsError = %v, text %q; want an error containing \"boom\"", isError, text)
+		}
+	})
+
+	t.Run("says when there is no config", func(t *testing.T) {
+		t.Parallel()
+		text, isError := call(t, &mockAnalysisClient{
+			GetStateFn: state,
+			GetScriptConfigFn: func(context.Context, string) (*homeassistant.ScriptConfig, error) {
+				return nil, nil
+			},
+		})
+		if isError {
+			t.Fatalf("IsError = true: %s", text)
+		}
+		if want := "Script configuration not available"; parse(t, text).Summary != want {
+			t.Errorf("output = %s, want summary %q", text, want)
+		}
+	})
 }
 
 // TestGetEntityDependencies_AutomationNameFromAlias verifies that get_entity_dependencies

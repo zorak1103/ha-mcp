@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -255,6 +256,9 @@ type EntityDependencies struct {
 	Type         string                `json:"type"` // "automation" or "script"
 	Dependencies *DependencyCategories `json:"dependencies"`
 	Summary      string                `json:"summary"`
+
+	// configMissing: HA returned no config, so empty Dependencies do not mean "none".
+	configMissing bool
 }
 
 // DependencyCategories organizes dependencies by their role.
@@ -1077,6 +1081,7 @@ func (h *AnalysisHandlers) getAutomationDependencies(ctx context.Context, client
 	}
 
 	if automation.Config == nil {
+		deps.configMissing = true
 		deps.Summary = "Automation configuration not available"
 		return deps, nil
 	}
@@ -1093,9 +1098,10 @@ func (h *AnalysisHandlers) getAutomationDependencies(ctx context.Context, client
 	// Extract services used
 	deps.Dependencies.Services = h.extractServicesFromSlice(automation.Config.Actions)
 
-	// Extract areas and devices
-	deps.Dependencies.Areas = h.extractAreasFromSlice(automation.Config.Actions)
-	deps.Dependencies.Devices = h.extractDevicesFromSlice(automation.Config.Actions)
+	// Extract areas and devices; triggers and conditions can use them without an entity_id
+	all := slices.Concat(automation.Config.Triggers, automation.Config.Conditions, automation.Config.Actions)
+	deps.Dependencies.Areas = h.extractAreasFromSlice(all)
+	deps.Dependencies.Devices = h.extractDevicesFromSlice(all)
 
 	// Generate summary
 	deps.Summary = h.generateDependencySummary(deps)
@@ -1122,13 +1128,22 @@ func (h *AnalysisHandlers) getScriptDependencies(ctx context.Context, client hom
 		Dependencies: &DependencyCategories{},
 	}
 
-	// Scripts only have actions (sequence)
-	if sequence, ok := state.Attributes["sequence"].([]any); ok {
-		deps.Dependencies.Actions = h.extractDependenciesFromSlice(sequence, usedInAction)
-		deps.Dependencies.Services = h.extractServicesFromSlice(sequence)
-		deps.Dependencies.Areas = h.extractAreasFromSlice(sequence)
-		deps.Dependencies.Devices = h.extractDevicesFromSlice(sequence)
+	// The state has no "sequence" attribute; only the stored config does.
+	cfg, err := client.GetScriptConfig(ctx, entityID)
+	if err != nil {
+		return nil, err
 	}
+	if cfg == nil {
+		deps.configMissing = true
+		deps.Summary = "Script configuration not available"
+		return deps, nil
+	}
+
+	// Scripts only have actions (sequence)
+	deps.Dependencies.Actions = h.extractDependenciesFromSlice(cfg.Sequence, usedInAction)
+	deps.Dependencies.Services = h.extractServicesFromSlice(cfg.Sequence)
+	deps.Dependencies.Areas = h.extractAreasFromSlice(cfg.Sequence)
+	deps.Dependencies.Devices = h.extractDevicesFromSlice(cfg.Sequence)
 
 	deps.Summary = h.generateDependencySummary(deps)
 
@@ -1245,11 +1260,12 @@ func (h *AnalysisHandlers) extractTargetEntityDependency(m map[string]any, seen 
 	}
 }
 
-// recurseIntoNestedStructures recurses into nested structures for dependency extraction.
+// recurseIntoNestedStructures recurses into nested structures for dependency extraction,
+// in sorted key order: an entity keeps its first entry, so the order must be stable.
 func (h *AnalysisHandlers) recurseIntoNestedStructures(m map[string]any, seen map[string]DependencyEntry) {
-	for key, subval := range m {
+	for _, key := range slices.Sorted(maps.Keys(m)) {
 		if h.shouldRecurseIntoKey(key) {
-			h.extractDependenciesRecursive(subval, seen)
+			h.extractDependenciesRecursive(m[key], seen)
 		}
 	}
 }
@@ -1264,6 +1280,15 @@ func (h *AnalysisHandlers) shouldRecurseIntoKey(key string) bool {
 		"then":               true,
 		"else":               true,
 		"default":            true,
+		"repeat":             true,
+		"while":              true,
+		"until":              true,
+		"parallel":           true,
+		"if":                 true,
+		"wait_for_trigger":   true,
+		"and":                true,
+		"or":                 true,
+		"not":                true,
 	}
 	return recursiveKeys[key]
 }
@@ -1670,6 +1695,9 @@ func (h *AnalysisHandlers) generateDependencySummary(deps *EntityDependencies) s
 	if len(deps.Dependencies.Areas) > 0 {
 		parts = append(parts, fmt.Sprintf("- Areas: %s", strings.Join(deps.Dependencies.Areas, ", ")))
 	}
+	if len(deps.Dependencies.Devices) > 0 {
+		parts = append(parts, fmt.Sprintf("- Devices: %s", strings.Join(deps.Dependencies.Devices, ", ")))
+	}
 
 	return strings.Join(parts, " ")
 }
@@ -1866,56 +1894,53 @@ func (h *AnalysisHandlers) formatDependenciesNatural(deps *EntityDependencies) s
 	}
 	parts = append(parts, fmt.Sprintf("%s (%s) - %s", deps.EntityID, name, deps.Type))
 
+	if deps.configMissing {
+		parts = append(parts, "\n"+deps.Summary)
+		return strings.Join(parts, "\n")
+	}
+
 	// Dependencies section
-	totalDeps := len(deps.Dependencies.Triggers) + len(deps.Dependencies.Conditions) + len(deps.Dependencies.Actions)
-	if totalDeps == 0 {
+	d := deps.Dependencies
+	totalDeps := len(d.Triggers) + len(d.Conditions) + len(d.Actions)
+	if totalDeps+len(d.Services)+len(d.Areas)+len(d.Devices) == 0 {
 		parts = append(parts, "\nNo entity dependencies found.")
 		return strings.Join(parts, "\n")
 	}
 
 	parts = append(parts, "\nDependencies:")
-
-	// Triggers
-	if len(deps.Dependencies.Triggers) > 0 {
-		triggerIDs := make([]string, 0, len(deps.Dependencies.Triggers))
-		for _, t := range deps.Dependencies.Triggers {
-			triggerIDs = append(triggerIDs, t.EntityID)
-		}
-		parts = append(parts, fmt.Sprintf("- Triggers (%d): %s", len(deps.Dependencies.Triggers), strings.Join(triggerIDs, ", ")))
-	}
-
-	// Conditions
-	if len(deps.Dependencies.Conditions) > 0 {
-		conditionIDs := make([]string, 0, len(deps.Dependencies.Conditions))
-		for _, c := range deps.Dependencies.Conditions {
-			conditionIDs = append(conditionIDs, c.EntityID)
-		}
-		parts = append(parts, fmt.Sprintf("- Conditions (%d): %s", len(deps.Dependencies.Conditions), strings.Join(conditionIDs, ", ")))
-	}
-
-	// Actions
-	if len(deps.Dependencies.Actions) > 0 {
-		actionIDs := make([]string, 0, len(deps.Dependencies.Actions))
-		for _, a := range deps.Dependencies.Actions {
-			actionIDs = append(actionIDs, a.EntityID)
-		}
-		parts = append(parts, fmt.Sprintf("- Actions (%d): %s", len(deps.Dependencies.Actions), strings.Join(actionIDs, ", ")))
-	}
-
-	// Services
-	if len(deps.Dependencies.Services) > 0 {
-		parts = append(parts, fmt.Sprintf("- Services: %s", strings.Join(deps.Dependencies.Services, ", ")))
-	}
-
-	// Areas
-	if len(deps.Dependencies.Areas) > 0 {
-		parts = append(parts, fmt.Sprintf("- Areas: %s", strings.Join(deps.Dependencies.Areas, ", ")))
-	}
+	parts = appendDependencyEntries(parts, "Triggers", d.Triggers)
+	parts = appendDependencyEntries(parts, "Conditions", d.Conditions)
+	parts = appendDependencyEntries(parts, "Actions", d.Actions)
+	parts = appendDependencyNames(parts, "Services", d.Services)
+	parts = appendDependencyNames(parts, "Areas", d.Areas)
+	parts = appendDependencyNames(parts, "Devices", d.Devices)
 
 	// Summary
-	parts = append(parts, fmt.Sprintf("\nSummary: Uses %d entities across triggers, conditions, and actions.", totalDeps))
+	if totalDeps > 0 {
+		parts = append(parts, fmt.Sprintf("\nSummary: Uses %d entities across triggers, conditions, and actions.", totalDeps))
+	}
 
 	return strings.Join(parts, "\n")
+}
+
+// appendDependencyEntries appends a line with the count and entity IDs of entries, if any.
+func appendDependencyEntries(parts []string, label string, entries []DependencyEntry) []string {
+	if len(entries) == 0 {
+		return parts
+	}
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.EntityID
+	}
+	return append(parts, fmt.Sprintf("- %s (%d): %s", label, len(ids), strings.Join(ids, ", ")))
+}
+
+// appendDependencyNames appends a line listing names, if any.
+func appendDependencyNames(parts []string, label string, names []string) []string {
+	if len(names) == 0 {
+		return parts
+	}
+	return append(parts, fmt.Sprintf("- %s: %s", label, strings.Join(names, ", ")))
 }
 
 // RegisterAnalysisTools registers all analysis-related tools with the registry.
