@@ -29,6 +29,10 @@ const (
 	// teardownReserve is the time kept free before go test's -timeout: one CleanupTimeout for the
 	// registered cleanups of an expired suite (RegisterCleanup), plus teardownTimeout for TearDownSuite.
 	teardownReserve = CleanupTimeout + teardownTimeout
+
+	// scriptAppearTimeout is how long to wait for the entity of a new script. CreateScript returns
+	// before Home Assistant's own reload has created it: usually 2 to 5 s, but over 9 s was measured.
+	scriptAppearTimeout = 30 * time.Second
 )
 
 // suiteBudget returns how long a suite may run: timeout, but no longer than until teardownReserve

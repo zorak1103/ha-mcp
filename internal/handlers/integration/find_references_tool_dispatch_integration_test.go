@@ -70,7 +70,7 @@ func (s *FindReferencesToolDispatchTestSuite) TestFindReferencesAcrossScriptAndD
 	}
 	err = s.Client().CreateScript(s.Context(), scriptID, scriptConfig)
 	s.Require().NoError(err, "Failed to create script")
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 
 	requireAdmin := false

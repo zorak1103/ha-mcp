@@ -60,7 +60,7 @@ func (s *ScriptIntegrationTestSuite) TestScriptLifecycle() {
 
 	// Wait for script to appear
 	scriptEntityID := BuildEntityID("script", scriptID)
-	entity, err := s.WaitForEntity(scriptEntityID, 10*time.Second)
+	entity, err := s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 	s.Equal("off", entity.State, "Script should be idle (off)")
 
@@ -113,7 +113,7 @@ func (s *ScriptIntegrationTestSuite) TestScriptMaxFieldPreservation() {
 	err := s.Client().CreateScript(s.Context(), scriptID, cfg)
 	s.Require().NoError(err, "failed to create parallel script")
 
-	_, err = s.WaitForEntity(scriptEntityID, 30*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "script entity did not appear after create")
 
 	// Fetch and verify Max
@@ -210,7 +210,7 @@ func (s *ScriptIntegrationTestSuite) TestScriptWithVariables() {
 	s.Require().NoError(err, "Failed to create script")
 
 	scriptEntityID := BuildEntityID("script", scriptID)
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err)
 
 	// Execute script with variable via service call
@@ -292,7 +292,7 @@ func (s *ScriptIntegrationTestSuite) TestScriptUpdate() {
 	s.Require().NoError(err)
 
 	scriptEntityID := BuildEntityID("script", scriptID)
-	entity, err := s.WaitForEntity(scriptEntityID, 10*time.Second)
+	entity, err := s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err)
 
 	friendlyName, _ := entity.Attributes["friendly_name"].(string)
@@ -414,7 +414,7 @@ func (s *ScriptIntegrationTestSuite) TestScriptWithMultipleActions() {
 	s.Require().NoError(err, "Failed to create script")
 
 	scriptEntityID := BuildEntityID("script", scriptID)
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err)
 
 	// Execute script

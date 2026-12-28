@@ -59,7 +59,7 @@ func (s *ScriptToolDispatchTestSuite) TestScriptUpdateViaTool() {
 	err = s.Client().CreateScript(s.Context(), scriptID, scriptConfig)
 	s.Require().NoError(err, "Failed to create script")
 
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 
 	// The action under test: update (description only) via the real manage_script tool.
@@ -133,7 +133,7 @@ func (s *ScriptToolDispatchTestSuite) TestExecuteWithVariablesViaTool() {
 		}},
 	})
 	s.Require().NoError(err, "Failed to create script")
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 
 	result := s.CallTool("manage_script", map[string]any{
@@ -168,7 +168,7 @@ func (s *ScriptToolDispatchTestSuite) TestRenamedScriptWritesUseRegistryKey() {
 		Sequence: []any{map[string]any{"delay": 1}},
 	})
 	s.Require().NoError(err, "Failed to create script %s", oldKey)
-	_, err = s.WaitForEntity(BuildEntityID("script", oldKey), 30*time.Second)
+	_, err = s.WaitForEntity(BuildEntityID("script", oldKey), scriptAppearTimeout)
 	s.Require().NoError(err, "Script %s did not appear", oldKey)
 	_, err = s.Client().UpdateEntityRegistryEntry(s.Context(), BuildEntityID("script", oldKey),
 		homeassistant.EntityRegistryUpdateConfig{NewEntityID: &renamedEntityID})
@@ -185,7 +185,7 @@ func (s *ScriptToolDispatchTestSuite) TestRenamedScriptWritesUseRegistryKey() {
 	})
 	s.Require().False(result.IsError, "create should succeed: %s", resultText(result))
 	s.Contains(resultText(result), "entity_id: "+otherEntityID)
-	_, err = s.WaitForEntity(otherEntityID, 30*time.Second)
+	_, err = s.WaitForEntity(otherEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script %s did not appear", otherEntityID)
 
 	result = s.CallTool("manage_script", map[string]any{
@@ -230,7 +230,7 @@ func (s *ScriptToolDispatchTestSuite) TestCreateAndExecuteCheckTheScript() {
 
 	result := s.CallTool("manage_script", createArgs)
 	s.Require().False(result.IsError, "create with a free key should succeed: %s", resultText(result))
-	_, err := s.WaitForEntity(BuildEntityID("script", key), 30*time.Second)
+	_, err := s.WaitForEntity(BuildEntityID("script", key), scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 	_, err = s.Client().UpdateEntityRegistryEntry(s.Context(), BuildEntityID("script", key),
 		homeassistant.EntityRegistryUpdateConfig{NewEntityID: &renamedEntityID})
@@ -277,7 +277,7 @@ func (s *ScriptToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {
 		Sequence: []any{step},
 	})
 	s.Require().NoError(err, "Failed to create script")
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 
 	result := s.CallTool("manage_script", map[string]any{
@@ -312,7 +312,7 @@ func (s *ScriptToolDispatchTestSuite) TestDependenciesFromScriptConfig() {
 		}},
 	})
 	s.Require().NoError(err, "Failed to create script")
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 
 	result := s.CallTool("get_entity_dependencies", map[string]any{"entity_id": scriptEntityID})
@@ -367,7 +367,7 @@ func (s *ScriptToolDispatchTestSuite) TestDependenciesOfNestedSteps() {
 		},
 	})
 	s.Require().NoError(err, "Failed to create script")
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 
 	result := s.CallTool("get_entity_dependencies", map[string]any{"entity_id": scriptEntityID})
@@ -452,7 +452,7 @@ func (s *ScriptToolDispatchTestSuite) createBlueprintScript(scriptID string) {
 	s.Require().NoError(json.Unmarshal(raw, &cfg))
 
 	s.Require().NoError(s.Client().CreateScript(s.Context(), scriptID, cfg), "Home Assistant rejected the blueprint script")
-	_, err = s.WaitForEntity(BuildEntityID("script", scriptID), 30*time.Second)
+	_, err = s.WaitForEntity(BuildEntityID("script", scriptID), scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 }
 

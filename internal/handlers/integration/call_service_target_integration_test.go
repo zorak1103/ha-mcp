@@ -113,7 +113,7 @@ func (s *CallServiceTargetTestSuite) TestScriptRunHasNoWarning() {
 		},
 	})
 	s.Require().NoError(err, "failed to create script")
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "script did not appear after create")
 
 	cases := []struct {
