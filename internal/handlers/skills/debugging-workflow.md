@@ -39,7 +39,7 @@ Then fetch the most recent trace:
 { "tool": "manage_trace", "action": "get", "domain": "automation", "run_id": "<id from list>", "entity_id": "automation.my_auto" }
 ```
 
-The trace shows exactly which conditions passed/failed and which actions executed.
+The `Steps:` section lists what ran, in order: the branch each `if`/`choose` took, every condition result with the compared state (`state=off, wanted_state=on`), changed variables, called services, and errors at the step that raised them. With `format=json`, pass `include_config=false` to leave out the automation config.
 
 ## Step 4: Validate any templates
 
@@ -88,7 +88,7 @@ Returns unavailable, unknown, disabled, orphaned, and stale entities. Stale enti
 | ----------------------------------------------- | ------------------------------------------------------ |
 | `get_state` with `entity_ids: [...]` array      | Current state + attributes for multiple entities       |
 | `get_logbook mode=correlation`                  | Causal chains: trigger → action → state change         |
-| `manage_trace action=get`                       | Per-step execution trace with condition pass/fail      |
+| `manage_trace action=get`                       | Executed steps in order: branches, conditions, errors  |
 | `render_template`                               | Whether a template evaluates correctly against live HA |
 | `manage_system_log action=list level=error`     | Integration error messages with stack traces           |
 | `manage_repairs action=list`                    | Problems HA and integrations report under Repairs      |

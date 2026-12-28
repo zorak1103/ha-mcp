@@ -41,13 +41,13 @@ func RegisterTraceTools(registry *mcp.Registry) {
 
 	registry.RegisterTool(mcp.Tool{
 		Name:        "manage_trace",
-		Description: "View automation and script execution traces. Supports list (traces of a domain, or of one automation/script via automation_id or entity_id), get (one trace's details: pass automation_id or entity_id; run_id defaults to the newest run), and debug (consolidated automation debug report for automation_id or entity_id 'automation.<id>': config, latest trace, trigger entity states, and logbook).",
+		Description: "View automation and script execution traces. Supports list (traces of a domain, or of one automation/script via automation_id or entity_id), get (one run's executed steps in order: branch taken, condition results with the reason, changed variables, called services, errors at their step; pass automation_id or entity_id; run_id defaults to the newest run), and debug (consolidated automation debug report for automation_id or entity_id 'automation.<id>': config, latest trace, trigger entity states, and logbook).",
 		InputSchema: mcp.JSONSchema{
 			Type: "object",
 			Properties: map[string]mcp.JSONSchema{
 				"action": {
 					Type:        "string",
-					Description: "Action to perform: 'list' (list traces of a domain or of one automation/script), 'get' (get specific trace details), or 'debug' (consolidated automation debug report).",
+					Description: "Action to perform: 'list' (list traces of a domain or of one automation/script), 'get' (one run with its executed steps in order), or 'debug' (consolidated automation debug report).",
 					Enum:        []string{traceActionList, traceActionGet, traceActionDebug},
 				},
 				"domain": {
@@ -70,6 +70,10 @@ func RegisterTraceTools(registry *mcp.Registry) {
 				"hours": {
 					Type:        "number",
 					Description: "Number of hours to look back for logbook entries in 'debug' action (default: 6).",
+				},
+				"include_config": {
+					Type:        "boolean",
+					Description: "For 'get' with format=json: false leaves out the automation/script config stored in the trace, which is often the largest part. Default: true. No effect on natural format, which never prints the config.",
 				},
 				"format": formatParamSchema(""),
 				"wait": {
@@ -122,6 +126,8 @@ var traceArgActions = map[string][]string{
 	"run_id": {traceActionGet},
 	"hours":  {traceActionDebug},
 	"wait":   {traceActionList},
+
+	"include_config": {traceActionGet},
 }
 
 // validateTraceEntityID checks an entity_id intended for a trace lookup: it must be
@@ -432,6 +438,11 @@ func (h *TraceHandlers) handleGetTrace(ctx context.Context, client homeassistant
 		return errorResult(runIDErr), nil
 	}
 
+	includeConfig, err := parseIncludeConfig(args)
+	if err != nil {
+		return errorResult(err.Error()), nil
+	}
+
 	domain, entityID, errMsg := resolveTraceTarget(ctx, client, args)
 	if errMsg != "" {
 		return errorResult(errMsg), nil
@@ -475,7 +486,7 @@ func (h *TraceHandlers) handleGetTrace(ctx context.Context, client homeassistant
 	}
 
 	if format == formatJSON {
-		return formatTraceGetJSON(response, selectedRunID, warning)
+		return formatTraceGetJSON(response, selectedRunID, warning, includeConfig)
 	}
 
 	// Natural format
@@ -524,10 +535,34 @@ func latestTraceRunID(ctx context.Context, client homeassistant.Client, domain, 
 	return "", successResult(string(jsonData))
 }
 
+// parseIncludeConfig reads get's include_config argument, which defaults to true.
+func parseIncludeConfig(args map[string]any) (bool, error) {
+	if isAbsentArg(args["include_config"]) {
+		return true, nil
+	}
+	return parseBoolArg(args, "include_config")
+}
+
+// withoutTraceConfig returns a trace/get response without its config, leaving the response itself
+// unchanged.
+func withoutTraceConfig(response any) any {
+	traceMap, ok := response.(map[string]any)
+	if !ok {
+		return response
+	}
+	trimmed := maps.Clone(traceMap)
+	delete(trimmed, "config")
+	return trimmed
+}
+
 // formatTraceGetJSON renders the get action's JSON output. A warning wraps the response as
 // {"trace", "warning"}. A defaulted run adds "selected_run_id" next to the trace's own keys, so the
 // shape stays the same as an explicit-run_id call; an explicit call is marshaled unchanged.
-func formatTraceGetJSON(response any, selectedRunID, warning string) (*mcp.ToolsCallResult, error) {
+// Without includeConfig the trace's config is left out.
+func formatTraceGetJSON(response any, selectedRunID, warning string, includeConfig bool) (*mcp.ToolsCallResult, error) {
+	if !includeConfig {
+		response = withoutTraceConfig(response)
+	}
 	toMarshal := response
 	switch {
 	case warning != "":
@@ -637,6 +672,9 @@ func (h *TraceHandlers) formatTraceNatural(response any) string {
 	}
 	if errText := getMapString(traceMap, "error", ""); errText != "" {
 		parts = append(parts, fmt.Sprintf("\nError: %s", errText))
+	}
+	if steps := formatTraceSteps(traceMap); steps != "" {
+		parts = append(parts, "\n"+steps)
 	}
 
 	return strings.Join(parts, "\n")

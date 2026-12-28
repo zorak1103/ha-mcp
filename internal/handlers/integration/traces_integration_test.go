@@ -307,6 +307,80 @@ func (s *TraceIntegrationTestSuite) TestTraceByConfigIDWithDifferentSlug() {
 	s.Contains(resultText(conflict), "conflicts with entity_id")
 }
 
+// TestGetTrace_ShowsExecutedSteps verifies the natural get output against a real trace: an if that
+// takes its else branch, a variables step and a choose without a matching branch, in execution
+// order. It also checks include_config=false in JSON. The automation only sets variables.
+func (s *TraceIntegrationTestSuite) TestGetTrace_ShowsExecutedSteps() {
+	configID := GenerateTestID("trace_steps")
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteAutomation(s.Context(), configID)
+	})
+
+	setVariable := func(name string, value any) map[string]any {
+		return map[string]any{"variables": map[string]any{name: value}}
+	}
+	never := []any{map[string]any{"condition": "template", "value_template": "{{ false }}"}}
+	err := s.Client().CreateAutomation(s.Context(), homeassistant.AutomationConfig{
+		ID:    configID,
+		Alias: configID,
+		Mode:  "single",
+		// An event trigger nobody fires: the only run comes from the trigger action below.
+		Triggers: []any{
+			map[string]any{"platform": "event", "event_type": configID + "_never_fired"},
+		},
+		Actions: []any{
+			map[string]any{
+				"if":   never,
+				"then": []any{setVariable("branch", "then")},
+				"else": []any{setVariable("branch", "else")},
+			},
+			setVariable("batt", 81),
+			map[string]any{"choose": []any{
+				map[string]any{"conditions": never, "sequence": []any{setVariable("unused", 1)}},
+			}},
+		},
+	})
+	s.Require().NoError(err, "Failed to create automation")
+	_, err = s.WaitForAutomation(configID, 30*time.Second)
+	s.Require().NoError(err, "Automation did not appear")
+
+	trigger := s.CallTool("manage_automation", map[string]any{"action": "trigger", "automation_id": configID})
+	s.Require().False(trigger.IsError, "trigger should succeed: %s", resultText(trigger))
+
+	var text string
+	s.Require().Eventually(func() bool {
+		result := s.CallTool("manage_trace", map[string]any{"action": "get", "automation_id": configID})
+		text = resultText(result)
+		return !result.IsError && strings.Contains(text, "State: stopped")
+	}, 30*time.Second, 250*time.Millisecond, "the run did not finish")
+
+	_, steps, found := strings.Cut(text, "\nSteps:\n")
+	s.Require().True(found, "natural get must list the steps: %s", text)
+	last := -1
+	for _, want := range []string{
+		"action/0 if → else",
+		"action/1 variables: batt=81",
+		"action/2 choose → no branch taken",
+		"conditions/0 template → false",
+	} {
+		pos := strings.Index(steps, want)
+		s.Greater(pos, last, "steps must contain %q after the lines before it:\n%s", want, steps)
+		last = pos
+	}
+
+	result := s.CallTool("manage_trace", map[string]any{
+		"action":         "get",
+		"automation_id":  configID,
+		"format":         "json",
+		"include_config": false,
+	})
+	s.Require().False(result.IsError, "manage_trace get (json) should succeed: %s", resultText(result))
+	var trace map[string]any
+	s.Require().NoError(json.Unmarshal([]byte(resultText(result)), &trace), "get JSON should parse as an object")
+	s.NotContains(trace, "config")
+	s.Contains(trace, "trace")
+}
+
 // createTriggeredAutomationWithTrace creates a state-triggered mcptest_ automation, fires it via an
 // input_button press and waits (manage_trace list wait=true) until it has at least one trace.
 // Returns the bare automation id, its entity_id, and the trace list.
