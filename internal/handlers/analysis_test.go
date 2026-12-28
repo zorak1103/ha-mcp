@@ -1202,6 +1202,278 @@ func TestHandleAnalyzeEntity_LongerIDsAreNoReference(t *testing.T) {
 	}
 }
 
+// oneAutomation returns a client without the analyzed entity's state or registry
+// entry whose only automation has config.
+func oneAutomation(config *homeassistant.AutomationConfig) *mockAnalysisClient {
+	return &mockAnalysisClient{
+		GetStateFn: stateNotFound,
+		ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+			return []homeassistant.Automation{{EntityID: "automation.a"}}, nil
+		},
+		GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+			return &homeassistant.Automation{EntityID: "automation.a", Config: config}, nil
+		},
+	}
+}
+
+// oneScript is oneAutomation for a script with sequence.
+func oneScript(sequence []any) *mockAnalysisClient {
+	return &mockAnalysisClient{
+		GetStateFn: stateNotFound,
+		ListScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
+			return []homeassistant.Entity{{EntityID: "script.s"}}, nil
+		},
+		GetScriptConfigFn: func(context.Context, string) (*homeassistant.ScriptConfig, error) {
+			return &homeassistant.ScriptConfig{Sequence: sequence}, nil
+		},
+	}
+}
+
+// TestHandleAnalyzeEntity_ConfigScansMatchWholeIDsInText pins that the automation
+// and script scans find an ID inside templates and comma-separated lists, that a
+// longer ID is no reference, and that usage, paths and excerpts agree.
+func TestHandleAnalyzeEntity_ConfigScansMatchWholeIDsInText(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "sensor.temp"
+	notify := func(message string) []any {
+		return []any{map[string]any{"action": "notify.notify", "data": map[string]any{"message": message}}}
+	}
+	templateTrigger := func(template string) []any {
+		return []any{map[string]any{"trigger": "template", "value_template": template}}
+	}
+	tests := []struct {
+		name        string
+		client      *mockAnalysisClient
+		wantUsedIn  []string // automations only
+		wantPath    string   // "" = not referenced
+		wantExcerpt string
+	}{
+		{
+			name:        "automation value_template",
+			client:      oneAutomation(&homeassistant.AutomationConfig{Triggers: templateTrigger("{{ states('sensor.temp') | float > 5 }}")}),
+			wantUsedIn:  []string{"trigger"},
+			wantPath:    "/triggers/0/value_template",
+			wantExcerpt: "template sensor.temp",
+		},
+		{
+			name: "template of a trigger on another entity",
+			client: oneAutomation(&homeassistant.AutomationConfig{Triggers: []any{map[string]any{
+				"trigger": "numeric_state", "entity_id": "sensor.other", "above": 5, "value_template": "{{ states.sensor.temp.state }}",
+			}}}),
+			wantUsedIn:  []string{"trigger"},
+			wantPath:    "/triggers/0/value_template",
+			wantExcerpt: "numeric_state sensor.other (referencing sensor.temp) above 5",
+		},
+		{
+			name: "template of a condition on a list of other entities",
+			client: oneAutomation(&homeassistant.AutomationConfig{Conditions: []any{map[string]any{
+				"condition": "numeric_state", "entity_id": []any{"sensor.b", "sensor.c"}, "below": 5, "value_template": "{{ states.sensor.temp.state }}",
+			}}}),
+			wantUsedIn:  []string{"condition"},
+			wantPath:    "/conditions/0/value_template",
+			wantExcerpt: "numeric_state other entities (referencing sensor.temp) below 5",
+		},
+		{
+			name: "comma-separated entity_id",
+			client: oneAutomation(&homeassistant.AutomationConfig{Actions: []any{map[string]any{
+				"action": "homeassistant.update_entity", "target": map[string]any{"entity_id": "sensor.a, sensor.temp"},
+			}}}),
+			wantUsedIn:  []string{"action"},
+			wantPath:    "/actions/0/target/entity_id",
+			wantExcerpt: "service homeassistant.update_entity",
+		},
+		{
+			name:        "script action data",
+			client:      oneScript(notify("{{ states('sensor.temp') }}")),
+			wantPath:    "/sequence/0/data/message",
+			wantExcerpt: "service notify.notify",
+		},
+		{
+			name: "longer IDs in an automation",
+			client: oneAutomation(&homeassistant.AutomationConfig{
+				Triggers: templateTrigger("{{ states('sensor.temperature') }}"),
+				Actions:  entityAction("sensor.temp_2, binary_sensor.temp"),
+			}),
+		},
+		{
+			name:   "longer IDs in a script",
+			client: oneScript(notify("{{ states('sensor.temperature') }}")),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result, err := NewAnalysisHandlers().handleAnalyzeEntity(context.Background(), tt.client,
+				map[string]any{attrEntityID: entityID, "format": formatJSON, "verbose": true})
+			if err != nil {
+				t.Fatalf("error = %v", err)
+			}
+			text := result.Content[0].Text
+			if tt.wantPath == "" {
+				if want := "error getting entity state: entity not found: sensor.temp" + unreferencedSuffix; !result.IsError || text != want {
+					t.Errorf("IsError = %v, text = %q, want the error %q", result.IsError, text, want)
+				}
+				return
+			}
+			if result.IsError {
+				t.Fatalf("IsError = true, want false: %s", text)
+			}
+			var analysis EntityAnalysis
+			if err := json.Unmarshal([]byte(text), &analysis); err != nil {
+				t.Fatalf("decoding analysis JSON: %v", err)
+			}
+			var paths []ReferencePath
+			var excerpts []UsageExcerpt
+			for _, ref := range analysis.References.Automations {
+				paths, excerpts = append(paths, ref.Paths...), append(excerpts, ref.Excerpts...)
+				if !slices.Equal(ref.UsedIn, tt.wantUsedIn) {
+					t.Errorf("UsedIn = %v, want %v", ref.UsedIn, tt.wantUsedIn)
+				}
+			}
+			for _, ref := range analysis.References.Scripts {
+				paths, excerpts = append(paths, ref.Paths...), append(excerpts, ref.Excerpts...)
+			}
+			if analysis.References.TotalReferences != 1 || len(paths) != 1 || paths[0].Path != tt.wantPath {
+				t.Errorf("total = %d, paths = %+v, want one reference at %s", analysis.References.TotalReferences, paths, tt.wantPath)
+			}
+			if len(excerpts) != 1 || excerpts[0].Summary != tt.wantExcerpt {
+				t.Errorf("excerpts = %+v, want one %q", excerpts, tt.wantExcerpt)
+			}
+		})
+	}
+}
+
+// TestHandleAnalyzeEntity_UnreadableConfigFailsSource pins that a config that
+// could not be read makes its source a failed one, for every entity, while the
+// references of the readable configs are kept.
+func TestHandleAnalyzeEntity_UnreadableConfigFailsSource(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "sensor.gone"
+	boom := errors.New("boom")
+	tests := []struct {
+		source  string
+		wantErr string
+		client  func(readable string) *mockAnalysisClient // the readable config names this ID
+		count   func(refs *EntityReferences) int
+	}{
+		{
+			source:  "automations",
+			wantErr: "could not read config for 1 automation(s) (first: automation.broken: boom)",
+			client: func(readable string) *mockAnalysisClient {
+				return &mockAnalysisClient{
+					ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+						return []homeassistant.Automation{{EntityID: "automation.broken"}, {EntityID: "automation.ok"}}, nil
+					},
+					GetAutomationFn: func(_ context.Context, id string) (*homeassistant.Automation, error) {
+						if strings.HasSuffix(id, "broken") {
+							return nil, boom
+						}
+						return &homeassistant.Automation{Config: &homeassistant.AutomationConfig{Actions: entityAction(readable)}}, nil
+					},
+				}
+			},
+			count: func(refs *EntityReferences) int { return len(refs.Automations) },
+		},
+		{
+			source:  "scripts",
+			wantErr: "could not read config for 1 script(s) (first: script.broken: boom)",
+			client: func(readable string) *mockAnalysisClient {
+				return &mockAnalysisClient{
+					ListScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
+						return []homeassistant.Entity{{EntityID: "script.broken"}, {EntityID: "script.ok"}}, nil
+					},
+					GetScriptConfigFn: func(_ context.Context, id string) (*homeassistant.ScriptConfig, error) {
+						if id == "script.broken" {
+							return nil, boom
+						}
+						return &homeassistant.ScriptConfig{Sequence: entityAction(readable)}, nil
+					},
+				}
+			},
+			count: func(refs *EntityReferences) int { return len(refs.Scripts) },
+		},
+		{
+			source:  "dashboards",
+			wantErr: "could not read config for 1 dashboard(s) (first: broken: boom)",
+			client: func(readable string) *mockAnalysisClient {
+				return &mockAnalysisClient{
+					ListDashboardsFn: func(context.Context) ([]homeassistant.DashboardEntry, error) {
+						return []homeassistant.DashboardEntry{{URLPath: "broken"}}, nil
+					},
+					GetLovelaceConfigFn: func(_ context.Context, urlPath string) (map[string]any, error) {
+						if urlPath == "broken" {
+							return nil, boom
+						}
+						return map[string]any{"views": []any{map[string]any{"cards": []any{map[string]any{"entity": readable}}}}}, nil
+					},
+				}
+			},
+			count: func(refs *EntityReferences) int { return len(refs.Dashboards) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.source, func(t *testing.T) {
+			t.Parallel()
+
+			unreferenced := tt.client("sensor.other")
+			unreferenced.GetStateFn = stateNotFound
+			result := analyzeEntityCall(t, unreferenced, entityID, formatJSON)
+			text := result.Content[0].Text
+			if !result.IsError || strings.Contains(text, "No references found either") {
+				t.Errorf("IsError = %v, want an error without a no-references claim, got:\n%s", result.IsError, text)
+			}
+			if want := tt.source + " (" + tt.wantErr + ")"; !strings.Contains(text, want) {
+				t.Errorf("want %q, got:\n%s", want, text)
+			}
+
+			// An existing entity: GetState answers with the mock's default state.
+			refs := analyzeEntityJSON(context.Background(), t, NewAnalysisHandlers(), tt.client(entityID), entityID).References
+			if got := tt.count(refs); got != 1 {
+				t.Errorf("references = %+v, want the one of the readable config", refs)
+			}
+			if !slices.Equal(refs.FailedSources, []string{tt.source}) || slices.Contains(refs.ScannedSources, tt.source) {
+				t.Errorf("failed = %v, scanned = %v, want only %s failed", refs.FailedSources, refs.ScannedSources, tt.source)
+			}
+		})
+	}
+}
+
+// TestHandleAnalyzeEntity_DashboardWithoutStoredConfigIsScanned pins that only
+// HA's config_not_found (nothing is stored, e.g. the auto-generated default
+// dashboard) counts as a scanned dashboard; any other rejection fails the source.
+func TestHandleAnalyzeEntity_DashboardWithoutStoredConfigIsScanned(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want []string // failed sources
+	}{
+		{"no stored config", &homeassistant.CommandRejectedError{Code: "config_not_found", Message: "No config found."}, nil},
+		{"other code", &homeassistant.CommandRejectedError{Code: "error", Message: "config_not_found"}, []string{"dashboards"}},
+		{"same text without the code", errors.New("command failed: config_not_found - no config found"), []string{"dashboards"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := &mockAnalysisClient{GetLovelaceConfigFn: func(context.Context, string) (map[string]any, error) {
+				return nil, fmt.Errorf("get lovelace config failed: %w", tt.err)
+			}}
+			refs := analyzeEntityJSON(context.Background(), t, NewAnalysisHandlers(), client, "light.kitchen").References
+			if !slices.Equal(refs.FailedSources, tt.want) {
+				t.Errorf("FailedSources = %v, want %v", refs.FailedSources, tt.want)
+			}
+			if got := slices.Contains(refs.ScannedSources, "dashboards"); got != (tt.want == nil) {
+				t.Errorf("ScannedSources = %v, contains dashboards = %v", refs.ScannedSources, got)
+			}
+		})
+	}
+}
+
 // TestHandleAnalyzeEntity_FailedStateListFailsGroups pins that an existing
 // entity's groups, read from the state list, are not reported as scanned when
 // that list could not be fetched.

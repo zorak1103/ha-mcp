@@ -95,9 +95,9 @@ func newConfigLoader(fetchLimit int, loadTimeout time.Duration) *ConfigLoader {
 }
 
 // errScanInterrupted returns a non-nil error when ctx has ended, so a scanner that
-// walks configs one by one stops and reports its source as failed. Per-config
-// fetch errors are otherwise skipped, and a fetch that failed only because ctx
-// ended would silently drop that config and look like a complete scan.
+// walks configs one by one stops and reports its source as failed. A scanner may
+// skip per-config fetch errors, and a fetch that failed only because ctx ended
+// would then silently drop that config and look like a complete scan.
 func errScanInterrupted(ctx context.Context, source string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%s scan interrupted before all configs were read: %w", source, err)

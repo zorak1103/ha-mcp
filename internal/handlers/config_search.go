@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -30,7 +31,7 @@ type ConfigHit struct {
 // Map keys are visited in sorted order for deterministic output. A string under an
 // entity_id key also matches when any of its comma-separated parts does (see
 // entityIDStringMatches); it still yields one path. This is the generic core behind
-// collectEntityPaths (exact-match) and the predicate-based dashboard/free-text
+// collectEntityPaths (whole entity IDs) and the predicate-based dashboard/free-text
 // scanners below.
 func collectMatchPaths(node any, prefix string, match func(string) bool) []string {
 	if node == nil {
@@ -195,29 +196,40 @@ func buildCardContext(cardType, entity string) string {
 func scanHelperTemplates(ctx context.Context, loader *ConfigLoader, client homeassistant.Client, match func(string) bool) ([]ConfigHit, error) {
 	helpers, loadErr := loader.HelperTemplateOptions(ctx, client)
 
-	var (
-		hits          []ConfigHit
-		failed        int
-		firstEntityID string
-		firstErr      error
-	)
+	var hits []ConfigHit
+	unreadable := unreadableItems{what: "options", kind: "template helper"}
 	for _, helper := range helpers {
 		if helper.Err != nil {
-			if failed == 0 {
-				firstEntityID, firstErr = helper.EntityID, helper.Err
-			}
-			failed++
+			unreadable.add(helper.EntityID, helper.Err)
 			continue
 		}
 		hits = append(hits, templateOptionHits(helper.EntityID, helper.Options, match)...)
 	}
-	if loadErr != nil {
-		return hits, loadErr
+	return hits, cmp.Or(loadErr, unreadable.err())
+}
+
+// unreadableItems collects the items of one scan that could not be read, so the
+// scan can finish and still report itself as incomplete.
+type unreadableItems struct {
+	what, kind string // for the error text, e.g. "config" of an "automation"
+	count      int
+	firstID    string
+	firstErr   error
+}
+
+func (u *unreadableItems) add(id string, err error) {
+	if u.count == 0 {
+		u.firstID, u.firstErr = id, err
 	}
-	if failed > 0 {
-		return hits, fmt.Errorf("could not read options for %d template helper(s) (first: %s: %w)", failed, firstEntityID, firstErr)
+	u.count++
+}
+
+// err names the number of unreadable items and the first one, or is nil.
+func (u *unreadableItems) err() error {
+	if u.count == 0 {
+		return nil
 	}
-	return hits, nil
+	return fmt.Errorf("could not read %s for %d %s(s) (first: %s: %w)", u.what, u.count, u.kind, u.firstID, u.firstErr)
 }
 
 // scanFailureWarningFormat is the shared natural-language warning appended by

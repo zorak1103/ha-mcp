@@ -20,6 +20,20 @@ var ErrOutcomeUnknown = errors.New("the request reached Home Assistant but no de
 // not change anything.
 var ErrCommandRejected = errors.New("command failed")
 
+// CommandRejectedError is the ErrCommandRejected of one command, with the error
+// code and message Home Assistant answered.
+type CommandRejectedError struct {
+	Code    string
+	Message string
+}
+
+func (e *CommandRejectedError) Error() string {
+	return fmt.Sprintf("%v: %s - %s", ErrCommandRejected, e.Code, e.Message)
+}
+
+// Unwrap makes errors.Is(err, ErrCommandRejected) hold.
+func (e *CommandRejectedError) Unwrap() error { return ErrCommandRejected }
+
 // readOnlyRequestKey marks a request context whose requests only read.
 type readOnlyRequestKey struct{}
 

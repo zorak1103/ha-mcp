@@ -702,7 +702,7 @@ func (c *WSClient) waitForResponse(ctx context.Context, ch <-chan wsResponse) (*
 				c.logger.Error("Home Assistant rejected a reused message id (client bug)",
 					"code", result.Error.Code, "message", result.Error.Message)
 			}
-			return nil, fmt.Errorf("%w: %s - %s", ErrCommandRejected, result.Error.Code, result.Error.Message)
+			return nil, &CommandRejectedError{Code: result.Error.Code, Message: result.Error.Message}
 		}
 		return result, nil
 	case <-ctx.Done():

@@ -7,18 +7,25 @@ import (
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
 
-// ReferencePath is a single location where an entity_id appears in a config,
+// ReferencePath is a single location where an entity ID appears in a config,
 // expressed as an RFC 6901 JSON Pointer path with a compact action context label.
 type ReferencePath struct {
 	Path    string `json:"path"`
 	Context string `json:"context,omitempty"`
 }
 
-// collectEntityPaths recursively walks node looking for leaves equal to entityID
-// and returns the RFC 6901 pointer path to each match, rooted at prefix.
-// Map keys are visited in sorted order for deterministic output.
+// collectEntityPaths recursively walks node looking for string leaves that name
+// entityID as a whole ID (entityIDOccursIn: the value itself, a comma-separated
+// list, a template) and returns the RFC 6901 pointer path to each match, rooted
+// at prefix. Map keys are visited in sorted order for deterministic output.
 func collectEntityPaths(node any, entityID, prefix string) []string {
-	return collectMatchPaths(node, prefix, func(s string) bool { return s == entityID })
+	return collectMatchPaths(node, prefix, func(s string) bool { return entityIDOccursIn(s, entityID) })
+}
+
+// referencesEntity reports whether node names entityID anywhere. It is defined by
+// collectEntityPaths, so usage, paths and excerpts of a reference always agree.
+func referencesEntity(node any, entityID string) bool {
+	return len(collectEntityPaths(node, entityID, "")) > 0
 }
 
 // collectSectionReferencePaths collects all ReferencePaths for an entity_id
