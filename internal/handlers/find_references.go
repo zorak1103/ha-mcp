@@ -18,9 +18,7 @@ import (
 // matching the "type" field of a ConfigHit returned by the scanners.
 var findReferencesTypes = []string{"automation", "script", "scene", "dashboard", "helper_template"}
 
-// schemaTypeObject avoids adding one more raw "object" literal to the codebase's
-// already-at-threshold goconst count for the JSON Schema "object" type keyword
-// (see .golangci.yml goconst min-occurrences).
+// schemaTypeObject is the JSON Schema type keyword for objects.
 const schemaTypeObject = "object"
 
 // FindReferencesHandlers provides the find_references MCP tool: a server-side

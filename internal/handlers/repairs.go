@@ -17,9 +17,7 @@ import (
 const (
 	repairsActionList = "list"
 
-	// repairsArgAction reuses the existing constant: another raw "action" literal reaches
-	// goconst's min-occurrences (see schemaTypeObject).
-	repairsArgAction             = usedInAction
+	repairsArgAction             = "action"
 	repairsArgIncludeDescription = "include_description"
 
 	repairsTranslationCategory = "issues"
