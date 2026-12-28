@@ -207,7 +207,7 @@ func (s *KeyOrderTestSuite) TestScriptKeyOrder() {
 	result := s.CallToolJSON("manage_script", create)
 	s.Require().False(result.IsError, "create should succeed, got: %s", resultText(result))
 
-	_, err := s.WaitForEntity(scriptEntityID, 30*time.Second)
+	_, err := s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "Script did not appear")
 
 	got, _, _ := s.readScriptOrders(scriptEntityID)

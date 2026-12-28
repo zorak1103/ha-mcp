@@ -161,7 +161,7 @@ func (s *UnmodeledKeysTestSuite) TestScriptUnmodeledKeysSurvive() {
 	// CreateScript takes the bare ID; GetScript takes the full entity ID.
 	s.Require().NoError(s.Client().CreateScript(s.Context(), scriptID, cfg), "failed to create script")
 
-	_, err := s.WaitForEntity(scriptEntityID, 30*time.Second)
+	_, err := s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "script did not appear after create")
 
 	// Same create-then-immediate-delete race as for automations (#305).

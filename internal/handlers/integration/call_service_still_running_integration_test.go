@@ -37,7 +37,7 @@ func (s *CallServiceStillRunningTestSuite) TestSlowScriptByName() {
 		Sequence: []any{map[string]any{"delay": "00:00:20"}},
 	})
 	s.Require().NoError(err, "failed to create the slow script")
-	_, err = s.WaitForEntity(scriptEntityID, 10*time.Second)
+	_, err = s.WaitForEntity(scriptEntityID, scriptAppearTimeout)
 	s.Require().NoError(err, "slow script did not appear")
 
 	// The handler stops waiting postWriteHeadroom (2 s) before this deadline.
