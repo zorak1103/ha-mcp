@@ -1002,7 +1002,7 @@ func TestManageAutomation_YAMLDefinedGuard(t *testing.T) {
 
 	t.Run("update probes the resolved Config.ID, not the input-derived config id, when they differ (UI-created automation)", func(t *testing.T) {
 		t.Parallel()
-		// Mirrors the mismatchTests scenario above: a UI-created automation whose stored
+		// Mirrors the mismatchTests scenario in TestAutomationHandlers_IDNormalization: a UI-created automation whose stored
 		// Config.ID (a numeric HA-generated id) differs from the slug derived from the
 		// caller's input. If the guard-ordering fix (resolve actualConfigID before calling
 		// configWriteGuardError) were reverted, the probe would instead receive the
