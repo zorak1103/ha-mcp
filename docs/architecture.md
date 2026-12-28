@@ -119,7 +119,10 @@ ha-mcp/
 │   │   ├── analysis_verbose.go  # Excerpt summaries for verbose entity analysis
 │   │   ├── entities.go          # Entity tool handlers (get_state)
 │   │   ├── entities_missing.go  # get_state registry lookup for entities without a state (e.g. disabled)
-│   │   ├── analysis.go          # Analysis tool handlers (analyze_entity, get_entity_dependencies)
+│   │   ├── analysis.go          # analyze_entity handler, tool definitions of analyze_entity and get_entity_dependencies
+│   │   ├── analysis_references.go # Reference scans for analyze_entity (configs, dashboards, helper templates, groups, areas)
+│   │   ├── analysis_dependencies.go # get_entity_dependencies handler and dependency extraction
+│   │   ├── analysis_format.go   # Natural output of analyze_entity and get_entity_dependencies
 │   │   ├── analysis_paths.go    # RFC 6901 path walker for automation/script reference locations
 │   │   ├── arg_applicability.go # Mode/type selector parsing and rejection of arguments the active mode ignores
 │   │   ├── array_mode.go        # Label and alias array mode (add/remove/replace)
