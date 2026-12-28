@@ -22,33 +22,6 @@ type DeviceReference struct {
 	State string `json:"state,omitempty"` // automations only; "off" still depends on the device
 }
 
-// isEntityIDChar reports whether c can continue an entity ID ('.' cannot: it ends
-// an ID inside templates such as states.sensor.foo.state).
-func isEntityIDChar(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
-}
-
-// entityIDOccursIn reports whether entityID occurs in s as a whole word, so that
-// sensor.foo does not match sensor.foo_2, xsensor.foo or binary_sensor.foo.
-func entityIDOccursIn(s, entityID string) bool {
-	if entityID == "" {
-		return false
-	}
-	for start := 0; start < len(s); {
-		i := strings.Index(s[start:], entityID)
-		if i < 0 {
-			return false
-		}
-		i += start
-		end := i + len(entityID)
-		if (i == 0 || !isEntityIDChar(s[i-1])) && (end == len(s) || !isEntityIDChar(s[end])) {
-			return true
-		}
-		start = i + 1
-	}
-	return false
-}
-
 // forEachStringLeaf calls visit for every string value in a decoded JSON tree
 // (map keys are not visited).
 func forEachStringLeaf(node any, visit func(string)) {

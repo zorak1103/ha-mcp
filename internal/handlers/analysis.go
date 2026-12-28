@@ -94,7 +94,7 @@ func (h *AnalysisHandlers) RegisterTools(registry *mcp.Registry) {
 func (h *AnalysisHandlers) analyzeEntityTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "analyze_entity",
-		Description: "Analyze an entity and find all automations, scripts, scenes, dashboards, and template-helper templates that reference it. Returns a comprehensive overview including registry metadata (platform, area, device, labels) and how the entity is controlled and used in Home Assistant. The response's references.scanned_sources field lists exactly which config types were searched, so a \"no references found\" result can be trusted. The scan stops after about 25 seconds; sources it could not finish are listed in references.failed_sources (and named in a warning in natural format), so check that field before trusting an empty result. A registered entity without a state (e.g. disabled) is analyzed from its registry entry: state is empty, no_state says why, and the reference scan still runs.",
+		Description: "Analyze an entity and find all automations, scripts, scenes, dashboards, and template-helper templates that reference it. Returns a comprehensive overview including registry metadata (platform, area, device, labels) and how the entity is controlled and used in Home Assistant. The response's references.scanned_sources field lists exactly which config types were searched, so a \"no references found\" result can be trusted. The scan stops after about 25 seconds; sources it could not finish are listed in references.failed_sources (and named in a warning in natural format), so check that field before trusting an empty result. A registered entity without a state (e.g. disabled) is analyzed from its registry entry: state is empty, no_state says why, and the reference scan still runs. An entity that is not registered either (deleted or renamed) is still scanned, so leftover references to its old ID are reported; if nothing references it, the result is a not-found error.",
 		InputSchema: mcp.JSONSchema{
 			Type:        "object",
 			Description: "Parameters for analyzing an entity",
@@ -167,6 +167,9 @@ type EntityAnalysis struct {
 	References   *EntityReferences `json:"references"`
 	Summary      string            `json:"summary"`
 	History      []HistoryEntry    `json:"history,omitempty"`
+	// notFound is the state lookup's not-found error when the entity is not in
+	// the entity registry either; nil for an entity that exists.
+	notFound error
 }
 
 // EntityReferences contains all automations, scripts, and scenes referencing an entity.
@@ -313,23 +316,43 @@ func (h *AnalysisHandlers) handleAnalyzeEntity(ctx context.Context, client homea
 	}, nil
 }
 
-// resolveAnalysisState returns the entity's state (hasState true), or
-// (nil, false, nil) when the entity has no state but is registered: then
-// snapshot.EntityRegistry holds its fresh registry entry. Only the
-// ErrEntityNotFound sentinel opens the registry fallback; a rejected fresh
-// lookup means "not registered" (the snapshot entry is ignored), any other
-// lookup failure falls back to the snapshot entry or is named in the error, so
-// a transport failure never reads as "does not exist".
-func (h *AnalysisHandlers) resolveAnalysisState(ctx context.Context, snapshot *AnalysisSnapshot, client homeassistant.Client, entityID string) (state *homeassistant.Entity, hasState bool, err error) {
+// entityPresence says where Home Assistant knows an analyzed entity from.
+type entityPresence int
+
+const (
+	// presenceState: the entity has a state object.
+	presenceState entityPresence = iota
+	// presenceRegistryOnly: no state, but registered (e.g. disabled).
+	presenceRegistryOnly
+	// presenceNone: confirmed neither a state nor a registry entry.
+	presenceNone
+)
+
+// resolvedEntity is the outcome of resolveAnalysisState.
+type resolvedEntity struct {
+	presence entityPresence
+	state    *homeassistant.Entity // set for presenceState
+	notFound error                 // set for presenceNone: the state lookup's error
+}
+
+// resolveAnalysisState finds out where the entity is known from. For
+// presenceRegistryOnly, snapshot.EntityRegistry holds its fresh registry entry
+// (or the listed one if the lookup failed); for presenceNone it holds none for
+// the entity. Only the ErrEntityNotFound sentinel opens the registry fallback,
+// and only an empty or rejected fresh lookup means "not registered" (a listed
+// entry is stale then). Any other lookup failure falls back to the snapshot
+// entry or is returned as an error, so a transport failure never reads as "does
+// not exist".
+func (h *AnalysisHandlers) resolveAnalysisState(ctx context.Context, snapshot *AnalysisSnapshot, client homeassistant.Client, entityID string) (resolvedEntity, error) {
 	if entity := snapshot.FindEntityByID(entityID); entity != nil {
-		return entity, true, nil
+		return resolvedEntity{presence: presenceState, state: entity}, nil
 	}
-	state, err = client.GetState(ctx, entityID)
+	state, err := client.GetState(ctx, entityID)
 	if err == nil {
-		return state, true, nil
+		return resolvedEntity{presence: presenceState, state: state}, nil
 	}
 	if !errors.Is(err, homeassistant.ErrEntityNotFound) {
-		return nil, false, fmt.Errorf("error getting entity state: %w", err)
+		return resolvedEntity{}, fmt.Errorf("error getting entity state: %w", err)
 	}
 
 	entry, lookupErr := client.GetEntityRegistryEntry(ctx, entityID)
@@ -338,13 +361,14 @@ func (h *AnalysisHandlers) resolveAnalysisState(ctx context.Context, snapshot *A
 		// The snapshot list may be stale (CachedClient) or missing; the fresh
 		// entry goes into a copy so extractRegistryInfo and the area scan see it.
 		snapshot.EntityRegistry = withRegistryEntry(snapshot.EntityRegistry, *entry)
-		return nil, false, nil
+		return resolvedEntity{presence: presenceRegistryOnly}, nil
 	case lookupErr == nil || errors.Is(lookupErr, homeassistant.ErrCommandRejected):
-		return nil, false, fmt.Errorf("error getting entity state: %w", err)
+		snapshot.EntityRegistry = withoutRegistryEntry(snapshot.EntityRegistry, entityID)
+		return resolvedEntity{presence: presenceNone, notFound: err}, nil
 	case snapshot.FindEntityRegistryEntry(entityID) != nil:
-		return nil, false, nil
+		return resolvedEntity{presence: presenceRegistryOnly}, nil
 	default:
-		return nil, false, fmt.Errorf("error getting entity state: %w (registry lookup failed: %w)", err, lookupErr)
+		return resolvedEntity{}, fmt.Errorf("error getting entity state: %w (registry lookup failed: %w)", err, lookupErr)
 	}
 }
 
@@ -363,10 +387,19 @@ func withRegistryEntry(entries []homeassistant.EntityRegistryEntry, entry homeas
 	return out
 }
 
+// withoutRegistryEntry returns a copy of entries without the entry of entityID.
+// Like withRegistryEntry it never writes into entries' backing array.
+func withoutRegistryEntry(entries []homeassistant.EntityRegistryEntry, entityID string) []homeassistant.EntityRegistryEntry {
+	return slices.DeleteFunc(slices.Clone(entries), func(e homeassistant.EntityRegistryEntry) bool {
+		return e.EntityID == entityID
+	})
+}
+
 // newEntityAnalysis resolves the entity's state and fills the analysis header
 // from it, or, for a registered entity without a state, from its registry entry.
+// An entity known from neither gets a header with only its ID and notFound set.
 func (h *AnalysisHandlers) newEntityAnalysis(ctx context.Context, snapshot *AnalysisSnapshot, client homeassistant.Client, entityID string) (*EntityAnalysis, error) {
-	state, hasState, err := h.resolveAnalysisState(ctx, snapshot, client, entityID)
+	resolved, err := h.resolveAnalysisState(ctx, snapshot, client, entityID)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +410,9 @@ func (h *AnalysisHandlers) newEntityAnalysis(ctx context.Context, snapshot *Anal
 		Domain:     domain,
 		References: &EntityReferences{},
 	}
-	if hasState {
+	switch resolved.presence {
+	case presenceState:
+		state := resolved.state
 		if fn, ok := state.Attributes["friendly_name"].(string); ok {
 			analysis.FriendlyName = fn
 		}
@@ -385,9 +420,14 @@ func (h *AnalysisHandlers) newEntityAnalysis(ctx context.Context, snapshot *Anal
 		analysis.Attributes = state.Attributes
 		analysis.LastChanged = state.LastChanged.Format(time.RFC3339)
 		refreshRegistryEntry(ctx, snapshot, client, entityID)
-	} else if entry := snapshot.FindEntityRegistryEntry(entityID); entry != nil {
-		analysis.FriendlyName = snapshot.EntityDisplayName(entry)
-		analysis.NoState = noStateReason(entry)
+	case presenceRegistryOnly:
+		if entry := snapshot.FindEntityRegistryEntry(entityID); entry != nil {
+			analysis.FriendlyName = snapshot.EntityDisplayName(entry)
+			analysis.NoState = noStateReason(entry)
+		}
+	case presenceNone:
+		analysis.NoState = "not in the entity registry"
+		analysis.notFound = resolved.notFound
 	}
 	analysis.Registry = h.extractRegistryInfo(snapshot, entityID)
 	return analysis, nil
@@ -412,6 +452,32 @@ func noStateReason(entry *homeassistant.EntityRegistryEntry) string {
 	return "not currently provided by its integration"
 }
 
+// deletedEntityHint explains a report about an entity that is not in the entity
+// registry; it returns "" for an entity that exists.
+func deletedEntityHint(analysis *EntityAnalysis) string {
+	switch {
+	case analysis.notFound == nil:
+		return ""
+	case analysis.References.TotalReferences == 0:
+		return "The entity was probably deleted or renamed."
+	default:
+		return "The entity was probably deleted or renamed; the references listed are leftovers."
+	}
+}
+
+// unreferencedEntityError is the answer for an ID that has neither a state, a
+// registry entry nor any reference found. It claims that nothing references the
+// ID only when every source was scanned.
+func unreferencedEntityError(notFound error, refs *EntityReferences) error {
+	scanned := cmp.Or(strings.Join(refs.ScannedSources, ", "), "none")
+	const typoHint = "Check the entity ID for a typo."
+	if len(refs.FailedOutcomes) > 0 {
+		return fmt.Errorf("error getting entity state: %w\nThe search for references is incomplete (scanned: %s).\n%s\n%s",
+			notFound, scanned, formatScanFailureWarning(refs.FailedOutcomes), typoHint)
+	}
+	return fmt.Errorf("error getting entity state: %w\nNo references found either (scanned: %s).\n%s", notFound, scanned, typoHint)
+}
+
 func (h *AnalysisHandlers) buildEntityAnalysis(ctx context.Context, client homeassistant.Client, entityID string, includeHistory, verbose bool) (*EntityAnalysis, error) {
 	// Create snapshot of all required data in parallel for better performance
 	snapshot := CreateAnalysisSnapshot(ctx, client)
@@ -426,8 +492,10 @@ func (h *AnalysisHandlers) buildEntityAnalysis(ctx context.Context, client homea
 	outcomes := h.forCall(ctx, client).runAnalysisScans(ctx, client, snapshot, entityID, analysis.References, verbose)
 	h.findGroupReferencesWithSnapshot(snapshot, entityID, analysis.References)
 
+	// Groups are read from the state list, so they are unscanned without it.
+	outcomes = append(outcomes, ScanOutcome{Source: "groups", Err: snapshot.StatesErr})
+
 	scanned, failed := splitScanOutcomes(outcomes)
-	scanned = append(scanned, "groups")
 	analysis.References.ScannedSources = scanned
 	analysis.References.FailedSources = failed
 	analysis.References.FailedOutcomes = scanFailures(outcomes)
@@ -438,6 +506,10 @@ func (h *AnalysisHandlers) buildEntityAnalysis(ctx context.Context, client homea
 	// Include history if requested
 	if includeHistory {
 		analysis.History = h.getEntityHistory(ctx, client, entityID)
+	}
+
+	if analysis.notFound != nil && analysis.References.TotalReferences == 0 && len(analysis.History) == 0 {
+		return nil, unreferencedEntityError(analysis.notFound, analysis.References)
 	}
 
 	analysis.Summary = h.generateEntitySummary(analysis)
@@ -591,14 +663,13 @@ func (h *AnalysisHandlers) findSceneReferences(ctx context.Context, client homea
 // findDashboardReferences scans every dashboard (including the default one) for
 // entity references, both as a direct card/chip "entity" field and embedded in
 // a card's Jinja template text (e.g. an icon_color template calling
-// states('entity_id')). Dashboards were previously not scanned at all, so an
-// entity referenced only this way was invisible to analyze_entity. Dashboards
-// that could not be read are skipped; if the load was interrupted, the
-// references found so far are kept and the load error is returned.
+// states('entity_id')). Only whole entity IDs count (entityIDOccursIn).
+// Dashboards that could not be read are skipped; if the load was interrupted,
+// the references found so far are kept and the load error is returned.
 func (h *AnalysisHandlers) findDashboardReferences(ctx context.Context, client homeassistant.Client, entityID string, refs *EntityReferences) error {
 	dashboards, loadErr := h.loader.Dashboards(ctx, client)
 
-	match := func(s string) bool { return strings.Contains(s, entityID) }
+	match := func(s string) bool { return entityIDOccursIn(s, entityID) }
 	for _, dash := range dashboards {
 		if dash.Err != nil {
 			continue
@@ -618,13 +689,12 @@ func (h *AnalysisHandlers) findDashboardReferences(ctx context.Context, client h
 
 // findHelperTemplateReferences scans template-helper Jinja template fields
 // (state/availability, or each template subtype's own template fields) for
-// entity references. These were previously unscanned, so an entity referenced
-// only inside a helper template's Jinja was invisible to analyze_entity.
+// entity references. Only whole entity IDs count (entityIDOccursIn).
 // References found in helpers that could be read are recorded even when
 // scanHelperTemplates also reports an error (some helper's options could not
 // be read); that error is returned after the refs are appended.
 func (h *AnalysisHandlers) findHelperTemplateReferences(ctx context.Context, client homeassistant.Client, entityID string, refs *EntityReferences) error {
-	match := func(s string) bool { return strings.Contains(s, entityID) }
+	match := func(s string) bool { return entityIDOccursIn(s, entityID) }
 	hits, scanErr := scanHelperTemplates(ctx, h.loader, client, match)
 
 	fieldsByEntity := make(map[string][]string)
@@ -1449,6 +1519,9 @@ func (h *AnalysisHandlers) generateEntitySummary(analysis *EntityAnalysis) strin
 		status = "has no state (" + analysis.NoState + ")"
 	}
 	parts = append(parts, fmt.Sprintf("'%s' (%s) %s.", name, analysis.Domain, status))
+	if hint := deletedEntityHint(analysis); hint != "" {
+		parts = append(parts, hint)
+	}
 
 	// References
 	if analysis.References.TotalReferences == 0 {
@@ -1543,6 +1616,10 @@ func (h *AnalysisHandlers) formatAnalysisNatural(analysis *EntityAnalysis, verbo
 			fmt.Sprintf("%s is %s", formatter.FormatNameWithID(name, analysis.EntityID), analysis.State),
 			fmt.Sprintf("Domain: %s | Last changed: %s", analysis.Domain, analysis.LastChanged),
 		)
+	}
+
+	if hint := deletedEntityHint(analysis); hint != "" {
+		parts = append(parts, hint)
 	}
 
 	// Registry metadata

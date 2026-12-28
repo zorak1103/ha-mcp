@@ -20,7 +20,7 @@ description: "Use when choosing which ha-mcp tool or action to call. Examples: \
 | Aggregated stats (min/max/mean) for a sensor         | `query_entities` mode=statistics                                       |
 | Which entity domains exist in this HA instance?      | `query_entities` mode=domains                                          |
 | Device health (orphaned / config errors / dead / diagnostic-only / duplicate names) | `query_devices` mode=health                                            |
-| Where is entity X used? (automations, scripts, scenes, dashboards, template helpers) | `analyze_entity` — returns RFC 6901 paths to each reference location; `scanned_sources` lists what was actually searched |
+| Where is entity X used? (automations, scripts, scenes, dashboards, template helpers) | `analyze_entity` — returns RFC 6901 paths to each reference location; `scanned_sources` lists what was actually searched; also works for the old ID of a deleted or renamed entity |
 | Which entities does automation X depend on?          | `get_entity_dependencies`                                              |
 | Find a string/entity_id across ALL config types in one call | `find_references` — automations/scripts/scenes/dashboards/helper templates, match_mode substring/exact (argument: `search`) |
 | Create / edit / delete an automation                 | `manage_automation` action=create/update/delete                        |

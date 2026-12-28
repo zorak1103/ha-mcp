@@ -30,7 +30,7 @@ type ConfigHit struct {
 // Map keys are visited in sorted order for deterministic output. A string under an
 // entity_id key also matches when any of its comma-separated parts does (see
 // entityIDStringMatches); it still yields one path. This is the generic core behind
-// collectEntityPaths (exact-match) and the substring-based dashboard/free-text
+// collectEntityPaths (exact-match) and the predicate-based dashboard/free-text
 // scanners below.
 func collectMatchPaths(node any, prefix string, match func(string) bool) []string {
 	if node == nil {
@@ -89,6 +89,33 @@ func splitEntityIDString(s string) []string {
 // item is never passed here.
 func entityIDStringMatches(s string, match func(string) bool) bool {
 	return match(s) || slices.ContainsFunc(splitEntityIDString(s), match)
+}
+
+// isEntityIDChar reports whether c can continue an entity ID ('.' cannot: it ends
+// an ID inside templates such as states.sensor.foo.state).
+func isEntityIDChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+// entityIDOccursIn reports whether entityID occurs in s as a whole word, so that
+// sensor.foo does not match sensor.foo_2, xsensor.foo or binary_sensor.foo.
+func entityIDOccursIn(s, entityID string) bool {
+	if entityID == "" {
+		return false
+	}
+	for start := 0; start < len(s); {
+		i := strings.Index(s[start:], entityID)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(entityID)
+		if (i == 0 || !isEntityIDChar(s[i-1])) && (end == len(s) || !isEntityIDChar(s[end])) {
+			return true
+		}
+		start = i + 1
+	}
+	return false
 }
 
 // scanDashboardConfig walks a dashboard config's views - including nested

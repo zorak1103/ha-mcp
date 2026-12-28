@@ -13,8 +13,9 @@ import (
 )
 
 // DisabledEntityToolDispatchTestSuite covers analyze_entity and get_state for
-// an entity that is in the entity registry but has no state because it is
-// disabled (#401). Both tools used to report such an entity as "not found".
+// an entity without a state: one that is in the entity registry but disabled
+// (#401), and, for analyze_entity, one that was deleted but is still referenced
+// (#477).
 type DisabledEntityToolDispatchTestSuite struct {
 	AutomationTestSuite
 }
@@ -75,14 +76,10 @@ func stringsOf(v any) []string {
 	return out
 }
 
-// TestAnalyzeEntityDisabledEntity: a disabled entity has no state, but
-// analyze_entity still reports its registry data and runs every reference
-// scan instead of answering "entity not found".
-func (s *DisabledEntityToolDispatchTestSuite) TestAnalyzeEntityDisabledEntity() {
-	entityID := s.createDisabledBoolean("ae_disabled")
-
-	automationID := GenerateTestID("ae_auto")
-	automationEntityID := BuildEntityID("automation", automationID)
+// createReferencingAutomation creates the automation GenerateTestID(suffix) with
+// a state trigger on entityID, waits for it and returns its entity ID.
+func (s *DisabledEntityToolDispatchTestSuite) createReferencingAutomation(suffix, entityID string) string {
+	automationID := GenerateTestID(suffix)
 	s.RegisterCleanup(func() {
 		_ = s.Client().DeleteAutomation(s.Context(), automationID)
 	})
@@ -100,6 +97,30 @@ func (s *DisabledEntityToolDispatchTestSuite) TestAnalyzeEntityDisabledEntity() 
 	s.Require().NoError(err, "failed to create automation")
 	_, err = s.WaitForAutomation(automationID, 30*time.Second)
 	s.Require().NoError(err, "automation did not appear")
+	return BuildEntityID("automation", automationID)
+}
+
+// automationRefIDs returns the entity IDs of the automations in an
+// analyze_entity references block.
+func automationRefIDs(references map[string]any) []string {
+	var ids []string
+	items, _ := references["automations"].([]any)
+	for _, item := range items {
+		if ref, ok := item.(map[string]any); ok {
+			if id, ok := ref["entity_id"].(string); ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// TestAnalyzeEntityDisabledEntity: a disabled entity has no state, but
+// analyze_entity still reports its registry data and runs every reference
+// scan instead of answering "entity not found".
+func (s *DisabledEntityToolDispatchTestSuite) TestAnalyzeEntityDisabledEntity() {
+	entityID := s.createDisabledBoolean("ae_disabled")
+	automationEntityID := s.createReferencingAutomation("ae_auto", entityID)
 
 	result := s.CallTool("analyze_entity", map[string]any{
 		"entity_id": entityID,
@@ -120,23 +141,15 @@ func (s *DisabledEntityToolDispatchTestSuite) TestAnalyzeEntityDisabledEntity() 
 
 	references, ok := analysis["references"].(map[string]any)
 	s.Require().True(ok, "references block missing: %s", text)
-	var automationRefs []string
-	automationItems, _ := references["automations"].([]any)
-	for _, item := range automationItems {
-		if ref, ok := item.(map[string]any); ok {
-			if id, ok := ref["entity_id"].(string); ok {
-				automationRefs = append(automationRefs, id)
-			}
-		}
-	}
-	s.Contains(automationRefs, automationEntityID, "the referencing automation should be found")
+	s.Contains(automationRefIDs(references), automationEntityID, "the referencing automation should be found")
 	scanned := stringsOf(references["scanned_sources"])
 	for _, source := range []string{"automations", "scripts", "dashboards"} {
 		s.Contains(scanned, source, "scanned_sources should list %s", source)
 	}
 	s.Empty(stringsOf(references["failed_sources"]), "no scan should fail")
 
-	// Control: an id in neither the states nor the registry stays not found.
+	// Control: an id in neither the states nor the registry that nothing
+	// references is a not-found error.
 	missingID := BuildEntityID("input_boolean", GenerateTestID("ae_missing"))
 	missing := s.CallTool("analyze_entity", map[string]any{
 		"entity_id": missingID,
@@ -144,6 +157,44 @@ func (s *DisabledEntityToolDispatchTestSuite) TestAnalyzeEntityDisabledEntity() 
 	})
 	s.True(missing.IsError, "analyze_entity on a missing id should fail, got: %s", resultText(missing))
 	s.Contains(resultText(missing), "entity not found")
+	s.Contains(resultText(missing), "Check the entity ID for a typo.")
+}
+
+// TestAnalyzeEntityDeletedEntity: an automation still referencing a deleted
+// entity is found by analyzing the entity's old ID.
+func (s *DisabledEntityToolDispatchTestSuite) TestAnalyzeEntityDeletedEntity() {
+	name := GenerateTestID("ae_deleted")
+	entityID := BuildEntityID("input_boolean", name)
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteHelper(s.Context(), entityID) // already gone unless the test failed early
+	})
+	err := s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
+		Platform: "input_boolean",
+		Config:   map[string]any{"name": name},
+	})
+	s.Require().NoError(err, "failed to create input_boolean %s", entityID)
+	_, err = s.WaitForEntity(entityID, 10*time.Second)
+	s.Require().NoError(err, "input_boolean %s did not appear", entityID)
+
+	automationEntityID := s.createReferencingAutomation("ae_del_auto", entityID)
+
+	s.Require().NoError(s.Client().DeleteHelper(s.Context(), entityID), "failed to delete %s", entityID)
+	s.Require().NoError(s.WaitForEntityGone(entityID, 15*time.Second), "deleted entity %s still has a state", entityID)
+
+	result := s.CallTool("analyze_entity", map[string]any{
+		"entity_id": entityID,
+		"format":    "json",
+	})
+	text := resultText(result)
+	s.Require().False(result.IsError, "analyze_entity on a deleted but referenced entity should succeed, got: %s", text)
+
+	analysis := s.decodeObject(text)
+	s.Equal("not in the entity registry", analysis["no_state"])
+	s.NotContains(analysis, "registry", "a deleted entity has no registry block")
+	s.Contains(analysis["summary"], "probably deleted or renamed")
+	references, ok := analysis["references"].(map[string]any)
+	s.Require().True(ok, "references block missing: %s", text)
+	s.Contains(automationRefIDs(references), automationEntityID, "the leftover reference should be found")
 }
 
 // TestGetStateDisabledEntity: get_state tells a disabled entity apart from a
