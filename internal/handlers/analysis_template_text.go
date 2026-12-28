@@ -21,11 +21,16 @@ var (
 
 // These match an output tag, its literals reduced by markLiteral, whose rendered text can start
 // or end with a separator: the literal opens or closes the expression or a branch of its
-// inline if.
+// inline if, or is a result argument of iif.
 var (
-	templateLeadingSeparator  = regexp.MustCompile(`(?:^\{\{[-\s(]*|\belse[\s(]+)",[,x]"\s*(?:[~+]|if\b|else\b|-?\}\})`)
-	templateTrailingSeparator = regexp.MustCompile(`(?:^\{\{[-\s(]*|\belse[\s(]+|[~+]\s*)"[,x],"\s*(?:if\b|else\b|-?\}\})`)
+	templateLeadingSeparator = regexp.MustCompile(
+		`(?:^\{\{[-\s(]*|\belse[\s(]+)",[,x]"\s*(?:[~+]|if\b|else\b|-?\}\})|` + templateIifArgument + `",[,x]"\s*[,)]`)
+	templateTrailingSeparator = regexp.MustCompile(
+		`(?:^\{\{[-\s(]*|\belse[\s(]+|[~+]\s*)"[,x],"\s*(?:if\b|else\b|-?\}\})|` + templateIifArgument + `"[,x],"\s*[,)]`)
 )
+
+// templateIifArgument matches iif up to one of its own arguments, past calls in earlier ones.
+const templateIifArgument = `\biif\((?:(?:[^()]|\([^()]*\))*,)?\s*`
 
 // renderedValue stands for a rendered value in template text. No entity ID can hold it, so a
 // part glued to a value (light.{{ room }}) is not taken for an ID.
@@ -63,7 +68,7 @@ func parseTemplateText(s string) *templateText {
 // renderedText returns the stand-in for an output tag: renderedValue, with a comma on each side
 // where the tag can render a separator from a string literal ({{ ',' if not loop.last }}), so
 // that the ID next to it stays a whole one. Literals that are only arguments or operands
-// (replace(' ', ”), x == ' ') do not count.
+// (split(' '), x == ' ') do not count.
 func renderedText(output string) string {
 	marked := templateLiteralPattern.ReplaceAllStringFunc(output, markLiteral)
 	text := renderedValue
@@ -171,10 +176,10 @@ func separated(pieces []string, links [][]int, i int, nearest func(string) rune,
 	return false
 }
 
-// separates reports whether r next to an entity ID ends it. Word characters and a rendered
-// value continue it; other punctuation, such as the quotes in a JSON list, does not.
+// separates reports whether r next to an entity ID ends it: whitespace and the delimiters of a
+// list or JSON text do. Other punctuation does not, since it joins the parts of a path or URL.
 func separates(r rune) bool {
-	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_.-"+renderedValue, r)
+	return unicode.IsSpace(r) || strings.ContainsRune(`,"'()[]{}`, r)
 }
 
 func firstRune(s string) rune {
