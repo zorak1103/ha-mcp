@@ -169,6 +169,70 @@ func TestFindAreaScriptReferences_ReportsConfigFetchFailure(t *testing.T) {
 	}
 }
 
+// TestHandleAnalyzeEntity_ItemWithoutConfigIsScanned pins that an automation or
+// script HA lists but has no config for (code not_found: the placeholder of a
+// leftover registry entry) fails neither its own source nor the area scan, while
+// any other rejection fails both.
+func TestHandleAnalyzeEntity_ItemWithoutConfigIsScanned(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "light.lamp"
+	codes := []struct {
+		code       string
+		wantFailed bool
+	}{{"not_found", false}, {"unauthorized", true}}
+	clients := map[string]func(err error) *mockAnalysisClient{
+		"automations": func(err error) *mockAnalysisClient {
+			return &mockAnalysisClient{
+				ListAutomationsFn: func(context.Context) ([]homeassistant.Automation, error) {
+					return []homeassistant.Automation{{EntityID: "automation.leftover", State: "unavailable"}, {EntityID: "automation.ok"}}, nil
+				},
+				GetAutomationFn: func(_ context.Context, id string) (*homeassistant.Automation, error) {
+					if strings.HasSuffix(id, "leftover") {
+						return nil, fmt.Errorf("get automation failed: %w", err)
+					}
+					return &homeassistant.Automation{Config: &homeassistant.AutomationConfig{Actions: entityAction(entityID)}}, nil
+				},
+			}
+		},
+		"scripts": func(err error) *mockAnalysisClient {
+			return &mockAnalysisClient{
+				ListScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
+					return []homeassistant.Entity{{EntityID: "script.leftover", State: "unavailable"}, {EntityID: "script.ok"}}, nil
+				},
+				GetScriptConfigFn: func(_ context.Context, id string) (*homeassistant.ScriptConfig, error) {
+					if id == "script.leftover" {
+						return nil, fmt.Errorf("get script config failed: %w", err)
+					}
+					return &homeassistant.ScriptConfig{Sequence: entityAction(entityID)}, nil
+				},
+			}
+		},
+	}
+	for source, newClient := range clients {
+		for _, tt := range codes {
+			t.Run(source+" "+tt.code, func(t *testing.T) {
+				t.Parallel()
+
+				client := newClient(&homeassistant.CommandRejectedError{Code: tt.code, Message: "x"})
+				client.GetEntityRegistryFn = registryListOf(homeassistant.EntityRegistryEntry{EntityID: entityID, AreaID: scanTestArea})
+				refs := analyzeEntityJSON(context.Background(), t, NewAnalysisHandlers(), client, entityID).References
+				for _, s := range []string{source, "areas"} {
+					if got := slices.Contains(refs.FailedSources, s); got != tt.wantFailed {
+						t.Errorf("failed_sources = %v, contains %s = %v, want %v", refs.FailedSources, s, got, tt.wantFailed)
+					}
+					if got := slices.Contains(refs.ScannedSources, s); got == tt.wantFailed {
+						t.Errorf("scanned_sources = %v, contains %s = %v, want %v", refs.ScannedSources, s, got, !tt.wantFailed)
+					}
+				}
+				if got := len(refs.Automations) + len(refs.Scripts); got != 1 {
+					t.Errorf("references = %+v, want the one of the readable config", refs)
+				}
+			})
+		}
+	}
+}
+
 // TestHandleAnalyzeEntity_EnforcesOwnScanDeadline mirrors
 // TestHandleFindReferences_EnforcesOwnScanDeadline: a stalled source is cut off by
 // the handler's own deadline and reported in failed_sources, while a source that

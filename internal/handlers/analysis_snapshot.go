@@ -15,6 +15,9 @@ type AnalysisSnapshot struct {
 	// AllStates contains all entity states from Home Assistant.
 	AllStates []homeassistant.Entity
 
+	// StatesErr is why AllStates could not be fetched (nil on success).
+	StatesErr error
+
 	// EntityRegistry contains all registered entities.
 	EntityRegistry []homeassistant.EntityRegistryEntry
 
@@ -35,7 +38,7 @@ func CreateAnalysisSnapshot(ctx context.Context, client homeassistant.Client) *A
 
 	// Fetch all states
 	wg.Go(func() {
-		snapshot.AllStates, _ = client.GetStates(ctx)
+		snapshot.AllStates, snapshot.StatesErr = client.GetStates(ctx)
 	})
 
 	// Fetch entity registry

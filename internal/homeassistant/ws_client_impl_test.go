@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/zorak1103/ha-mcp/internal/config"
+	"github.com/zorak1103/ha-mcp/internal/logging"
 )
 
 const cmdGetStates = "get_states"
@@ -3063,6 +3066,33 @@ func TestWSClientImplWithSender_ListAutomations_Error(t *testing.T) {
 
 	if err == nil {
 		t.Error("expected error, got nil")
+	}
+}
+
+// TestConfigReadsKeepRejectionCode pins that HA's error code for a config read is
+// still readable with errors.As through the client layers.
+func TestConfigReadsKeepRejectionCode(t *testing.T) {
+	t.Parallel()
+
+	sender := &mockWSClientSender{
+		sendCommandFunc: func(context.Context, string, map[string]any) (*WSResultMessage, error) {
+			return nil, &CommandRejectedError{Code: "not_found", Message: "Entity not found"}
+		},
+	}
+	hybrid := NewHybridClientWithInterfaces(newWSClientImplWithSender(sender), nil)
+	clients := map[string]Client{
+		"hybrid": hybrid,
+		"cached": NewCachedClient(hybrid, config.CacheConfig{Enabled: true}, logging.New(logging.LevelError)),
+	}
+	for name, client := range clients {
+		_, automationErr := client.GetAutomation(context.Background(), "x")
+		_, scriptErr := client.GetScriptConfig(context.Background(), "script.x")
+		for read, err := range map[string]error{"GetAutomation": automationErr, "GetScriptConfig": scriptErr} {
+			var rejected *CommandRejectedError
+			if !errors.As(err, &rejected) || rejected.Code != "not_found" {
+				t.Errorf("%s %s error = %v, want a CommandRejectedError with code not_found", name, read, err)
+			}
+		}
 	}
 }
 

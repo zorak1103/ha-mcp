@@ -31,7 +31,7 @@ func collectEntityExcerpts(config *homeassistant.AutomationConfig, entityID stri
 	var excerpts []UsageExcerpt
 	for _, sec := range sections {
 		for _, item := range sec.items {
-			if !searchInConfigValue(item, entityID) {
+			if !referencesEntity(item, entityID) {
 				continue
 			}
 			node, ok := item.(map[string]any)
@@ -51,7 +51,7 @@ func collectEntityExcerpts(config *homeassistant.AutomationConfig, entityID stri
 func collectSequenceExcerpts(sequence []any, entityID string) []UsageExcerpt {
 	var excerpts []UsageExcerpt
 	for _, item := range sequence {
-		if !searchInConfigValue(item, entityID) {
+		if !referencesEntity(item, entityID) {
 			continue
 		}
 		node, ok := item.(map[string]any)
@@ -185,10 +185,20 @@ func summarizeActionNode(node map[string]any, entityID string) string {
 // getNodeEntityID returns the entity_id from a config node, falling back to the searched entityID.
 // A list-valued entity_id deliberately falls back to the analyzed entity: the excerpt is
 // about that entity, not about every entity the node names. A comma-separated string is a
-// string and is shown as written.
+// string and is shown as written. When entity_id names only other entities (the
+// analyzed one is in a template of the node), the label says so, since the node's
+// from/to/above/below describe those others.
 func getNodeEntityID(node map[string]any, fallback string) string {
-	if eid, ok := node[configKeyEntityID].(string); ok {
+	switch eid := node[configKeyEntityID].(type) {
+	case string:
+		if !referencesEntity(eid, fallback) {
+			return fmt.Sprintf("%s (referencing %s)", eid, fallback)
+		}
 		return eid
+	case []any:
+		if len(eid) > 0 && !referencesEntity(eid, fallback) {
+			return fmt.Sprintf("other entities (referencing %s)", fallback)
+		}
 	}
 	return fallback
 }

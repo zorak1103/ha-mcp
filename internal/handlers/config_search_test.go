@@ -10,6 +10,47 @@ import (
 	"github.com/zorak1103/ha-mcp/internal/homeassistant"
 )
 
+// --- entityIDOccursIn ---
+
+func TestEntityIDOccursIn_WholeIDs(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "sensor.temp"
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"exact value", "sensor.temp", true},
+		{"states() call", "{{ states('sensor.temp') }}", true},
+		{"states object access", "{{ states.sensor.temp.state }}", true},
+		{"comma-separated list", "light.a,sensor.temp,light.b", true},
+		{"longer object id", "{{ states('sensor.temperature') }}", false},
+		{"underscore suffix", "sensor.temp_2", false},
+		{"digit suffix", "sensor.temp2", false},
+		{"uppercase suffix", "sensor.tempX", false},
+		{"longer domain", "binary_sensor.temp", false},
+		{"digit before", "1sensor.temp", false},
+		{"later occurrence is whole", "{{ states('sensor.temperature') ~ states('sensor.temp') }}", true},
+		{"every occurrence is part of a longer id", "sensor.temp_2 binary_sensor.temp sensor.temperature", false},
+		{"absent", "light.kitchen", false},
+		{"empty text", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := entityIDOccursIn(tt.text, entityID); got != tt.want {
+				t.Errorf("entityIDOccursIn(%q, %q) = %v, want %v", tt.text, entityID, got, tt.want)
+			}
+		})
+	}
+
+	if entityIDOccursIn("sensor.temp", "") {
+		t.Error("entityIDOccursIn() with an empty entity ID = true, want false")
+	}
+}
+
 // --- collectMatchPaths ---
 
 func TestCollectMatchPaths_ExactMatch(t *testing.T) {

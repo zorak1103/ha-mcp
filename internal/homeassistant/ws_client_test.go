@@ -575,6 +575,10 @@ func TestWSClient_CommandRejectedIsTyped(t *testing.T) {
 	if errors.Is(err, ErrOutcomeUnknown) {
 		t.Errorf("waitForResponse() error = %v, a rejection must not be ErrOutcomeUnknown", err)
 	}
+	var rejected *CommandRejectedError
+	if !errors.As(err, &rejected) || rejected.Code != "invalid_format" || rejected.Message != "extra keys" {
+		t.Errorf("waitForResponse() error = %#v, want a CommandRejectedError with HA's code and message", err)
+	}
 }
 
 func TestWSClient_WaitForResponse_RequestTimeout(t *testing.T) {
