@@ -3,7 +3,9 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/zorak1103/ha-mcp/internal/handlers/formatter"
@@ -59,7 +61,7 @@ Safe fields that can be updated:
 - labels: Array of label strings; use label_mode to control merge behavior
 - aliases: Array of alternative name strings; use alias_mode to control merge behavior
 - label_mode: 'add' (default, append), 'remove' (subtract), 'replace' (full replacement)
-- alias_mode: 'add' (default, append), 'remove' (subtract), 'replace' (full replacement)
+- alias_mode: 'add' (default, append), 'remove' (subtract), 'replace' (full replacement; a stored placeholder for the entity's own name is kept)
 - new_entity_id: Rename entity ID (must be valid format 'domain.object_id')
 - unit_of_measurement: Display unit of a sensor (e.g. 'L/min' for a sensor measuring m³/h); Home Assistant converts the value (empty string clears)
 - display_precision: Decimal places shown for a sensor, 0-6 (empty string clears)`,
@@ -160,23 +162,19 @@ func (h *EntityManageHandlers) handleGetEntity(ctx context.Context, client homea
 		return errorResult("entity_id is required for get action"), nil
 	}
 
-	// Get entity registry
-	registry, err := client.GetEntityRegistry(ctx)
+	// The registry list has no aliases, so read the single entry.
+	entry, err := client.GetEntityRegistryEntry(ctx, entityID)
+	if isNotFoundError(err) {
+		return errorResult(entityNotRegisteredMessage(entityID)), nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to get entity registry: %w", err)
+		return nil, fmt.Errorf("failed to get entity registry entry: %w", err)
 	}
 
-	// Find entity
-	for _, entry := range registry {
-		if entry.EntityID == entityID {
-			if format == formatJSON {
-				return h.formatEntityJSON(&entry)
-			}
-			return h.formatEntityNatural(&entry, registryEntryDisplayName(ctx, client, &entry)), nil
-		}
+	if format == formatJSON {
+		return h.formatEntityJSON(entry)
 	}
-
-	return errorResult(fmt.Sprintf("entity '%s' not found in registry", entityID)), nil
+	return h.formatEntityNatural(entry, registryEntryDisplayName(ctx, client, entry)), nil
 }
 
 func (h *EntityManageHandlers) handleUpdateEntity(ctx context.Context, client homeassistant.Client, args map[string]any, format string) (*mcp.ToolsCallResult, error) {
@@ -205,6 +203,7 @@ func (h *EntityManageHandlers) handleUpdateEntity(ctx context.Context, client ho
 		return refusal, nil
 	}
 	aliases, hasAliases := getStringSlice(args, "aliases")
+	aliases = namedAliases(aliases)
 
 	res, updatedLabelsOrAliases, labelWarning := h.applyEntityLabelAndAliasUpdates(
 		ctx, client, entityID, &config, labels, aliases, hasLabels, hasAliases, labelMode, aliasMode)
@@ -283,7 +282,7 @@ func (h *EntityManageHandlers) applyEntityLabelAndAliasUpdates(
 		warning = guard.Warning
 	}
 
-	entry, fetchErr := h.fetchEntityForMerge(ctx, client, entityID, labelMode, aliasMode, hasLabels, hasAliases)
+	entry, fetchErr := h.fetchEntityForMerge(ctx, client, entityID, labelMode, hasLabels, hasAliases)
 	if fetchErr != nil {
 		return errorResult(fetchErr.Error()), false, ""
 	}
@@ -292,7 +291,7 @@ func (h *EntityManageHandlers) applyEntityLabelAndAliasUpdates(
 		config.Labels = applyArrayMode(entry.Labels, labels, labelMode)
 	}
 	if hasAliases {
-		config.Aliases = applyArrayMode(entry.Aliases, aliases, aliasMode)
+		config.Aliases = mergeEntityAliases(entry.Aliases, aliases, aliasMode)
 	}
 	return nil, true, warning
 }
@@ -318,31 +317,60 @@ func (h *EntityManageHandlers) handleDeleteEntity(ctx context.Context, client ho
 }
 
 // fetchEntityForMerge fetches the entity registry entry for label/alias merge.
-// Skips the registry call when both label and alias modes are replace (no current
-// values needed). Returns a not-found error for add/remove mode when the entity
-// is absent from the registry. Never returns a nil pointer when err is nil.
+// It reads the single entry, uncached, because the registry list has no aliases.
+// Skips the registry call when only labels are replaced (no current values
+// needed); an alias replace needs the stored computed-name placeholder. Returns a
+// not-found error when the entity is absent from the registry. Never returns a nil
+// pointer when err is nil.
 func (h *EntityManageHandlers) fetchEntityForMerge(
 	ctx context.Context,
 	client homeassistant.Client,
 	entityID string,
-	labelMode, aliasMode string,
+	labelMode string,
 	hasLabels, hasAliases bool,
 ) (*homeassistant.EntityRegistryEntry, error) {
-	needsFetch := (hasLabels && labelMode != arrayModeReplace) ||
-		(hasAliases && aliasMode != arrayModeReplace)
-	if !needsFetch {
+	if !hasAliases && (!hasLabels || labelMode == arrayModeReplace) {
 		return &homeassistant.EntityRegistryEntry{}, nil
 	}
-	registry, err := client.GetEntityRegistry(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get entity registry: %w", err)
+	entry, err := client.GetEntityRegistryEntry(ctx, entityID)
+	if isNotFoundError(err) {
+		return nil, errors.New(entityNotRegisteredMessage(entityID))
 	}
-	for i := range registry {
-		if registry[i].EntityID == entityID {
-			return &registry[i], nil
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the stored entry, nothing was changed: %w", err)
+	}
+	return entry, nil
+}
+
+func entityNotRegisteredMessage(entityID string) string {
+	return fmt.Sprintf("entity '%s' not found in registry", entityID)
+}
+
+// mergeEntityAliases applies mode to the stored aliases. A replace keeps the
+// stored computed-name placeholder (""), first or last as it was: callers never
+// see it, so they cannot pass it along, and without it voice assistants no longer
+// match the entity's own name.
+func mergeEntityAliases(current, provided []string, mode string) []string {
+	if mode != arrayModeReplace || !slices.Contains(current, "") {
+		return applyArrayMode(current, provided, mode)
+	}
+	if current[0] == "" {
+		return append([]string{""}, provided...)
+	}
+	return append(slices.Clone(provided), "")
+}
+
+// namedAliases returns aliases without blank ones, never nil. "" stands for Home
+// Assistant's computed-name placeholder (see EntityRegistryEntry.Aliases): it is
+// not shown, and a "" in the caller's aliases is ignored.
+func namedAliases(aliases []string) []string {
+	named := make([]string, 0, len(aliases))
+	for _, alias := range aliases {
+		if strings.TrimSpace(alias) != "" {
+			named = append(named, alias)
 		}
 	}
-	return nil, fmt.Errorf("entity '%s' not found in registry", entityID)
+	return named
 }
 
 // =============================================================================
@@ -462,8 +490,8 @@ func (h *EntityManageHandlers) formatEntityNatural(entry *homeassistant.EntityRe
 		parts = append(parts, fmt.Sprintf("Labels: %s", strings.Join(entry.Labels, ", ")))
 	}
 
-	if len(entry.Aliases) > 0 {
-		parts = append(parts, fmt.Sprintf("Aliases: %s", strings.Join(entry.Aliases, ", ")))
+	if aliases := namedAliases(entry.Aliases); len(aliases) > 0 {
+		parts = append(parts, fmt.Sprintf("Aliases: %s", strings.Join(aliases, ", ")))
 	}
 
 	if options := formatSensorOptions(entry); options != "" {
@@ -495,6 +523,7 @@ func (h *EntityManageHandlers) formatEntityNaturalWithSuccess(entry *homeassista
 func (h *EntityManageHandlers) formatEntityJSON(entry *homeassistant.EntityRegistryEntry) (*mcp.ToolsCallResult, error) {
 	shown := *entry
 	shown.Options = shownEntityOptions(entry)
+	shown.Aliases = namedAliases(entry.Aliases)
 	data, err := json.Marshal(shown)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal entity: %w", err)

@@ -17,7 +17,7 @@ Tool actions and parameters are defined in the handler schemas. Non-obvious aspe
 
 **Label/Alias Array Mode (manage_entity, manage_device, manage_area, manage_floor):**
 - `label_mode`/`alias_mode` on `update` action: `'add'` (default, append+dedup), `'remove'` (subtract), `'replace'` (full replacement)
-- `add` and `remove` modes fetch the current registry entry to merge; `replace` sets values directly
+- `add` and `remove` modes fetch the current registry entry to merge; `replace` sets values directly. `manage_entity` must use `GetEntityRegistryEntry` for this, and an alias `replace` reads it too, to keep the computed-name placeholder (see the entity `aliases` gotcha in `gotchas.md`)
 - Implemented in `internal/handlers/array_mode.go` (`applyArrayMode`, `getStringSlice`, `getArrayMode`, `arrayModeSchema`). `getArrayMode` returns `(string, error)` and rejects anything outside `add`/`remove`/`replace` - the schema's `Enum` is advisory only (`internal/mcp` checks argument names against `InputSchema.Properties`, never types or enum values), so an unrecognized value (a typo'd case like `"Replace"`, or a non-string) would otherwise fall through `applyArrayMode`'s default case and silently execute as `add`.
 - Modes apply only to `update`; `create` always sets initial values directly
 - `manage_floor` has no `labels` field at all (`FloorRegistryEntry` only has `Aliases`) - only `alias_mode` applies to it

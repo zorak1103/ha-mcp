@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -243,30 +244,54 @@ func (s *EntityManageIntegrationTestSuite) TestEntityUpdateAliases() {
 	_, err = s.Client().UpdateEntityRegistryEntry(s.Context(), entityID, updateConfig)
 	s.Require().NoError(err, "Failed to update aliases")
 
-	// Verify aliases via registry
-	time.Sleep(500 * time.Millisecond)
-	registry, err := s.Client().GetEntityRegistry(s.Context())
+	// The registry list has no aliases; only the single entry does.
+	entry, err := s.Client().GetEntityRegistryEntry(s.Context(), entityID)
 	s.Require().NoError(err)
-
-	var found bool
-	for _, entry := range registry {
-		if entry.EntityID == entityID {
-			found = true
-			s.T().Logf("Entity registry entry: EntityID=%s, Aliases=%v", entry.EntityID, entry.Aliases)
-			// Aliases might not be immediately available or supported for all entity types
-			if len(entry.Aliases) > 0 {
-				s.ElementsMatch([]string{"test_alias_1", "test_alias_2"}, entry.Aliases, "Aliases should be updated")
-			} else {
-				s.T().Log("Aliases not reflected in registry (may not be supported for this entity type)")
-			}
-			break
-		}
-	}
-	s.Require().True(found, "Entity should exist in registry")
+	s.Equal([]string{"test_alias_1", "test_alias_2"}, entry.Aliases, "Aliases should be updated")
 
 	// Cleanup
 	err = s.Client().DeleteHelper(s.Context(), entityID)
 	s.Require().NoError(err)
+}
+
+// TestEntityAliasModes drives add, remove and get through manage_entity and
+// checks that Home Assistant's computed-name placeholder (null) survives (#530).
+func (s *EntityManageIntegrationTestSuite) TestEntityAliasModes() {
+	name := GenerateTestID("entity_alias_modes")
+	entityID := BuildEntityID("input_boolean", name)
+	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), entityID) })
+	s.Require().NoError(s.Client().CreateHelper(s.Context(), homeassistant.HelperConfig{
+		Platform: "input_boolean",
+		Config:   map[string]any{"name": name},
+	}))
+	_, err := s.WaitForEntity(entityID, 5*time.Second)
+	s.Require().NoError(err, "Helper did not appear")
+
+	stored := func() []string {
+		entry, err := s.Client().GetEntityRegistryEntry(s.Context(), entityID)
+		s.Require().NoError(err)
+		return entry.Aliases
+	}
+	update := func(mode string, aliases ...any) {
+		result := s.CallTool("manage_entity", map[string]any{
+			"action": "update", "entity_id": entityID, "aliases": aliases, "alias_mode": mode,
+		})
+		s.Require().False(result.IsError, resultText(result))
+	}
+
+	initial := stored() // [""] where Home Assistant has the placeholder, else empty
+	update("add", "alias one")
+	update("add", "alias two")
+	s.Equal(append(slices.Clone(initial), "alias one", "alias two"), stored(), "add must keep the stored aliases")
+
+	got := resultText(s.CallTool("manage_entity", map[string]any{"action": "get", "entity_id": entityID}))
+	s.Contains(got, "Aliases: alias one, alias two")
+
+	update("remove", "alias one")
+	s.Equal(append(slices.Clone(initial), "alias two"), stored(), "remove must keep the other aliases")
+
+	update("replace", "alias three")
+	s.Equal(append(slices.Clone(initial), "alias three"), stored(), "replace must keep the placeholder")
 }
 
 func (s *EntityManageIntegrationTestSuite) TestEntityRename() {

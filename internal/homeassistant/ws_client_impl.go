@@ -714,6 +714,17 @@ func nullableUpdateValue(v *string) any {
 	return *v
 }
 
+// entityAliasesPayload converts entity aliases for the update command: "" goes
+// out as JSON null, the placeholder for the entity's computed name. Home
+// Assistant drops an "" and with it the name voice assistants match.
+func entityAliasesPayload(aliases []string) []any {
+	payload := make([]any, len(aliases))
+	for i := range aliases {
+		payload[i] = nullableUpdateValue(&aliases[i])
+	}
+	return payload
+}
+
 // UpdateEntityRegistryEntry updates an existing entity in the entity registry.
 func (c *wsClientImpl) UpdateEntityRegistryEntry(ctx context.Context, entityID string, config EntityRegistryUpdateConfig) (*EntityRegistryEntry, error) {
 	params := map[string]any{
@@ -740,7 +751,7 @@ func (c *wsClientImpl) UpdateEntityRegistryEntry(ctx context.Context, entityID s
 		params["labels"] = config.Labels
 	}
 	if config.Aliases != nil {
-		params["aliases"] = config.Aliases
+		params["aliases"] = entityAliasesPayload(config.Aliases)
 	}
 	if config.NewEntityID != nil {
 		params["new_entity_id"] = *config.NewEntityID

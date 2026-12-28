@@ -133,21 +133,19 @@ func TestHandleManageEntity(t *testing.T) {
 				"entity_id": "light.living_room",
 			},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-					return []homeassistant.EntityRegistryEntry{
-						{
-							EntityID:   "light.living_room",
-							Name:       "Living Room Light",
-							Platform:   "hue",
-							AreaID:     "living_room",
-							DisabledBy: "",
-							HiddenBy:   "",
-							Icon:       "mdi:lightbulb",
-							Labels:     []string{"bright", "smart"},
-							Aliases:    []string{"main light"},
-						},
-					}, nil
-				}
+				m.GetEntityRegistryEntryFn = registryEntryByID(
+					homeassistant.EntityRegistryEntry{
+						EntityID:   "light.living_room",
+						Name:       "Living Room Light",
+						Platform:   "hue",
+						AreaID:     "living_room",
+						DisabledBy: "",
+						HiddenBy:   "",
+						Icon:       "mdi:lightbulb",
+						Labels:     []string{"bright", "smart"},
+						Aliases:    []string{"main light"},
+					},
+				)
 			},
 			wantContain: "Living Room Light",
 		},
@@ -159,15 +157,13 @@ func TestHandleManageEntity(t *testing.T) {
 				"format":    "json",
 			},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-					return []homeassistant.EntityRegistryEntry{
-						{
-							EntityID: "light.living_room",
-							Name:     "Living Room Light",
-							Platform: "hue",
-						},
-					}, nil
-				}
+				m.GetEntityRegistryEntryFn = registryEntryByID(
+					homeassistant.EntityRegistryEntry{
+						EntityID: "light.living_room",
+						Name:     "Living Room Light",
+						Platform: "hue",
+					},
+				)
 			},
 			wantContain: `"entity_id":"light.living_room"`,
 		},
@@ -178,9 +174,7 @@ func TestHandleManageEntity(t *testing.T) {
 				"entity_id": "light.nonexistent",
 			},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-					return []homeassistant.EntityRegistryEntry{}, nil
-				}
+				m.GetEntityRegistryEntryFn = registryEntryByID()
 			},
 			wantIsError: true,
 			wantContain: "not found",
@@ -200,7 +194,7 @@ func TestHandleManageEntity(t *testing.T) {
 				"entity_id": "light.living_room",
 			},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+				m.GetEntityRegistryEntryFn = func(context.Context, string) (*homeassistant.EntityRegistryEntry, error) {
 					return nil, errors.New("API connection failed")
 				}
 			},
@@ -416,6 +410,7 @@ func TestHandleManageEntity(t *testing.T) {
 				"alias_mode": arrayModeReplace,
 			},
 			setupMock: func(m *UniversalMockClient) {
+				m.GetEntityRegistryEntryFn = registryEntryByID(homeassistant.EntityRegistryEntry{EntityID: "light.living_room", Aliases: []string{"old alias"}})
 				m.UpdateEntityRegistryEntryFn = func(_ context.Context, _ string, config homeassistant.EntityRegistryUpdateConfig) (*homeassistant.EntityRegistryEntry, error) {
 					if len(config.Aliases) != 2 || config.Aliases[0] != "main light" || config.Aliases[1] != "big light" {
 						t.Errorf("expected aliases ['main light', 'big light'], got %v", config.Aliases)
@@ -491,11 +486,9 @@ func TestHandleManageEntity(t *testing.T) {
 				"label_mode": arrayModeAdd,
 			},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-					return []homeassistant.EntityRegistryEntry{
-						{EntityID: "light.living_room", Labels: []string{"existing_label"}},
-					}, nil
-				}
+				m.GetEntityRegistryEntryFn = registryEntryByID(
+					homeassistant.EntityRegistryEntry{EntityID: "light.living_room", Labels: []string{"existing_label"}},
+				)
 				m.GetLabelRegistryFn = func(context.Context) ([]homeassistant.LabelRegistryEntry, error) {
 					return []homeassistant.LabelRegistryEntry{{LabelID: "new_label"}, {LabelID: "existing_label"}}, nil
 				}
@@ -517,11 +510,9 @@ func TestHandleManageEntity(t *testing.T) {
 				"label_mode": arrayModeRemove,
 			},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-					return []homeassistant.EntityRegistryEntry{
-						{EntityID: "light.living_room", Labels: []string{"keep_me", "remove_me"}},
-					}, nil
-				}
+				m.GetEntityRegistryEntryFn = registryEntryByID(
+					homeassistant.EntityRegistryEntry{EntityID: "light.living_room", Labels: []string{"keep_me", "remove_me"}},
+				)
 				m.UpdateEntityRegistryEntryFn = func(_ context.Context, _ string, config homeassistant.EntityRegistryUpdateConfig) (*homeassistant.EntityRegistryEntry, error) {
 					if len(config.Labels) != 1 || config.Labels[0] != "keep_me" {
 						t.Errorf("expected ['keep_me'] after remove, got %v", config.Labels)
@@ -556,11 +547,9 @@ func TestHandleManageEntity(t *testing.T) {
 				"alias_mode": arrayModeAdd,
 			},
 			setupMock: func(m *UniversalMockClient) {
-				m.GetEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-					return []homeassistant.EntityRegistryEntry{
-						{EntityID: "light.living_room", Aliases: []string{"old alias"}},
-					}, nil
-				}
+				m.GetEntityRegistryEntryFn = registryEntryByID(
+					homeassistant.EntityRegistryEntry{EntityID: "light.living_room", Aliases: []string{"old alias"}},
+				)
 				m.UpdateEntityRegistryEntryFn = func(_ context.Context, _ string, config homeassistant.EntityRegistryUpdateConfig) (*homeassistant.EntityRegistryEntry, error) {
 					if len(config.Aliases) != 2 {
 						t.Errorf("expected 2 aliases after add, got %v", config.Aliases)
@@ -897,10 +886,8 @@ func TestHandleManageEntity_GetDisplayName(t *testing.T) {
 			t.Parallel()
 			entry := tt.entry
 			mock := &UniversalMockClient{
-				GetEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-					return []homeassistant.EntityRegistryEntry{entry}, nil
-				},
-				GetDeviceRegistryFn: tt.devices,
+				GetEntityRegistryEntryFn: registryEntryByID(entry),
+				GetDeviceRegistryFn:      tt.devices,
 			}
 			result, err := NewEntityManageHandlers().handleManageEntity(context.Background(), mock,
 				map[string]any{"action": "get", "entity_id": entry.EntityID, "format": "natural"})
@@ -930,9 +917,7 @@ func TestHandleManageEntity_GetDisplayName(t *testing.T) {
 	t.Run("json never fetches devices", func(t *testing.T) {
 		t.Parallel()
 		mock := &UniversalMockClient{
-			GetEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-				return []homeassistant.EntityRegistryEntry{fridge}, nil
-			},
+			GetEntityRegistryEntryFn: registryEntryByID(fridge),
 			GetDeviceRegistryFn: func(context.Context) ([]homeassistant.DeviceRegistryEntry, error) {
 				t.Error("GetDeviceRegistry called for format=json")
 				return nil, nil
@@ -952,9 +937,7 @@ func TestHandleManageEntity_GetDisplayNameSanitized(t *testing.T) {
 	t.Parallel()
 
 	mock := &UniversalMockClient{
-		GetEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-			return []homeassistant.EntityRegistryEntry{{EntityID: "sensor.x", OriginalName: "Temp\nEntity ID: fake.entity"}}, nil
-		},
+		GetEntityRegistryEntryFn: registryEntryByID(homeassistant.EntityRegistryEntry{EntityID: "sensor.x", OriginalName: "Temp\nEntity ID: fake.entity"}),
 	}
 	result, err := NewEntityManageHandlers().handleManageEntity(context.Background(), mock,
 		map[string]any{"action": "get", "entity_id": "sensor.x", "format": "natural"})
