@@ -278,13 +278,14 @@ func addReferences(seen map[string]DependencyEntry, entityIDs []string) {
 // templateEntityPattern matches the entity IDs in a Jinja template: a quoted string that
 // is one entity ID (states('light.a')) or a states.light.a access. Bare names are not
 // matched, since trigger.to_state has the same shape. Group 1 is the quoted ID, group 2 a
-// concatenation after it, group 3 the accessed ID.
-var templateEntityPattern = regexp.MustCompile(`['"]([a-z_]+\.[a-z0-9_]+)['"](\s*[~+])?|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
+// concatenation after it (with the quote of a separator literal such as ', ', which ends
+// the ID), group 3 the accessed ID.
+var templateEntityPattern = regexp.MustCompile(`['"]([a-z_]+\.[a-z0-9_]+)['"](\s*[~+]\s*(?:['"][,\s])?)?|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
 
 // templateLookupPattern is templateEntityPattern for a template that renders a name (a
 // templated action): a quoted 'light.turn_on' is no entity there, so a quoted ID counts only
 // as the first argument of a state function or as an index of states. Same groups.
-var templateLookupPattern = regexp.MustCompile(`\b(?:(?:states|is_state|state_attr|is_state_attr|has_value|expand)\(|states\[)\s*['"]([a-z_]+\.[a-z0-9_]+)['"](\s*[~+])?|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
+var templateLookupPattern = regexp.MustCompile(`\b(?:(?:states|is_state|state_attr|is_state_attr|has_value|expand)\(|states\[)\s*['"]([a-z_]+\.[a-z0-9_]+)['"](\s*[~+]\s*(?:['"][,\s])?)?|\bstates\.([a-z_]+\.[a-z0-9_]+)`)
 
 // templateStateProperties are the state object properties that templates name as quoted
 // paths (map(attribute='attributes.friendly_name')), which look like entity IDs.
@@ -306,10 +307,32 @@ func templateEntityIDs(s string, pattern *regexp.Regexp) []string {
 	for _, match := range pattern.FindAllStringSubmatch(s, -1) {
 		id := cmp.Or(match[1], match[3])
 		domain, object, _ := strings.Cut(id, ".")
-		if match[2] != "" || strings.HasSuffix(id, "_") || templateStateProperties[domain] || object == "jinja" {
+		concatenated := match[2] != "" && !strings.ContainsAny(match[2], `'"`)
+		if concatenated || strings.HasSuffix(id, "_") || templateStateProperties[domain] || object == "jinja" {
 			continue
 		}
 		ids = append(ids, id)
+	}
+	return ids
+}
+
+// templateTagPattern matches the Jinja tags that render nothing themselves, and
+// templateOutputPattern those that render a value.
+var (
+	templateTagPattern    = regexp.MustCompile(`(?s)\{%.*?%\}|\{#.*?#\}`)
+	templateOutputPattern = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+)
+
+// templateTextEntityIDs returns the entity IDs in the text a template renders literally:
+// {% if x %}light.a{% else %}light.b{% endif %}. A rendered value becomes a character no
+// ID can hold, so that a part glued to it (light.{{ room }}) is not taken for an ID.
+func templateTextEntityIDs(s string) []string {
+	text := templateOutputPattern.ReplaceAllString(templateTagPattern.ReplaceAllString(s, ","), "?")
+	var ids []string
+	for _, part := range splitEntityIDString(text) {
+		if entityIDPattern.MatchString(part) {
+			ids = append(ids, part)
+		}
 	}
 	return ids
 }
@@ -319,7 +342,7 @@ func templateEntityIDs(s string, pattern *regexp.Regexp) []string {
 // names none; unlike the reverse lookups there is no known ID to search it for.
 func entityIDsInValue(s string) []string {
 	if isTemplate(s) {
-		return templateEntityIDs(s, templateEntityPattern)
+		return append(templateEntityIDs(s, templateEntityPattern), templateTextEntityIDs(s)...)
 	}
 	ids := splitEntityIDString(s)
 	for _, id := range ids {

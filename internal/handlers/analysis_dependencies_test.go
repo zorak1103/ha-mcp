@@ -477,6 +477,18 @@ func TestGetEntityDependencies_EntitiesOutsideEntityID(t *testing.T) {
 		{"entity_id template without IDs", map[string]any{"variables": map[string]any{
 			"entity_id": "{{ trigger.entity_id }}",
 		}}, nil},
+		{"entity_id template with IDs outside the tags", map[string]any{"action": "light.turn_on", "target": map[string]any{
+			"entity_id": "{% if is_state('sun.sun', 'below_horizon') %}light.a{# night #}{% else %}\n  light.b\n{% endif %}",
+		}}, []string{"light.a", "light.b", "sun.sun"}},
+		{"entity_id list with a template", map[string]any{"action": "light.turn_on", "target": map[string]any{
+			"entity_id": "light.a, {{ states('input_text.extra') }}, light.{{ room }}, light.room{{ n }}, {{ d }}light.x",
+		}}, []string{"input_text.extra", "light.a"}},
+		{"templated action with names outside the tags", map[string]any{
+			"action": "{% if is_state('sun.sun', 'below_horizon') %}light.turn_on{% else %}light.turn_off{% endif %}",
+		}, []string{"sun.sun"}},
+		{"IDs joined into a list", map[string]any{"action": "light.turn_on", "target": map[string]any{
+			"entity_id": "{{ 'light.a' ~ ', ' ~ 'light.b' + \",\" + 'light.c' }}",
+		}}, []string{"light.a", "light.b", "light.c"}},
 		{"concatenated IDs", map[string]any{"variables": map[string]any{
 			"x": "{{ states('sensor.battery_' ~ room) }} {{ states('sensor.room' ~ n) }} {{ states(\"sensor.x\"+n) }} {{ states('sensor.a') + 1 }}",
 		}}, []string{"sensor.a"}},
