@@ -633,7 +633,8 @@ type EntityRegistryEntry struct {
 	Labels         []string `json:"labels,omitempty"`
 	Aliases        []string `json:"aliases,omitempty"`
 	// Options holds the per-domain entity options ("sensor", "conversation", ...),
-	// each value being that domain's options object.
+	// each value being that domain's options object. It can hold secrets (a lock's
+	// default_code), so never output it unfiltered.
 	Options map[string]any `json:"options,omitempty"`
 }
 

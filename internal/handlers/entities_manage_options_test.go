@@ -182,6 +182,12 @@ func TestManageEntity_UpdateSensorOptions_UnitConfirmation(t *testing.T) {
 	noState := func(context.Context, string) (*homeassistant.Entity, error) {
 		return nil, homeassistant.ErrEntityNotFound
 	}
+	// The state HA keeps while the entity's integration is not loaded.
+	placeholder := func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+		return &homeassistant.Entity{EntityID: entityID, State: "unavailable", Attributes: map[string]any{
+			"restored": true, "unit_of_measurement": "m³/h",
+		}}, nil
+	}
 	tests := []struct {
 		name     string
 		reported string
@@ -192,6 +198,7 @@ func TestManageEntity_UpdateSensorOptions_UnitConfirmation(t *testing.T) {
 		{"unit is live", "L/min", map[string]any{"unit_of_measurement": "L/min"}, nil, ""},
 		{"unit ignored by HA", "m³/h", map[string]any{"unit_of_measurement": "kg"}, nil, `still reports "m³/h"`},
 		{"no state to check", "", map[string]any{"unit_of_measurement": "L/min"}, noState, "could not be confirmed"},
+		{"entity not loaded", "", map[string]any{"unit_of_measurement": "L/min"}, placeholder, "could not be confirmed"},
 		{"clearing is not checked", "m³/h", map[string]any{"unit_of_measurement": ""}, noState, ""},
 		{"precision is not checked", "m³/h", map[string]any{"display_precision": 1.0}, noState, ""},
 	}
@@ -256,5 +263,37 @@ func TestManageEntity_GetShowsSensorOptions(t *testing.T) {
 		if text := allResultText(result); !strings.Contains(text, want) {
 			t.Errorf("%s output missing %q:\n%s", format, want, text)
 		}
+	}
+}
+
+// Lock and alarm panel options hold default_code, a PIN that must not reach the client.
+func TestManageEntity_JSONOmitsNonSensorOptions(t *testing.T) {
+	t.Parallel()
+	entry := homeassistant.EntityRegistryEntry{EntityID: "lock.door", Options: map[string]any{
+		"lock": map[string]any{"default_code": "4711"},
+	}}
+	mock := &UniversalMockClient{
+		GetEntityRegistryFn: registryFn(entry),
+		UpdateEntityRegistryEntryFn: func(context.Context, string, homeassistant.EntityRegistryUpdateConfig) (*homeassistant.EntityRegistryEntry, error) {
+			updated := entry
+			return &updated, nil
+		},
+	}
+	for _, action := range []string{"get", "update"} {
+		for _, format := range []string{"natural", "json"} {
+			result, err := NewEntityManageHandlers().handleManageEntity(context.Background(), mock, map[string]any{
+				"action": action, "entity_id": "lock.door", "name": "Door", "format": format,
+			})
+			if err != nil {
+				t.Fatalf("%s/%s: %v", action, format, err)
+			}
+			text := allResultText(result)
+			if !strings.Contains(text, "lock.door") || strings.Contains(text, "4711") || strings.Contains(text, "default_code") {
+				t.Errorf("%s/%s must show the entry without its lock options: %s", action, format, text)
+			}
+		}
+	}
+	if entry.Options["lock"] == nil {
+		t.Error("the registry entry was modified")
 	}
 }

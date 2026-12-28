@@ -111,6 +111,17 @@ func sensorOptions(entry *homeassistant.EntityRegistryEntry) map[string]any {
 	return options
 }
 
+// shownEntityOptions returns the part of entry's options that may be shown to
+// the client: only the "sensor" block. Other domains' options can hold secrets
+// (a lock's or alarm panel's default_code).
+func shownEntityOptions(entry *homeassistant.EntityRegistryEntry) map[string]any {
+	options := sensorOptions(entry)
+	if options == nil {
+		return nil
+	}
+	return map[string]any{platformSensorEntity: options}
+}
+
 // displayUnitWarning waits until entry's state reports the display unit set by
 // changes and returns a warning when it does not. Home Assistant accepts and
 // stores any unit, but ignores one the sensor's device class cannot convert to.
@@ -124,10 +135,10 @@ func displayUnitWarning(ctx context.Context, client homeassistant.Client, entry 
 	hasState := false
 	live := pollUntil(ctx, pollerConfigFromContext(ctx), func(pollCtx context.Context) bool {
 		state, err := client.GetState(pollCtx, entry.EntityID)
-		if err != nil || state == nil {
-			return false
+		hasState = err == nil && state != nil && !isRestoredPlaceholder(state)
+		if !hasState {
+			return false // a placeholder keeps the old unit until the entity is loaded
 		}
-		hasState = true
 		reported, _ = state.Attributes[optionUnitOfMeasurement].(string)
 		return reported == unit
 	})
@@ -135,7 +146,7 @@ func displayUnitWarning(ctx context.Context, client homeassistant.Client, entry 
 	case live:
 		return ""
 	case !hasState:
-		return fmt.Sprintf("the display unit %q was stored, but could not be confirmed: the state of '%s' is not readable", unit, entry.EntityID)
+		return fmt.Sprintf("the display unit %q was stored, but could not be confirmed: '%s' has no live state (its integration may not be loaded)", unit, entry.EntityID)
 	default:
 		return fmt.Sprintf("the display unit %q was stored, but '%s' still reports %q. Home Assistant ignores a unit the sensor's device class cannot convert to; clear it with unit_of_measurement=\"\"",
 			unit, entry.EntityID, reported)

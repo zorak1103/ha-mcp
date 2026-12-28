@@ -493,7 +493,9 @@ func (h *EntityManageHandlers) formatEntityNaturalWithSuccess(entry *homeassista
 }
 
 func (h *EntityManageHandlers) formatEntityJSON(entry *homeassistant.EntityRegistryEntry) (*mcp.ToolsCallResult, error) {
-	data, err := json.Marshal(entry)
+	shown := *entry
+	shown.Options = shownEntityOptions(entry)
+	data, err := json.Marshal(shown)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal entity: %w", err)
 	}
