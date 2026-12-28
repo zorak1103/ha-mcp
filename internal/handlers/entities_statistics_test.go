@@ -80,6 +80,7 @@ func TestQueryEntitiesStatistics_TimeRange(t *testing.T) {
 		want time.Duration
 	}{
 		"hours":             {map[string]any{"statistic_ids": ids, "hours": float64(72)}, 72 * time.Hour},
+		"numeric string":    {map[string]any{"statistic_ids": ids, "hours": "72"}, 72 * time.Hour},
 		"default is 1 day":  {map[string]any{"statistic_ids": ids}, 24 * time.Hour},
 		"fraction of hours": {map[string]any{"statistic_ids": ids, "hours": 1.5}, 90 * time.Minute},
 	} {
@@ -106,6 +107,10 @@ func TestQueryEntitiesStatistics_InvalidTimeRange(t *testing.T) {
 	}{
 		"malformed start_time": {map[string]any{"start_time": "last week"}, "invalid start_time format"},
 		"start after end":      {map[string]any{"start_time": "2026-02-04T00:00:00Z", "end_time": "2026-02-01T00:00:00Z"}, "must be before"},
+		"hours not numeric":    {map[string]any{"hours": "soon"}, "hours must be a positive number"},
+		"hours zero":           {map[string]any{"hours": float64(0)}, "hours must be a positive number"},
+		"hours negative":       {map[string]any{"hours": float64(-3)}, "hours must be a positive number"},
+		"hours NaN":            {map[string]any{"hours": "NaN"}, "hours must be a positive number"},
 		"hours with old end":   {map[string]any{"hours": float64(1), "end_time": "2026-02-01T00:00:00Z"}, "must be before"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -329,5 +334,50 @@ func TestHistory_EmptyMentionsRetention(t *testing.T) {
 				t.Errorf("statistics tip = %v, want %v: %s", got, tt.wantStats, text)
 			}
 		})
+	}
+}
+
+func TestQueryEntitiesStatistics_NaturalFollowsRequestOrder(t *testing.T) {
+	t.Parallel()
+
+	mean := 1.0
+	var call statisticsRangeCall
+	text, _ := runStatistics(t, call.client([]homeassistant.StatisticsResult{
+		{StatisticID: "sensor.d", Start: 1704067200, Mean: &mean},
+		{StatisticID: "sensor.a", Start: 1704067200, Mean: &mean},
+	}, "UTC"), map[string]any{"statistic_ids": []any{"sensor.d", "sensor.a"}})
+	d, a := strings.Index(text, "## sensor.d"), strings.Index(text, "## sensor.a")
+	if d < 0 || a < 0 || d > a {
+		t.Errorf("sections must follow the requested order: %s", text)
+	}
+}
+
+// TestHistory_StateFilterWithoutMatchIsNotMissingHistory pins that recorded rows which the state
+// filter removed are not explained with the recorder retention.
+func TestHistory_StateFilterWithoutMatchIsNotMissingHistory(t *testing.T) {
+	t.Parallel()
+
+	end := time.Now().AddDate(0, 0, -30)
+	client := &UniversalMockClient{
+		GetHistoryFn: func(context.Context, []string, time.Time, time.Time, homeassistant.HistoryOptions) (map[string][]homeassistant.HistoryEntry, error) {
+			return map[string][]homeassistant.HistoryEntry{"sensor.a": {{State: "1"}, {State: "2"}}}, nil
+		},
+		GetStateFn: func(_ context.Context, id string) (*homeassistant.Entity, error) {
+			return &homeassistant.Entity{EntityID: id, State: "1", Attributes: map[string]any{"state_class": "measurement"}}, nil
+		},
+	}
+	result, err := NewConsolidatedEntityQueryHandlers().handleQueryEntities(context.Background(), client, map[string]any{
+		"mode": modeHistory, "entity_id": "sensor.a", "state": "unavailable",
+		"start_time": end.AddDate(0, 0, -1).Format(time.RFC3339), "end_time": end.Format(time.RFC3339),
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("call failed: %+v, %v", result, err)
+	}
+	text := result.Content[0].Text
+	assertContainsAll(t, text, []string{"sensor.a", "state='unavailable'", "none of the 2 recorded"})
+	for _, unwanted := range []string{"purge_keep_days", "mode=statistics"} {
+		if strings.Contains(text, unwanted) {
+			t.Errorf("output must not mention %s: %s", unwanted, text)
+		}
 	}
 }

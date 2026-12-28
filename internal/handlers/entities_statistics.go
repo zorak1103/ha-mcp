@@ -126,14 +126,13 @@ func (h *ConsolidatedEntityQueryHandlers) handleStatistics(
 func formatStatisticsNatural(statistics []homeassistant.StatisticsResult, params *statisticsParams, loc *time.Location) string {
 	paginated := ApplyPagination(statistics, params.page)
 	groupedStats := make(map[string][]homeassistant.StatisticsResult)
+	var statIDs []string // in request order, as the rows are
 	for _, stat := range paginated.Items {
+		if _, seen := groupedStats[stat.StatisticID]; !seen {
+			statIDs = append(statIDs, stat.StatisticID)
+		}
 		groupedStats[stat.StatisticID] = append(groupedStats[stat.StatisticID], stat)
 	}
-	statIDs := make([]string, 0, len(groupedStats))
-	for id := range groupedStats {
-		statIDs = append(statIDs, id)
-	}
-	slices.Sort(statIDs)
 
 	var output strings.Builder
 	fmt.Fprintf(&output, "Statistics for %d %s, period %s, %s:\n\n", len(statIDs), pluralize(len(statIDs), "entity", "entities"),

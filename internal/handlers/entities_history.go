@@ -19,7 +19,9 @@ type historySection struct {
 	result   historyResult
 	// exists is false only when the entity has no rows and GetState cannot find it.
 	exists bool
-	// hasStatistics is set only for an entity without rows whose state has a state_class.
+	// recorded counts the entity's rows before the state filter.
+	recorded int
+	// hasStatistics is set only for an entity without shown rows whose state has a state_class.
 	hasStatistics bool
 }
 
@@ -100,7 +102,7 @@ func buildHistorySections(
 	sections := make([]historySection, 0, len(params.entityIDs))
 	for _, id := range params.entityIDs {
 		result := processHistoryEntries(history[id], params.stateFilter, params.limit)
-		section := historySection{entityID: id, result: result, exists: true}
+		section := historySection{entityID: id, result: result, exists: true, recorded: len(history[id])}
 		if len(result.entries) == 0 {
 			state, stateErr := client.GetState(ctx, id)
 			section.exists = stateErr == nil
@@ -133,6 +135,12 @@ func formatHistorySectionsNatural(ctx context.Context, client homeassistant.Clie
 
 // formatHistorySectionNatural formats one entity's history using the natural language formatter.
 func formatHistorySectionNatural(ctx context.Context, section historySection, params *historyParams, loc *time.Location) (string, error) {
+	if section.recorded > 0 && section.result.totalCount == 0 {
+		// The recorder has the period, so none of the reasons for a missing history apply.
+		return fmt.Sprintf("No history found for %s with state='%s': none of the %d recorded %s in the requested period matches.",
+			section.entityID, params.stateFilter, section.recorded, pluralize(section.recorded, "row", "rows")), nil
+	}
+
 	opts := formatter.HistoryOptions{
 		Verbose:         params.verbose,
 		Limit:           params.limit,

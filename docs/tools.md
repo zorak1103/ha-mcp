@@ -509,11 +509,11 @@ Pagination: `query_entities` (modes `current`, `statistics`), `get_registry` (ty
 }
 ```
 
-- The time range takes the same arguments as `mode=history`: `start_time`/`end_time` (RFC 3339) or `hours`. Without them it is the last 24 hours, so set a range for `period` `day`, `week` or `month`. A range whose start is not before its end is refused.
+- The time range takes the same arguments as `mode=history`: `start_time`/`end_time` (RFC 3339) or `hours` (a positive number). Without them it is the last 24 hours, so set a range for `period` `day`, `week` or `month`. A range whose start is not before its end is refused.
 - Long-term statistics outlive the recorder history (`purge_keep_days`, default 10 days). `period=5minute` data does not: it is purged with the history.
 - Natural output names the range in the Home Assistant instance's time zone and lists requested ids without data in it. Without `limit` it shows the newest 50 rows per id and says how many are hidden; with `limit` it shows the whole page.
 - `format=json` with `limit` or `cursor` returns `{"items", "time_range", "pagination"}`; without them it is a plain array of rows.
-- A `cursor` is only valid with the same ids, period and time arguments. Rows follow the order of `statistic_ids`.
+- A `cursor` is only valid with the same ids, period and time arguments. Page with `start_time` and `end_time`: a relative range (`hours` or the default) moves on between two calls, which can shift the rows. Rows follow the order of `statistic_ids`.
 - Every element of `statistic_ids` must be a non-empty string; an invalid one is refused and named.
 
 ### Unavailable and Unknown States

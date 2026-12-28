@@ -502,8 +502,12 @@ func parseTimeRange(args map[string]any) (start, end time.Time, err error) {
 	end = time.Now()
 	start = end.Add(-24 * time.Hour)
 
-	// 'hours' parameter takes precedence over 'start_time'
-	if hours, ok := args["hours"].(float64); ok && hours > 0 {
+	// 'hours' parameter takes precedence over 'start_time'. An unusable value is an error too.
+	if raw := args["hours"]; !isAbsentArg(raw) {
+		hours, ok := toFloat(raw)
+		if !ok || hours <= 0 {
+			return time.Time{}, time.Time{}, fmt.Errorf("hours must be a positive number, got %v", raw)
+		}
 		start = end.Add(-hoursToDuration(hours))
 	} else if startStr != "" {
 		start, err = time.Parse(time.RFC3339, startStr)
