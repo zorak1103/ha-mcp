@@ -286,3 +286,104 @@ func TestManageScript_PatchDryRun_NamesRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestManageScript_Create_RefusesExistingKey(t *testing.T) {
+	t.Parallel()
+	registryDown := func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+		return nil, errors.New("connection lost")
+	}
+	tests := []struct {
+		name, scriptID, wantErr string
+		registryFn              func(context.Context) ([]homeassistant.EntityRegistryEntry, error)
+		entryErr                error
+	}{
+		{name: "key of a renamed script names that script", scriptID: "first_name", wantErr: "used by script.renamed"},
+		{name: "existing key, registry unreadable", scriptID: "first_name", registryFn: registryDown, wantErr: "already exists in scripts.yaml"},
+		{name: "stored entry unreadable", scriptID: "brand_new", entryErr: errors.New("boom"), wantErr: "boom"},
+		{name: "free key", scriptID: "brand_new"},
+		{name: "free key that is a renamed script's slug", scriptID: "renamed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := renamedScriptsClient()
+			if tt.registryFn != nil {
+				client.getEntityRegistryFn = tt.registryFn
+			}
+			if tt.entryErr != nil {
+				client.getConfigFileEntryFn = func(context.Context, string, string) (json.RawMessage, bool, error) {
+					return nil, false, tt.entryErr
+				}
+			}
+			var written string
+			client.createScriptFn = func(_ context.Context, key string, _ homeassistant.ScriptConfig) error {
+				written = key
+				return nil
+			}
+			text, isError := callManageScript(t, client, map[string]any{
+				"action": "create", "script_id": tt.scriptID, "alias": "New",
+				"sequence": []any{map[string]any{"delay": 1}},
+			})
+			if isError != (tt.wantErr != "") || !strings.Contains(text, tt.wantErr) {
+				t.Errorf("isError = %v, text = %q, want error containing %q", isError, text, tt.wantErr)
+			}
+			wantWritten := tt.scriptID
+			if tt.wantErr != "" {
+				wantWritten = ""
+			}
+			if written != wantWritten {
+				t.Errorf("written key = %q, want %q", written, wantWritten)
+			}
+		})
+	}
+}
+
+func TestManageScript_Execute_ResolvesAndChecksScript(t *testing.T) {
+	t.Parallel()
+	state := func(value string, err error) func(context.Context, string) (*homeassistant.Entity, error) {
+		return func(_ context.Context, entityID string) (*homeassistant.Entity, error) {
+			if err != nil {
+				return nil, err
+			}
+			return &homeassistant.Entity{EntityID: entityID, State: value}, nil
+		}
+	}
+	notFound := state("", fmt.Errorf("%w: script", homeassistant.ErrEntityNotFound))
+	tests := []struct {
+		name, scriptID, wantEntity, wantErr string
+		stateFn                             func(context.Context, string) (*homeassistant.Entity, error)
+		registryErr                         error
+	}{
+		{name: "entity id", scriptID: "script.example", wantEntity: "script.example"},
+		{name: "bare slug", scriptID: "renamed", wantEntity: "script.renamed"},
+		{name: "key of a renamed script", scriptID: "first_name", wantEntity: "script.renamed"},
+		{name: "already running script", scriptID: "renamed", stateFn: state("on", nil), wantEntity: "script.renamed"},
+		{name: "bare name of two scripts", scriptID: "example", wantErr: "ambiguous"},
+		{name: "old entity id of a renamed script", scriptID: "script.first_name", wantErr: "script.renamed"},
+		{name: "unknown script", scriptID: "typo", stateFn: notFound, wantErr: "script.typo does not exist"},
+		{name: "registered but not loaded", scriptID: "renamed", stateFn: notFound, wantErr: "disabled"},
+		{name: "unavailable script", scriptID: "renamed", stateFn: state("unavailable", nil), wantErr: "unavailable"},
+		{name: "state unreadable", scriptID: "renamed", stateFn: state("", errors.New("timeout")), wantErr: "timeout"},
+		{name: "registry unreadable", scriptID: "renamed", registryErr: errors.New("connection lost"), wantErr: "connection lost"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := renamedScriptsClient()
+			client.getStateFn = tt.stateFn
+			if tt.registryErr != nil {
+				client.getEntityRegistryFn = func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+					return nil, tt.registryErr
+				}
+			}
+			text, isError := callManageScript(t, client, map[string]any{"action": "execute", "script_id": tt.scriptID})
+			gotEntity, _ := client.lastServiceData["entity_id"].(string)
+			if gotEntity != tt.wantEntity {
+				t.Errorf("executed %q, want %q (result: %s)", gotEntity, tt.wantEntity, text)
+			}
+			if isError != (tt.wantErr != "") || !strings.Contains(text, tt.wantErr) {
+				t.Errorf("isError = %v, text = %q, want error containing %q", isError, text, tt.wantErr)
+			}
+		})
+	}
+}

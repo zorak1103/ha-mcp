@@ -125,7 +125,7 @@ func TestManageScript_Create_SendsNoReload(t *testing.T) {
 	}
 	newClient := func(t *testing.T, appears bool) *UniversalMockClient {
 		t.Helper()
-		client := &UniversalMockClient{}
+		client := &UniversalMockClient{GetConfigFileEntryFn: freeConfigFileKey}
 		client.CreateScriptFn = func(context.Context, string, homeassistant.ScriptConfig) error { return nil }
 		client.CallServiceFn = func(_ context.Context, domain, service string, _ map[string]any) ([]homeassistant.Entity, error) {
 			t.Errorf("create must not call any service, got %s.%s", domain, service)

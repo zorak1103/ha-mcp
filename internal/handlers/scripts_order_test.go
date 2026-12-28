@@ -24,7 +24,7 @@ func TestScriptCreate_RawArgsSendOrderedBytes(t *testing.T) {
 	t.Parallel()
 
 	var writes []string
-	client := &UniversalMockClient{}
+	client := &UniversalMockClient{GetConfigFileEntryFn: freeConfigFileKey}
 	client.CreateScriptFn = func(_ context.Context, _ string, cfg homeassistant.ScriptConfig) error {
 		b, err := json.Marshal(cfg)
 		if err != nil {

@@ -136,6 +136,7 @@ func TestScriptHandlers_ManageScript_Create(t *testing.T) {
 				createScriptFn: func(_ context.Context, _ string, _ homeassistant.ScriptConfig) error {
 					return tt.createScriptErr
 				},
+				getConfigFileEntryFn: freeConfigFileKey,
 			}
 
 			h := NewScriptHandlers()
@@ -938,6 +939,7 @@ func TestManageScript_Create_MaxField(t *testing.T) {
 			capturedConfig = &configCopy
 			return nil
 		},
+		getConfigFileEntryFn: freeConfigFileKey,
 	}
 	h := &ScriptHandlers{}
 	args := map[string]any{

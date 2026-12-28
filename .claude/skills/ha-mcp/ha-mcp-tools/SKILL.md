@@ -120,7 +120,7 @@ Key non-obvious parameters for `create` and `update` actions:
 - mode (string, optional): `single` | `restart` | `queued` | `parallel` (HA default: single)
 - max (integer, optional): concurrent run limit; only for mode=parallel|queued (HA default 10)
 - sequence (array): script steps
-- script_id resolution (get/update/patch): accepts entity_id, the `scripts.yaml` key (the entity's unique_id) or an alias/friendly_name substring match. `update`/`patch` refuse with an "ambiguous" error listing candidates if the identifier matches more than one script — use the exact entity_id in that case. `delete` accepts entity_id or `scripts.yaml` key, `execute` entity_id or its suffix; no alias/friendly_name matching. A write with a bare id that is one script's entity and another's key is refused as ambiguous — use the full entity_id.
+- script_id resolution (get/update/patch): accepts entity_id, the `scripts.yaml` key (the entity's unique_id) or an alias/friendly_name substring match. `update`/`patch` refuse with an "ambiguous" error listing candidates if the identifier matches more than one script — use the exact entity_id in that case. `delete` and `execute` accept entity_id or `scripts.yaml` key; no alias/friendly_name matching. `execute` refuses a script that does not exist, is not loaded or is unavailable. `create` refuses a script_id that is already a key in `scripts.yaml`. A write or `execute` with a bare id that is one script's entity and another's key is refused as ambiguous — use the full entity_id.
 
 ## Read vs. Write
 
