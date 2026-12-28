@@ -19,22 +19,15 @@ var (
 	templateTrimRightPattern = regexp.MustCompile(`(-[}%#]\})\s+`)
 )
 
-// These match an output tag, its literals reduced by markLiteral, whose rendered text can start
-// or end with a separator: the literal opens or closes the expression or a branch of its
-// inline if, or is a result argument of iif.
-var (
-	templateLeadingSeparator = regexp.MustCompile(
-		`(?:^\{\{[-\s(]*|\belse[\s(]+)",[,x]"\s*(?:[~+]|if\b|else\b|-?\}\})|` + templateIifArgument + `",[,x]"\s*[,)]`)
-	templateTrailingSeparator = regexp.MustCompile(
-		`(?:^\{\{[-\s(]*|\belse[\s(]+|[~+]\s*)"[,x],"\s*(?:if\b|else\b|-?\}\})|` + templateIifArgument + `"[,x],"\s*[,)]`)
+// Stand-ins for a rendered value in template text. No entity ID can hold them, so a part glued
+// to a value (light.{{ room }}) is not taken for an ID.
+const (
+	renderedValue = "?"
+	// renderedSeparator is a value with a string literal that starts or ends with a list
+	// separator ({{ ',' if not loop.last }}). Unlike renderedValue it ends an ID on the other
+	// side of a block tag: when in doubt, an ID is listed rather than silently dropped.
+	renderedSeparator = ";"
 )
-
-// templateIifArgument matches iif up to one of its own arguments, past calls in earlier ones.
-const templateIifArgument = `\biif\((?:(?:[^()]|\([^()]*\))*,)?\s*`
-
-// renderedValue stands for a rendered value in template text. No entity ID can hold it, so a
-// part glued to a value (light.{{ room }}) is not taken for an ID.
-const renderedValue = "?"
 
 // templateText is the literal text of a template, cut at its tags. prev and next hold, for
 // each piece, the pieces that can come directly before and after it in a rendering.
@@ -65,33 +58,15 @@ func parseTemplateText(s string) *templateText {
 	return t
 }
 
-// renderedText returns the stand-in for an output tag: renderedValue, with a comma on each side
-// where the tag can render a separator from a string literal ({{ ',' if not loop.last }}), so
-// that the ID next to it stays a whole one. Literals that are only arguments or operands
-// (split(' '), x == ' ') do not count.
+// renderedText returns the stand-in for an output tag.
 func renderedText(output string) string {
-	marked := templateLiteralPattern.ReplaceAllStringFunc(output, markLiteral)
-	text := renderedValue
-	if templateLeadingSeparator.MatchString(marked) {
-		text = "," + text
-	}
-	if templateTrailingSeparator.MatchString(marked) {
-		text += ","
-	}
-	return text
-}
-
-// markLiteral reduces a quoted string to two characters in double quotes, which say whether it
-// starts and ends with a list separator (",") or not ("x").
-func markLiteral(quoted string) string {
-	mark := func(r rune) string {
-		if r == ',' || unicode.IsSpace(r) {
-			return ","
+	for _, quoted := range templateLiteralPattern.FindAllString(output, -1) {
+		literal := quoted[1 : len(quoted)-1]
+		if literal != "" && (separates(firstRune(literal)) || separates(lastRune(literal))) {
+			return renderedSeparator
 		}
-		return "x"
 	}
-	literal := quoted[1 : len(quoted)-1]
-	return `"` + mark(firstRune(literal)) + mark(lastRune(literal)) + `"`
+	return renderedValue
 }
 
 // linkTag links the pieces around the tag after piece i and returns the blocks open after
@@ -179,7 +154,7 @@ func separated(pieces []string, links [][]int, i int, nearest func(string) rune,
 // separates reports whether r next to an entity ID ends it: whitespace and the delimiters of a
 // list or JSON text do. Other punctuation does not, since it joins the parts of a path or URL.
 func separates(r rune) bool {
-	return unicode.IsSpace(r) || strings.ContainsRune(`,"'()[]{}`, r)
+	return unicode.IsSpace(r) || strings.ContainsRune(`,"'()[]{}`+renderedSeparator, r)
 }
 
 func firstRune(s string) rune {
