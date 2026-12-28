@@ -1098,9 +1098,10 @@ func (h *AnalysisHandlers) getAutomationDependencies(ctx context.Context, client
 	// Extract services used
 	deps.Dependencies.Services = h.extractServicesFromSlice(automation.Config.Actions)
 
-	// Extract areas and devices
-	deps.Dependencies.Areas = h.extractAreasFromSlice(automation.Config.Actions)
-	deps.Dependencies.Devices = h.extractDevicesFromSlice(automation.Config.Actions)
+	// Extract areas and devices; triggers and conditions can use them without an entity_id
+	all := slices.Concat(automation.Config.Triggers, automation.Config.Conditions, automation.Config.Actions)
+	deps.Dependencies.Areas = h.extractAreasFromSlice(all)
+	deps.Dependencies.Devices = h.extractDevicesFromSlice(all)
 
 	// Generate summary
 	deps.Summary = h.generateDependencySummary(deps)

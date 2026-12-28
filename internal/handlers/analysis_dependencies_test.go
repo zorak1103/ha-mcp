@@ -143,3 +143,70 @@ func TestGetEntityDependencies_NaturalWithoutEntities(t *testing.T) {
 		})
 	}
 }
+
+// TestGetEntityDependencies_AutomationAreasAndDevices verifies that areas and devices of an
+// automation's triggers and conditions are listed, not only those of its actions.
+func TestGetEntityDependencies_AutomationAreasAndDevices(t *testing.T) {
+	t.Parallel()
+
+	const none = "No entity dependencies found."
+	delay := []any{map[string]any{"delay": "00:00:01"}}
+	tests := []struct {
+		name string
+		cfg  *homeassistant.AutomationConfig
+		want []string
+	}{
+		{
+			"device trigger",
+			&homeassistant.AutomationConfig{
+				Triggers: []any{map[string]any{"trigger": "device", "device_id": "dev1", "domain": "zha", "type": "remote_button_short_press"}},
+				Actions:  delay,
+			},
+			[]string{"- Devices: dev1"},
+		},
+		{
+			"trigger target area",
+			&homeassistant.AutomationConfig{
+				Triggers: []any{map[string]any{"trigger": "light.turned_on", "target": map[string]any{"area_id": "kitchen"}}},
+				Actions:  delay,
+			},
+			[]string{"- Areas: kitchen"},
+		},
+		{
+			"trigger, condition and action devices",
+			&homeassistant.AutomationConfig{
+				Triggers:   []any{map[string]any{"trigger": "device", "device_id": "dev1"}},
+				Conditions: []any{map[string]any{"condition": "device", "device_id": "dev2"}},
+				Actions:    []any{map[string]any{"action": "light.turn_on", "target": map[string]any{"device_id": "dev3"}}},
+			},
+			[]string{"- Devices: dev1, dev2, dev3", "- Services: light.turn_on"},
+		},
+		{"nothing", &homeassistant.AutomationConfig{Actions: delay}, []string{none}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := &mockAnalysisClient{
+				GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+					return &homeassistant.Automation{EntityID: "automation.evening", Config: tt.cfg}, nil
+				},
+			}
+			result, err := NewAnalysisHandlers().handleGetEntityDependencies(context.Background(), client, map[string]any{
+				"entity_id": "automation.evening",
+			})
+			if err != nil {
+				t.Fatalf("handleGetEntityDependencies() returned error: %v", err)
+			}
+			text := result.Content[0].Text
+			for _, w := range tt.want {
+				if !strings.Contains(text, w) {
+					t.Errorf("output = %q, want to contain %q", text, w)
+				}
+			}
+			if !slices.Contains(tt.want, none) && strings.Contains(text, none) {
+				t.Errorf("output = %q, must not contain %q", text, none)
+			}
+		})
+	}
+}
