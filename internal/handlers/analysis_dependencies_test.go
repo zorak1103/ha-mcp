@@ -415,37 +415,165 @@ func TestAnalysisHandlers_handleGetEntityDependencies(t *testing.T) {
 	}
 }
 
-func TestAnalysisHandlers_shouldRecurseIntoKey(t *testing.T) {
+// TestGetEntityDependencies_EntitiesOutsideEntityID verifies that entities given anywhere in
+// a step are listed, as the reverse lookups find them, and that names shaped like an entity
+// ID (actions, triggers, events) are not (#571).
+func TestGetEntityDependencies_EntitiesOutsideEntityID(t *testing.T) {
 	t.Parallel()
-
-	h := NewAnalysisHandlers()
 
 	tests := []struct {
 		name string
-		key  string
-		want bool
+		step map[string]any
+		want []string
 	}{
-		{name: "data key should recurse", key: "data", want: true},
-		{name: "choose key should recurse", key: "choose", want: true},
-		{name: "sequence key should recurse", key: "sequence", want: true},
-		{name: "conditions key should recurse", key: "conditions", want: true},
-		{name: "then key should recurse", key: "then", want: true},
-		{name: "else key should recurse", key: "else", want: true},
-		{name: "default key should recurse", key: "default", want: true},
-		{name: "entities key should recurse", key: "entities", want: true},
-		{name: "entity_id key should not recurse", key: "entity_id", want: false},
-		{name: "service key should not recurse", key: "service", want: false},
-		{name: "random key should not recurse", key: "random_key", want: false},
-		{name: "empty key should not recurse", key: "", want: false},
+		{"snapshot_entities", map[string]any{"action": "scene.create", "data": map[string]any{
+			"scene_id": "before", "snapshot_entities": []any{"light.a", "light.b"},
+		}}, []string{"light.a", "light.b"}},
+		{"variables", map[string]any{"variables": map[string]any{
+			"lamp": "light.a", "nested": map[string]any{"lamps": []any{"light.b"}}, "count": 2,
+		}}, []string{"light.a", "light.b"}},
+		{"scene shorthand", map[string]any{"scene": "scene.evening"}, []string{"scene.evening"}},
+		{"numeric_state limit", map[string]any{
+			"condition": "numeric_state", "entity_id": "sensor.a", "above": "input_number.limit",
+		}, []string{"input_number.limit", "sensor.a"}},
+		{"template", map[string]any{"variables": map[string]any{
+			"x": "{{ states('sensor.a') }} {{ is_state(\"light.b\", 'on') }} {{ states.sensor.c.state }}",
+		}}, []string{"light.b", "sensor.a", "sensor.c"}},
+		{"template names that are no entities", map[string]any{"variables": map[string]any{
+			"x": "{{ trigger.to_state.state }} {{ states.light | map(attribute='attributes.friendly_name') | list }} {{ s | map(attribute='context.user_id') }}",
+		}}, nil},
+		{"text naming an entity", map[string]any{"action": "notify.phone", "data": map[string]any{
+			"message": "check 'light.a' now",
+		}}, nil},
+		{"comma-separated entity_id", map[string]any{"action": "light.toggle", "data": map[string]any{
+			"entity_id": "light.a, light.b",
+		}}, []string{"light.a", "light.b"}},
+		{"comma-separated variable", map[string]any{"variables": map[string]any{
+			"lamps": "light.a, light.b", "text": "light.c, please",
+		}}, []string{"light.a", "light.b"}},
+		{"service name", map[string]any{"service": "light.turn_on"}, nil},
+		{"condition template", map[string]any{"condition": "{{ is_state('light.a', 'on') }}"}, []string{"light.a"}},
+		{"action template", map[string]any{
+			"action": "{{ 'light.turn_on' if is_state('sensor.a', 'on') or states.sensor.b.state else 'light.turn_off' }}",
+		}, []string{"sensor.a", "sensor.b"}},
+		{"event type templates", map[string]any{"wait_for_trigger": []any{
+			map[string]any{"trigger": "event", "event_type": []any{"timer.started", "{{ states('sensor.a') }}"}},
+		}}, []string{"sensor.a"}},
+		{"variables named like name keys", map[string]any{"variables": map[string]any{
+			"trigger": "binary_sensor.a", "event": []any{"light.b"},
+		}}, []string{"binary_sensor.a", "light.b"}},
+		{"action list inside a variable", map[string]any{"variables": map[string]any{
+			"steps": []any{map[string]any{"action": "light.turn_on"}},
+		}}, nil},
+		{"template import", map[string]any{"variables": map[string]any{
+			"x": "{% from 'tools.jinja' import f %}{{ f('light.a') }}",
+		}}, []string{"light.a"}},
+		{"trigger and condition names", map[string]any{
+			"if":   []any{map[string]any{"condition": "light.is_on", "target": map[string]any{"entity_id": "light.a"}}},
+			"then": []any{map[string]any{"wait_for_trigger": []any{map[string]any{"trigger": "light.turned_on"}, map[string]any{"platform": "light.turned_on"}}}},
+		}, []string{"light.a"}},
+		{"event names", map[string]any{"wait_for_trigger": []any{
+			map[string]any{"trigger": "event", "event_type": "timer.finished", "event_data": map[string]any{"entity_id": "timer.a"}},
+			map[string]any{"trigger": "event", "event_type": []any{"timer.started", "timer.paused"}},
+		}}, []string{"timer.a"}},
+		{"fired event name", map[string]any{"event": "my.event", "event_data": map[string]any{"lamp": "light.a"}}, []string{"light.a"}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			text := scriptDependenciesText(t, &homeassistant.ScriptConfig{Sequence: []any{tt.step}}, "json")
+			var deps EntityDependencies
+			if err := json.Unmarshal([]byte(text), &deps); err != nil {
+				t.Fatalf("json.Unmarshal: %v\n%s", err, text)
+			}
+			var got []string
+			for _, a := range deps.Dependencies.Actions {
+				got = append(got, a.EntityID)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("actions = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
-			got := h.shouldRecurseIntoKey(tt.key)
-			if got != tt.want {
-				t.Errorf("shouldRecurseIntoKey(%q) = %v, want %v", tt.key, got, tt.want)
+// TestGetEntityDependencies_ExplicitUseWins verifies that an entity's entry describes its use
+// as entity_id or target even when a plain value named it first.
+func TestGetEntityDependencies_ExplicitUseWins(t *testing.T) {
+	t.Parallel()
+
+	text := scriptDependenciesText(t, &homeassistant.ScriptConfig{Sequence: []any{
+		map[string]any{"variables": map[string]any{"lamp": "light.a", "other": "light.b"}},
+		toggleStep("light.a"),
+	}}, "json")
+	var deps EntityDependencies
+	if err := json.Unmarshal([]byte(text), &deps); err != nil {
+		t.Fatalf("json.Unmarshal: %v\n%s", err, text)
+	}
+	want := []DependencyEntry{
+		{EntityID: "light.a", Type: "target", Description: "Action target"},
+		{EntityID: "light.b", Type: "reference", Description: "Named in a value"},
+	}
+	if !slices.Equal(deps.Dependencies.Actions, want) {
+		t.Errorf("actions = %+v, want %+v", deps.Dependencies.Actions, want)
+	}
+}
+
+// TestGetEntityDependencies_ConfigSections verifies that entities named outside the step
+// lists (variables, trigger_variables, fields, blueprint input) are listed as variables.
+func TestGetEntityDependencies_ConfigSections(t *testing.T) {
+	t.Parallel()
+
+	const automationJSON = `{"variables":{"lamp":"light.a"},"trigger_variables":{"m":"binary_sensor.b"},
+		"use_blueprint":{"path":"x/y.yaml","input":{"trigger":"light.c"}}}`
+	const scriptJSON = `{"sequence":[],"variables":{"lamp":"light.a"},"fields":{"lamp":{"default":"light.b"}},
+		"use_blueprint":{"path":"x/y.yaml","input":{"lamps":["light.c"]}}}`
+	tests := []struct {
+		name, entityID string
+		want           []string
+	}{
+		{"automation", "automation.evening", []string{"binary_sensor.b", "light.a", "light.c"}},
+		{"script", "script.evening", []string{"light.a", "light.b", "light.c"}},
+	}
+	client := &mockAnalysisClient{
+		GetAutomationFn: func(context.Context, string) (*homeassistant.Automation, error) {
+			var cfg homeassistant.AutomationConfig
+			err := json.Unmarshal([]byte(automationJSON), &cfg)
+			return &homeassistant.Automation{EntityID: "automation.evening", Config: &cfg}, err
+		},
+		GetScriptConfigFn: func(context.Context, string) (*homeassistant.ScriptConfig, error) {
+			var cfg homeassistant.ScriptConfig
+			err := json.Unmarshal([]byte(scriptJSON), &cfg)
+			return &cfg, err
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			call := func(format string) string {
+				result, err := NewAnalysisHandlers().handleGetEntityDependencies(context.Background(), client, map[string]any{
+					"entity_id": tt.entityID, "format": format,
+				})
+				if err != nil || result.IsError {
+					t.Fatalf("handleGetEntityDependencies() = %+v, %v", result, err)
+				}
+				return result.Content[0].Text
+			}
+			var deps EntityDependencies
+			if err := json.Unmarshal([]byte(call("json")), &deps); err != nil {
+				t.Fatalf("json.Unmarshal: %v", err)
+			}
+			if !slices.Equal(deps.Dependencies.Variables, tt.want) {
+				t.Errorf("variables = %v, want %v", deps.Dependencies.Variables, tt.want)
+			}
+			line := "- Variables: " + strings.Join(tt.want, ", ")
+			if !strings.Contains(deps.Summary, line) {
+				t.Errorf("summary = %q, want to contain %q", deps.Summary, line)
+			}
+			if text := call("natural"); !strings.Contains(text, line) {
+				t.Errorf("natural output = %q, want to contain %q", text, line)
 			}
 		})
 	}
