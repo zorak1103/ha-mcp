@@ -59,6 +59,7 @@ const (
 )
 
 const (
+	traceRunningNote  = "the run is still executing, so offsets can shift: read again from offset 0 once it has stopped"
 	traceDisabledText = "disabled, skipped"
 	traceEmptyText    = "\"\"" // an empty string value
 )
@@ -170,16 +171,22 @@ func formatTraceSteps(response map[string]any, offset int) string {
 	trace, _ := response["trace"].(map[string]any)
 	elements := collectTraceElements(trace)
 	total := len(elements)
+	stopped := getMapString(response, "state", "") == "stopped"
+	// While a run executes, HA drops old elements of a looping step, which moves the later ones.
+	rangeNote, note := "", ""
+	if !stopped {
+		rangeNote, note = "; "+traceRunningNote, " ("+traceRunningNote+")"
+	}
 	switch {
 	case total == 0 && offset == 0:
 		return ""
 	case offset >= total:
-		return fmt.Sprintf("Steps:\nNo steps at offset=%d: this run has %d recorded step(s).", offset, total)
+		return fmt.Sprintf("Steps:\nNo steps at offset=%d: this run has %d recorded step(s)%s.", offset, total, note)
 	}
 
 	r := &traceStepRenderer{
 		config:  traceConfigNode{kind: traceNodeRoot, value: response["config"]},
-		stopped: getMapString(response, "state", "") == "stopped",
+		stopped: stopped,
 		byPath:  make(map[string][]traceElement),
 		printed: make(map[string]int),
 	}
@@ -194,7 +201,7 @@ func formatTraceSteps(response map[string]any, offset int) string {
 	}
 	lines := []string{"Steps:"}
 	if offset > 0 {
-		lines = append(lines, fmt.Sprintf("(steps %d-%d of %d, offset=%d)", offset+1, end, total, offset))
+		lines = append(lines, fmt.Sprintf("(steps %d-%d of %d, offset=%d%s)", offset+1, end, total, offset, rangeNote))
 	}
 	for _, el := range elements[offset:end] {
 		lines = append(lines, r.line(el))
@@ -205,7 +212,7 @@ func formatTraceSteps(response map[string]any, offset int) string {
 			// Without run_id the next call could select a newer run.
 			next = "run_id=" + traceOneLine(runID) + " " + next
 		}
-		lines = append(lines, omittedTraceStepsLine(elements[end:], late, next))
+		lines = append(lines, omittedTraceStepsLine(elements[end:], late, next+note))
 		for _, el := range late {
 			lines = append(lines, r.line(el))
 		}

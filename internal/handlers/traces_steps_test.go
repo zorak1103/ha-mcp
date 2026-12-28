@@ -889,6 +889,36 @@ func TestManageTrace_Get_Offset(t *testing.T) {
 	}
 }
 
+// TestManageTrace_Get_OffsetOfRunningRun pins the warning that offsets of a run which is still
+// executing can shift: HA drops old elements of a looping step.
+func TestManageTrace_Get_OffsetOfRunningRun(t *testing.T) {
+	t.Parallel()
+
+	const note = "the run is still executing, so offsets can shift: read again from offset 0 once it has stopped"
+	response := flatTrace(t, 250, 240)
+	response["state"] = "running"
+
+	first := stepLines(t, getTraceText(t, response, nil))
+	if want := "... 149 more step(s) left out; continue with run_id=r1 offset=100 (" + note + "). Later steps with an error:"; first[100] != want {
+		t.Errorf("hint = %q, want %q", first[100], want)
+	}
+	last := stepLines(t, getTraceText(t, response, map[string]any{"offset": 200.0}))
+	if want := "(steps 201-250 of 250, offset=200; " + note + ")"; last[0] != want {
+		t.Errorf("range line = %q, want %q", last[0], want)
+	}
+	past := stepLines(t, getTraceText(t, response, map[string]any{"offset": 250.0}))
+	if want := "No steps at offset=250: this run has 250 recorded step(s) (" + note + ")."; past[0] != want {
+		t.Errorf("past the end = %q, want %q", past[0], want)
+	}
+
+	response["state"] = "stopped"
+	for _, offset := range []float64{0, 100, 250} {
+		if text := getTraceText(t, response, map[string]any{"offset": offset}); strings.Contains(text, "still executing") {
+			t.Errorf("a stopped run must carry no note at offset=%v", offset)
+		}
+	}
+}
+
 // TestManageTrace_Get_OffsetContext pins that a line keeps its meaning when the elements it relates
 // to are not printed on the same page.
 func TestManageTrace_Get_OffsetContext(t *testing.T) {

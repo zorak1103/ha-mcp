@@ -78,7 +78,7 @@ func RegisterTraceTools(registry *mcp.Registry) {
 				"offset": {
 					Type: "integer",
 					Description: fmt.Sprintf("For 'get' in natural format: number of recorded steps to skip in the Steps section, which shows %d steps per call. "+
-						"When steps are left out, the output names the run_id and offset to continue with. A run that is still executing may record more steps between calls. Default: 0. "+
+						"When steps are left out, the output names the run_id and offset to continue with. While a run is still executing, offsets can shift between calls because Home Assistant drops old loop steps: read again from offset 0 once it has stopped. Default: 0. "+
 						"No effect on format=json, which always holds every step, unless a too large JSON answer is returned as natural.", maxTraceStepLines),
 				},
 				"format": formatParamSchema(""),
