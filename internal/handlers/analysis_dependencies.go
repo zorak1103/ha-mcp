@@ -231,6 +231,7 @@ func (h *AnalysisHandlers) extractDependenciesFromSliceRecursive(items []any, se
 func (h *AnalysisHandlers) extractDependenciesFromMap(m map[string]any, seen map[string]DependencyEntry) {
 	h.extractDirectEntityDependency(m, seen)
 	h.extractTargetEntityDependency(m, seen)
+	h.extractKeyEntityDependencies(m, seen)
 	h.recurseIntoNestedStructures(m, seen)
 }
 
@@ -276,6 +277,25 @@ func (h *AnalysisHandlers) extractTargetEntityDependency(m map[string]any, seen 
 	}
 }
 
+// extractKeyEntityDependencies adds every map key shaped like an entity ID (scene.apply's
+// entities map) as a dependency, as collectMapMatchPaths does for the reverse lookups; an
+// entity already in seen keeps its first entry.
+func (h *AnalysisHandlers) extractKeyEntityDependencies(m map[string]any, seen map[string]DependencyEntry) {
+	for key := range m {
+		if !entityIDPattern.MatchString(key) {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = DependencyEntry{
+			EntityID:    key,
+			Type:        "target",
+			Description: "Action target",
+		}
+	}
+}
+
 // recurseIntoNestedStructures recurses into nested structures for dependency extraction,
 // in sorted key order: an entity keeps its first entry, so the order must be stable.
 func (h *AnalysisHandlers) recurseIntoNestedStructures(m map[string]any, seen map[string]DependencyEntry) {
@@ -290,6 +310,7 @@ func (h *AnalysisHandlers) recurseIntoNestedStructures(m map[string]any, seen ma
 func (h *AnalysisHandlers) shouldRecurseIntoKey(key string) bool {
 	recursiveKeys := map[string]bool{
 		"data":               true,
+		"entities":           true,
 		"choose":             true,
 		"sequence":           true,
 		targetInfoConditions: true,
