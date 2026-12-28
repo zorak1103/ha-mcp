@@ -149,6 +149,62 @@ func (s *ScriptToolDispatchTestSuite) TestExecuteWithVariablesViaTool() {
 	}, 10*time.Second, 200*time.Millisecond, "the script should have written the passed variable")
 }
 
+// TestRenamedScriptWritesUseRegistryKey pins issues #552 and #556: a renamed script is patched and
+// deleted by its unique_id, also when its new slug is the scripts.yaml key of another script.
+func (s *ScriptToolDispatchTestSuite) TestRenamedScriptWritesUseRegistryKey() {
+	oldKey := GenerateTestID("script_old")
+	takenKey := GenerateTestID("script_taken")
+	renamedEntityID := BuildEntityID("script", takenKey)
+	otherEntityID := renamedEntityID + "_2"
+
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteScript(s.Context(), oldKey)
+		_ = s.Client().DeleteScript(s.Context(), takenKey)
+	})
+	create := func(key, wantEntityID string) {
+		err := s.Client().CreateScript(s.Context(), key, homeassistant.ScriptConfig{
+			Alias:    key,
+			Mode:     "single",
+			Sequence: []any{map[string]any{"delay": 1}},
+		})
+		s.Require().NoError(err, "Failed to create script %s", key)
+		_, err = s.WaitForEntity(wantEntityID, 30*time.Second)
+		s.Require().NoError(err, "Script %s did not appear", wantEntityID)
+	}
+
+	create(oldKey, BuildEntityID("script", oldKey))
+	_, err := s.Client().UpdateEntityRegistryEntry(s.Context(), BuildEntityID("script", oldKey),
+		homeassistant.EntityRegistryUpdateConfig{NewEntityID: &renamedEntityID})
+	s.Require().NoError(err, "Failed to rename the script entity")
+	_, err = s.WaitForEntity(renamedEntityID, 10*time.Second)
+	s.Require().NoError(err)
+	create(takenKey, otherEntityID)
+
+	result := s.CallTool("manage_script", map[string]any{
+		"action":     "patch",
+		"script_id":  renamedEntityID,
+		"operations": []any{map[string]any{"op": "add", "path": "/description", "value": "patched"}},
+	})
+	s.Require().False(result.IsError, "patch of a renamed script should succeed: %s", resultText(result))
+	raw, found, err := s.Client().GetConfigFileEntry(s.Context(), "script", oldKey)
+	s.Require().NoError(err)
+	s.Require().True(found)
+	s.Contains(string(raw), "patched", "the patch must land on the renamed script's own key")
+
+	result = s.CallTool("manage_script", map[string]any{"action": "delete", "script_id": takenKey})
+	s.Require().True(result.IsError, "a bare id naming two scripts must be refused: %s", resultText(result))
+	s.Contains(resultText(result), "ambiguous")
+
+	result = s.CallTool("manage_script", map[string]any{"action": "delete", "script_id": renamedEntityID})
+	s.Require().False(result.IsError, "delete should succeed: %s", resultText(result))
+	_, found, err = s.Client().GetConfigFileEntry(s.Context(), "script", oldKey)
+	s.Require().NoError(err)
+	s.False(found, "the renamed script's entry must be gone")
+	_, found, err = s.Client().GetConfigFileEntry(s.Context(), "script", takenKey)
+	s.Require().NoError(err)
+	s.True(found, "the other script must not be touched")
+}
+
 // TestGetNaturalListsAllActionTargets pins issue #404 for scripts: natural manage_script get lists
 // every target of a step (entities, devices, areas) instead of collapsing them into "(+N more)".
 func (s *ScriptToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {

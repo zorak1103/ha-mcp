@@ -114,7 +114,7 @@ Actions:
 - get: Get details of a specific script (requires script_id; accepts entity_id or alias/friendly_name)
 - create: Create a new script (requires script_id, alias, sequence)
 - update: Update an existing script (requires script_id; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script). On a script that uses a blueprint only alias, description, mode, max, icon and the use_blueprint inputs can change (sequence, fields and variables are refused)
-- delete: Delete a script (requires script_id; entity_id or bare id only, no alias/friendly_name matching)
+- delete: Delete a script (requires script_id; entity_id or scripts.yaml key only, no alias/friendly_name matching; refuses a bare id that names two scripts)
 - execute: Execute a script (requires script_id, optional variables; entity_id or bare id only, no alias/friendly_name matching)
 
 - patch: Apply RFC 6902 JSON Patch operations (requires script_id, operations; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script). On a script that uses a blueprint the paths address its stored entry, e.g. /alias or /use_blueprint/input/<name>, not the expanded configuration`,
@@ -129,7 +129,7 @@ Actions:
 				},
 				"script_id": {
 					Type:        "string",
-					Description: "Script identifier. For create: use bare ID without 'script.' prefix (e.g., 'morning_routine'). For get/update/patch: accepts entity_id (script.xyz) or an alias/friendly_name match (case-insensitive substring, but update/patch refuse an ambiguous match that hits more than one script - use the exact entity_id if so). For delete/execute: entity_id or bare id only, no alias/friendly_name matching.",
+					Description: "Script identifier. For create: use bare ID without 'script.' prefix (e.g., 'morning_routine'). For get/update/patch: accepts entity_id (script.xyz), the scripts.yaml key (the entity's unique_id, which differs from the entity_id after a rename) or an alias/friendly_name match (case-insensitive substring, but update/patch refuse an ambiguous match that hits more than one script - use the exact entity_id if so). For delete: entity_id or scripts.yaml key only. For execute: entity_id or its part after 'script.' only.",
 				},
 				"alias": {
 					Type:        "string",
@@ -282,7 +282,8 @@ func (h *ScriptHandlers) handleGet(ctx context.Context, client homeassistant.Cli
 		return errorResult("script_id is required for get action"), nil
 	}
 
-	script, err := client.GetScript(ctx, scriptID)
+	entityID, configID := resolveScriptForGet(ctx, client, scriptID)
+	script, err := client.GetScript(ctx, entityID)
 	if err != nil {
 		// Fallback: search by alias/friendly_name
 		script, err = h.findScriptByID(ctx, client, scriptID)
@@ -291,10 +292,9 @@ func (h *ScriptHandlers) handleGet(ctx context.Context, client homeassistant.Cli
 		}
 	}
 
-	// The script's own entity id names its config entry; the input may be an alias.
-	_, configID := normalizeScriptID(script.EntityID)
-	if script.EntityID == "" {
-		_, configID = normalizeScriptID(scriptID)
+	// The alias search may have found another entity than the input named.
+	if script.EntityID != "" && script.EntityID != entityID {
+		_, configID = resolveScriptForGet(ctx, client, script.EntityID)
 	}
 	filled := *script
 	filled.UseBlueprint = storedBlueprintRef(ctx, client, "script", configID)
@@ -312,11 +312,13 @@ func (h *ScriptHandlers) handleGet(ctx context.Context, client homeassistant.Cli
 }
 
 // normalizeScriptID normalizes script ID inputs to handle prefix variations.
-// Returns: (entityID with "script." prefix, configID without prefix)
+// Returns: (entityID with "script." prefix, slug without prefix)
+// The slug is the script's scripts.yaml key only until its entity is renamed: use
+// resolveScriptTarget for the key.
 // Examples:
 //   - "script.morning_routine" -> ("script.morning_routine", "morning_routine")
 //   - "morning_routine" -> ("script.morning_routine", "morning_routine")
-func normalizeScriptID(scriptID string) (entityID, configID string) {
+func normalizeScriptID(scriptID string) (entityID, slug string) {
 	if strings.HasPrefix(scriptID, "script.") {
 		return scriptID, strings.TrimPrefix(scriptID, "script.")
 	}
@@ -404,25 +406,33 @@ func scriptSearchAborted(ctx context.Context, fetchErr error) error {
 
 // resolveScriptForWrite fetches the current script config for a write operation (update/patch),
 // falling back to findScriptForWrite (alias/friendly-name search) when a direct GetScript lookup
-// using the guessed entity_id returns a not-found error. Any other error (transient WS/REST
+// using the entity_id resolveScriptTarget returned gives a not-found error. Any other error (transient WS/REST
 // failure, timeout, auth) is returned as-is without triggering the fallback search - a momentary
 // hiccup on an otherwise-correct script_id must not silently retarget a write via fuzzy matching.
-// Returns the entity_id and config_id re-derived from the entity actually resolved - not the raw
-// guess from normalizeScriptID - since the fallback search may match a different underlying
-// entity than what the caller's input implied.
+// Returns the entity_id and config_id (the scripts.yaml key, see resolveScriptTarget) of the
+// entity actually resolved, since the fallback search may match a different underlying entity
+// than what the caller's input implied.
 func (h *ScriptHandlers) resolveScriptForWrite(
 	ctx context.Context,
 	client homeassistant.Client,
 	scriptID string,
 ) (entityID, configID string, current *homeassistant.Script, err error) {
-	guessedEntityID, guessedConfigID := normalizeScriptID(scriptID)
+	target, err := resolveScriptTarget(ctx, client, scriptID)
+	if err != nil {
+		return "", "", nil, err
+	}
 
-	script, getErr := client.GetScript(ctx, guessedEntityID)
+	script, getErr := client.GetScript(ctx, target.EntityID)
 	if getErr == nil {
-		return guessedEntityID, guessedConfigID, script, nil
+		return target.EntityID, target.ConfigID, script, nil
 	}
 	if !isNotFoundError(getErr) {
 		return "", "", nil, fmt.Errorf("error getting script %q: %w", scriptID, getErr)
+	}
+
+	// The input names a registered script exactly: a name search could only find another one.
+	if target.Registered {
+		return "", "", nil, fmt.Errorf("%s is registered but has no state, it is probably disabled: %w", target.EntityID, getErr)
 	}
 
 	resolved, findErr := h.findScriptForWrite(ctx, client, scriptID)
@@ -432,8 +442,11 @@ func (h *ScriptHandlers) resolveScriptForWrite(
 	if resolved.EntityID == "" {
 		return "", "", nil, fmt.Errorf("resolved script for %q has no entity_id", scriptID)
 	}
-	entityID, configID = normalizeScriptID(resolved.EntityID)
-	return entityID, configID, resolved, nil
+	target, err = resolveScriptTarget(ctx, client, resolved.EntityID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return target.EntityID, target.ConfigID, resolved, nil
 }
 
 // findScriptForWrite resolves a script for a write operation (update/patch) by alias/
@@ -740,15 +753,18 @@ func (h *ScriptHandlers) handleDelete(ctx context.Context, client homeassistant.
 		return errorResult("script_id is required for delete action"), nil
 	}
 
-	// Normalize ID to handle prefix variations - use configID for REST API
-	entityID, configID := normalizeScriptID(scriptID)
+	target, err := resolveScriptTarget(ctx, client, scriptID)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error deleting script: %v - nothing was deleted", err)), nil
+	}
+	entityID, configID := target.EntityID, target.ConfigID
 
 	viaRegistry, failure := deleteScriptWithRegistryFallback(ctx, client, scriptID, configID, entityID)
 	if failure != nil {
 		return failure, nil
 	}
 
-	successMsg := fmt.Sprintf("Script '%s' deleted successfully", scriptID)
+	successMsg := fmt.Sprintf("Script %s deleted successfully", describeScriptTarget(scriptID, entityID))
 	if viaRegistry {
 		successMsg += " (removed via entity registry; script was not storage-managed)"
 	}
@@ -909,7 +925,11 @@ func (h *ScriptHandlers) handlePatch(ctx context.Context, client homeassistant.C
 	}
 
 	if dryRun {
-		return dryRunPatchResult(configMap, resolvedOps, scriptDomain, scriptID, len(ops))
+		preview, previewErr := dryRunPatchResult(configMap, resolvedOps, scriptDomain, scriptID, len(ops))
+		if previewErr == nil && !orderedConfigEqual(configMap, configOrder, patchedMap, patchedOrder) {
+			appendDryRunRefusal(preview, entry, checkEntityID, configID)
+		}
+		return preview, previewErr
 	}
 
 	return applyPatchedScriptWrite(ctx, client, scriptID, checkEntityID, configID,

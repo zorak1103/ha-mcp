@@ -143,6 +143,7 @@ ha-mcp/
 │   │   ├── automations.go       # Consolidated manage_automation tool
 │   │   ├── automations_coverage.go # Automation coverage analysis
 │   │   ├── automations_blueprint.go # manage_automation update/patch on a blueprint entry (stored entry as base, keeps use_blueprint)
+│   │   ├── scripts_target.go    # script_id → entity_id and scripts.yaml key (registry unique_id)
 │   │   ├── scripts_blueprint.go # manage_script update/patch on a blueprint entry (stored entry as base, keeps use_blueprint)
 │   │   ├── blueprint_entries.go # Stored-entry read (GetConfigFileEntry) and write guard for automations/scripts
 │   │   ├── blueprint_writes.go  # Blueprint write allowlist and refusal texts

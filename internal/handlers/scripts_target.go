@@ -1,0 +1,116 @@
+package handlers
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/zorak1103/ha-mcp/internal/homeassistant"
+	"github.com/zorak1103/ha-mcp/internal/mcp"
+)
+
+// scriptTarget is the script a script_id names.
+type scriptTarget struct {
+	EntityID string
+	ConfigID string // the key in scripts.yaml
+	// Registered is true when ConfigID comes from the entity's registry entry; otherwise it is
+	// the slug of EntityID, which may name no script at all.
+	Registered bool
+}
+
+// resolveScriptTarget maps a script_id to the script's entity id and its key in scripts.yaml. The
+// key is the unique_id of the entity registry entry; the slug of the entity id equals it only
+// until the entity is renamed, and can then be the key of another script.
+//
+// "script.x" always names the entity. A bare "x" is an entity slug or a key and is refused when
+// the two readings name different scripts. For an entity without a registry entry the slug is the
+// key, unless another script owns that key. A failed registry read is an error, never a guess.
+// An input that names nothing (an alias) resolves to its slug form, which no script has.
+//
+// Everything is decided on one uncached registry snapshot. Do not mix in the cached registry or
+// further reads: they can disagree after a rename, and the write then hits another script.
+func resolveScriptTarget(ctx context.Context, client homeassistant.Client, scriptID string) (scriptTarget, error) {
+	registry, err := uncachedEntityRegistry(ctx, client)
+	if err != nil {
+		return scriptTarget{}, fmt.Errorf("looking up script %q in the entity registry: %w", scriptID, err)
+	}
+	return matchScriptTarget(registry, scriptID)
+}
+
+// matchScriptTarget is resolveScriptTarget's decision on a registry snapshot.
+func matchScriptTarget(registry []homeassistant.EntityRegistryEntry, scriptID string) (scriptTarget, error) {
+	entityID, slug := normalizeScriptID(scriptID)
+	var key, keyOwner string // the key of entityID; the script whose key is slug
+	for i := range registry {
+		entry := &registry[i]
+		if !strings.HasPrefix(entry.EntityID, "script.") {
+			continue
+		}
+		if entry.EntityID == entityID {
+			key = entry.UniqueID
+		}
+		if entry.UniqueID == slug {
+			keyOwner = entry.EntityID
+		}
+	}
+
+	bare := entityID != scriptID
+	slugIsForeignKey := keyOwner != "" && keyOwner != entityID
+	switch {
+	case slugIsForeignKey && bare && key != "":
+		return scriptTarget{}, fmt.Errorf("script identifier %q is ambiguous: it is the entity %s and the scripts.yaml key of %s - use the exact entity_id",
+			scriptID, entityID, keyOwner)
+	case slugIsForeignKey && bare:
+		return scriptTarget{EntityID: keyOwner, ConfigID: slug, Registered: true}, nil
+	case key != "":
+		return scriptTarget{EntityID: entityID, ConfigID: key, Registered: true}, nil
+	case slugIsForeignKey:
+		return scriptTarget{}, fmt.Errorf("%s is not in the entity registry, and the scripts.yaml key %q belongs to %s - use that entity_id if you mean it",
+			entityID, slug, keyOwner)
+	default:
+		return scriptTarget{EntityID: entityID, ConfigID: slug}, nil
+	}
+}
+
+// uncachedEntityRegistry reads the entity registry past the cache when client has one (an optional
+// capability of CachedClient): a rename in the Home Assistant UI does not invalidate the cache.
+func uncachedEntityRegistry(ctx context.Context, client homeassistant.Client) ([]homeassistant.EntityRegistryEntry, error) {
+	if c, ok := client.(interface {
+		GetEntityRegistryUncached(ctx context.Context) ([]homeassistant.EntityRegistryEntry, error)
+	}); ok {
+		return c.GetEntityRegistryUncached(ctx)
+	}
+	return client.GetEntityRegistry(ctx)
+}
+
+// resolveScriptForGet is resolveScriptTarget for reads, which must not fail on it: an ambiguous
+// bare id names the entity, and configID is empty when the key cannot be determined.
+func resolveScriptForGet(ctx context.Context, client homeassistant.Client, scriptID string) (entityID, configID string) {
+	if target, err := resolveScriptTarget(ctx, client, scriptID); err == nil {
+		return target.EntityID, target.ConfigID
+	}
+	named, _ := normalizeScriptID(scriptID)
+	if target, err := resolveScriptTarget(ctx, client, named); err == nil {
+		return named, target.ConfigID
+	}
+	return named, ""
+}
+
+// appendDryRunRefusal adds a note to a dry-run preview when storedEntryGuardError would refuse the
+// real write because of the stored entry.
+func appendDryRunRefusal(result *mcp.ToolsCallResult, entry storedEntry, entityID, configID string) {
+	if result.IsError {
+		return
+	}
+	var reason string
+	switch {
+	case entry.Err != nil:
+		reason = fmt.Sprintf("the stored config of %s (id %q) could not be read: %v", entityID, configID, entry.Err)
+	case !entry.Found:
+		reason = fmt.Sprintf("%s (id %q) is not present in %s, so its source file must be edited by hand",
+			entityID, configID, configFileName(scriptDomain))
+	default:
+		return
+	}
+	result.Content[0].Text += fmt.Sprintf("Note: a real run would be refused: %s\n", reason)
+}

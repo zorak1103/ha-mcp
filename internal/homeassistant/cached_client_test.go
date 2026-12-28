@@ -1121,6 +1121,28 @@ func TestCachedClient_InvalidateLabelRegistryCache(t *testing.T) {
 	}
 }
 
+// GetEntityRegistryUncached reaches Home Assistant although the cache is filled.
+func TestCachedClient_GetEntityRegistryUncached(t *testing.T) {
+	mock := &mockClient{}
+	client := NewCachedClient(mock, config.CacheConfig{Enabled: true, EntityRegTTLMin: 10}, logging.New(logging.LevelError))
+	cachedClient, ok := client.(*CachedClient)
+	if !ok {
+		t.Fatalf("expected *CachedClient, got %T", client)
+	}
+	ctx := context.Background()
+	for range 2 {
+		if _, err := client.GetEntityRegistry(ctx); err != nil {
+			t.Fatalf("GetEntityRegistry failed: %v", err)
+		}
+	}
+	if _, err := cachedClient.GetEntityRegistryUncached(ctx); err != nil {
+		t.Fatalf("GetEntityRegistryUncached failed: %v", err)
+	}
+	if mock.entityRegistryCallCount != 2 {
+		t.Errorf("Expected 2 API calls (one cached read, one uncached), got %d", mock.entityRegistryCallCount)
+	}
+}
+
 func TestCachedClient_InvalidationAfterUpdateEntityRegistry(t *testing.T) {
 	mock := &mockClient{}
 	cfg := config.CacheConfig{

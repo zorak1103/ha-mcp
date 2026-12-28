@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -415,6 +416,7 @@ func TestScriptHandlers_ManageScript_Delete(t *testing.T) {
 			wantContains: "registry fallback also failed: registry removal failed",
 		},
 		{
+			// The read that finds the key works; only the fallback's read fails.
 			name: "not found but registry lookup fails",
 			args: map[string]any{
 				"action":    "delete",
@@ -424,9 +426,15 @@ func TestScriptHandlers_ManageScript_Delete(t *testing.T) {
 				StatusCode: 404,
 				Message:    "script not found: example_toggle_2",
 			},
-			getEntityRegistryFn: func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
-				return nil, errors.New("registry unavailable")
-			},
+			getEntityRegistryFn: func() func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+				var reads atomic.Int32
+				return func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+					if reads.Add(1) == 1 {
+						return nil, nil
+					}
+					return nil, errors.New("registry unavailable")
+				}
+			}(),
 			wantError:    true,
 			wantContains: "registry fallback also failed: registry unavailable",
 		},
