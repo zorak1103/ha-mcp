@@ -29,6 +29,7 @@ import (
 // listed here (or in auditSharedArgFiles).
 var auditFileOwners = map[string][]string{
 	"analysis.go":                         {"analyze_entity", "get_entity_dependencies"},
+	"analysis_dependencies.go":            {"get_entity_dependencies"},
 	"areas.go":                            {"manage_area"},
 	"automation_target.go":                {"manage_automation", "manage_trace"},
 	"automations.go":                      {"manage_automation"},
