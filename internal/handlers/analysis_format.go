@@ -335,6 +335,10 @@ func (h *AnalysisHandlers) formatDependenciesNatural(deps *EntityDependencies) s
 	parts = appendDependencyNames(parts, "Services", d.Services)
 	parts = appendDependencyNames(parts, "Areas", d.Areas)
 	parts = appendDependencyNames(parts, "Devices", d.Devices)
+	parts = appendDependencyNames(parts, "Not found as entities (deleted, or no entity ID)", deps.UnknownReferences)
+	if deps.ReferenceCheckError != "" {
+		parts = append(parts, "- Note: "+deps.ReferenceCheckError)
+	}
 
 	// Summary
 	if totalDeps > 0 {

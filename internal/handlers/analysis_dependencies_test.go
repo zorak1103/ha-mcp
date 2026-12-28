@@ -1160,3 +1160,98 @@ func TestGetEntityDependencies_AutomationNameFromAlias(t *testing.T) {
 		}
 	})
 }
+
+// TestGetEntityDependencies_UnknownReferences verifies that values shaped like an entity ID
+// stay listed, but are marked when no entity has that ID (#575).
+func TestGetEntityDependencies_UnknownReferences(t *testing.T) {
+	t.Parallel()
+
+	const unknownLine = "- Not found as entities (deleted, or no entity ID): "
+	states := func(ids ...string) func(context.Context) ([]homeassistant.Entity, error) {
+		return func(context.Context) ([]homeassistant.Entity, error) {
+			var entities []homeassistant.Entity
+			for _, id := range ids {
+				entities = append(entities, homeassistant.Entity{EntityID: id})
+			}
+			return entities, nil
+		}
+	}
+	registry := func(context.Context) ([]homeassistant.EntityRegistryEntry, error) {
+		return []homeassistant.EntityRegistryEntry{{EntityID: "light.disabled", DisabledBy: "user"}}, nil
+	}
+	failing := errors.New("connection lost")
+	cfg := &homeassistant.ScriptConfig{
+		Variables: map[string]any{"act": "light.turn_on", "lamp": "light.a"},
+		Sequence: []any{
+			map[string]any{"action": "camera.snapshot", "data": map[string]any{"filename": "snapshot.jpg"}},
+			map[string]any{"variables": map[string]any{"x": "light.a", "y": "light.disabled", "z": "light.deleted"}},
+			toggleStep("light.explicit"),
+		},
+	}
+	tests := []struct {
+		name       string
+		cfg        *homeassistant.ScriptConfig
+		statesFn   func(context.Context) ([]homeassistant.Entity, error)
+		registryFn func(context.Context) ([]homeassistant.EntityRegistryEntry, error)
+		want       []string
+		wantErr    bool
+	}{
+		{"unknown values", cfg, states("light.a"), registry, []string{"light.deleted", "light.turn_on", "snapshot.jpg"}, false},
+		{"all known without registry", cfg, states("light.a", "light.disabled", "light.deleted", "light.turn_on", "snapshot.jpg"),
+			func(context.Context) ([]homeassistant.EntityRegistryEntry, error) { return nil, failing }, nil, false},
+		{"states fail", cfg, func(context.Context) ([]homeassistant.Entity, error) { return nil, failing }, registry, nil, true},
+		{"registry fails", cfg, states("light.a"),
+			func(context.Context) ([]homeassistant.EntityRegistryEntry, error) { return nil, failing }, nil, true},
+		{"nothing to check", &homeassistant.ScriptConfig{Sequence: []any{toggleStep("light.explicit")}},
+			func(context.Context) ([]homeassistant.Entity, error) { return nil, failing }, registry, nil, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := &mockAnalysisClient{
+				GetScriptConfigFn:   func(context.Context, string) (*homeassistant.ScriptConfig, error) { return tt.cfg, nil },
+				GetStatesFn:         tt.statesFn,
+				GetEntityRegistryFn: tt.registryFn,
+			}
+			call := func(format string) string {
+				result, err := NewAnalysisHandlers().handleGetEntityDependencies(context.Background(), client, map[string]any{
+					"entity_id": "script.evening", "format": format,
+				})
+				if err != nil || result.IsError {
+					t.Fatalf("handleGetEntityDependencies() = %+v, %v", result, err)
+				}
+				return result.Content[0].Text
+			}
+
+			var deps struct {
+				Unknown      []string `json:"unknown_references"`
+				CheckError   string   `json:"reference_check_error"`
+				Dependencies DependencyCategories
+			}
+			if err := json.Unmarshal([]byte(call("json")), &deps); err != nil {
+				t.Fatalf("json.Unmarshal: %v", err)
+			}
+			if !slices.Equal(deps.Unknown, tt.want) {
+				t.Errorf("unknown_references = %v, want %v", deps.Unknown, tt.want)
+			}
+			if got := strings.Contains(deps.CheckError, failing.Error()); got != tt.wantErr {
+				t.Errorf("reference_check_error = %q, want error %v", deps.CheckError, tt.wantErr)
+			}
+			if tt.cfg == cfg && !slices.Contains(deps.Dependencies.Variables, "light.turn_on") {
+				t.Errorf("variables = %v, must keep the unknown value", deps.Dependencies.Variables)
+			}
+
+			text := call("natural")
+			if len(tt.want) > 0 && !strings.Contains(text, unknownLine+strings.Join(tt.want, ", ")) {
+				t.Errorf("natural output = %q, want the unknown references", text)
+			}
+			if len(tt.want) == 0 && strings.Contains(text, unknownLine) {
+				t.Errorf("natural output = %q, must not list unknown references", text)
+			}
+			if got := strings.Contains(text, failing.Error()); got != tt.wantErr {
+				t.Errorf("natural output = %q, want check error %v", text, tt.wantErr)
+			}
+		})
+	}
+}

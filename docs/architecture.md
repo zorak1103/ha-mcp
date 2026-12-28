@@ -122,6 +122,7 @@ ha-mcp/
 │   │   ├── analysis.go          # analyze_entity handler, tool definitions of analyze_entity and get_entity_dependencies
 │   │   ├── analysis_references.go # Reference scans for analyze_entity (configs, dashboards, helper templates, groups, areas)
 │   │   ├── analysis_dependencies.go # get_entity_dependencies handler and dependency extraction
+│   │   ├── analysis_template_text.go # Entity IDs in the literal text of a template
 │   │   ├── analysis_format.go   # Natural output of analyze_entity and get_entity_dependencies
 │   │   ├── analysis_paths.go    # RFC 6901 path walker for automation/script reference locations
 │   │   ├── arg_applicability.go # Mode/type selector parsing and rejection of arguments the active mode ignores
