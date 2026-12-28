@@ -96,6 +96,9 @@ func TestScriptWrites_OutcomeUnknown(t *testing.T) {
 			t.Parallel()
 
 			client, counters := newScriptWriteMock(scriptOutcomeUnknownErr())
+			if action == "create" {
+				client.GetConfigFileEntryFn = freeConfigFileKey
+			}
 			result, err := NewScriptHandlers().handleManageScript(fastScriptWaitCtx(), client, scriptOutcomeArgs(action))
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -146,6 +149,9 @@ func TestScriptWrites_OtherErrorsUnchanged(t *testing.T) {
 			t.Parallel()
 
 			client, _ := newScriptWriteMock(errors.New("invalid config"))
+			if tt.action == "create" {
+				client.GetConfigFileEntryFn = freeConfigFileKey
+			}
 			result, err := NewScriptHandlers().handleManageScript(fastScriptWaitCtx(), client, scriptOutcomeArgs(tt.action))
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)

@@ -137,6 +137,11 @@ func (m *mockScriptClient) GetConfigFileEntry(ctx context.Context, domain, confi
 	return json.RawMessage("{}"), true, nil
 }
 
+// freeConfigFileKey is a GetConfigFileEntry mock for create tests: the key is not in the config file.
+func freeConfigFileKey(context.Context, string, string) (json.RawMessage, bool, error) {
+	return nil, false, nil
+}
+
 // GetConfig is only consulted by the config-file write guard's refusal message (for the
 // optional config-directory hint) - returning an error here is fine, since the guard treats
 // a GetConfig failure as "omit the hint" rather than a hard failure.

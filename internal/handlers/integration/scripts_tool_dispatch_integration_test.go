@@ -205,6 +205,53 @@ func (s *ScriptToolDispatchTestSuite) TestRenamedScriptWritesUseRegistryKey() {
 	s.True(found, "the other script must not be touched")
 }
 
+// TestCreateAndExecuteCheckTheScript pins issues #565 and #566: create refuses a key that is already in
+// scripts.yaml, also when its script was renamed; execute resolves that key and refuses an unknown script.
+func (s *ScriptToolDispatchTestSuite) TestCreateAndExecuteCheckTheScript() {
+	key := GenerateTestID("script_key")
+	renamedEntityID := BuildEntityID("script", GenerateTestID("script_renamed"))
+	createArgs := map[string]any{
+		"action":    "create",
+		"script_id": key,
+		"alias":     key,
+		"sequence":  []any{map[string]any{"delay": 0}},
+	}
+	s.RegisterCleanup(func() {
+		_ = s.Client().DeleteScript(s.Context(), key)
+	})
+
+	result := s.CallTool("manage_script", createArgs)
+	s.Require().False(result.IsError, "create with a free key should succeed: %s", resultText(result))
+	_, err := s.WaitForEntity(BuildEntityID("script", key), 30*time.Second)
+	s.Require().NoError(err, "Script did not appear")
+	_, err = s.Client().UpdateEntityRegistryEntry(s.Context(), BuildEntityID("script", key),
+		homeassistant.EntityRegistryUpdateConfig{NewEntityID: &renamedEntityID})
+	s.Require().NoError(err, "Failed to rename the script entity")
+	_, err = s.WaitForEntity(renamedEntityID, 10*time.Second)
+	s.Require().NoError(err)
+
+	createArgs["alias"] = "overwritten"
+	result = s.CallTool("manage_script", createArgs)
+	s.Require().True(result.IsError, "create with an existing key must be refused: %s", resultText(result))
+	s.Contains(resultText(result), renamedEntityID)
+	raw, found, err := s.Client().GetConfigFileEntry(s.Context(), "script", key)
+	s.Require().NoError(err)
+	s.Require().True(found)
+	s.NotContains(string(raw), "overwritten", "the existing script must not be touched")
+
+	result = s.CallTool("manage_script", map[string]any{"action": "execute", "script_id": key})
+	s.Require().False(result.IsError, "execute by scripts.yaml key should succeed: %s", resultText(result))
+	s.Contains(resultText(result), renamedEntityID)
+	s.Require().Eventually(func() bool {
+		state, stateErr := s.Client().GetState(s.Context(), renamedEntityID)
+		return stateErr == nil && state.Attributes["last_triggered"] != nil
+	}, 10*time.Second, 200*time.Millisecond, "the renamed script should have run")
+
+	result = s.CallTool("manage_script", map[string]any{"action": "execute", "script_id": GenerateTestID("script_missing")})
+	s.Require().True(result.IsError, "execute of an unknown script must fail: %s", resultText(result))
+	s.Contains(resultText(result), "does not exist")
+}
+
 // TestGetNaturalListsAllActionTargets pins issue #404 for scripts: natural manage_script get lists
 // every target of a step (entities, devices, areas) instead of collapsing them into "(+N more)".
 func (s *ScriptToolDispatchTestSuite) TestGetNaturalListsAllActionTargets() {

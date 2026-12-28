@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -70,6 +71,62 @@ func matchScriptTarget(registry []homeassistant.EntityRegistryEntry, scriptID st
 	default:
 		return scriptTarget{EntityID: entityID, ConfigID: slug}, nil
 	}
+}
+
+// existingScriptKeyError refuses a create whose key is already in scripts.yaml: Home Assistant's
+// config write is a full replace, so it would overwrite that script. A failed read refuses too.
+// Returns nil when the key is free.
+func existingScriptKeyError(ctx context.Context, client homeassistant.Client, key string) *mcp.ToolsCallResult {
+	entry := fetchStoredEntry(ctx, client, scriptDomain, key)
+	fileName := configFileName(scriptDomain)
+	if entry.Err != nil {
+		return errorResult(fmt.Sprintf("Error creating script: could not check whether the key %q already exists in %s: %v - nothing was written",
+			key, fileName, entry.Err))
+	}
+	if !entry.Found {
+		return nil
+	}
+	// The entity id only helps the caller; the refusal stands without it.
+	usedBy := ""
+	if registry, err := uncachedEntityRegistry(ctx, client); err == nil {
+		if owner := scriptKeyOwner(registry, key); owner != "" {
+			usedBy = " and is used by " + owner
+		}
+	}
+	return errorResult(fmt.Sprintf("Error creating script: the key %q already exists in %s%s - nothing was written. Use another script_id, or the update action to change the existing script",
+		key, fileName, usedBy))
+}
+
+// scriptKeyOwner returns the entity id of the script whose scripts.yaml key is key, or "".
+func scriptKeyOwner(registry []homeassistant.EntityRegistryEntry, key string) string {
+	for i := range registry {
+		if registry[i].UniqueID == key && strings.HasPrefix(registry[i].EntityID, "script.") {
+			return registry[i].EntityID
+		}
+	}
+	return ""
+}
+
+// resolveScriptForExecute resolves scriptID to the entity id of a script that can run. Home
+// Assistant accepts script.turn_on for a missing or unavailable entity without an error and runs
+// nothing, so both are refused here.
+func resolveScriptForExecute(ctx context.Context, client homeassistant.Client, scriptID string) (string, error) {
+	target, err := resolveScriptTarget(ctx, client, scriptID)
+	if err != nil {
+		return "", err
+	}
+	state, err := client.GetState(ctx, target.EntityID)
+	switch {
+	case errors.Is(err, homeassistant.ErrEntityNotFound) && target.Registered:
+		return "", fmt.Errorf("%s is registered but not loaded (it may be disabled)", target.EntityID)
+	case errors.Is(err, homeassistant.ErrEntityNotFound):
+		return "", fmt.Errorf("%s does not exist; use the list action to find script IDs", target.EntityID)
+	case err != nil:
+		return "", fmt.Errorf("checking %s: %w", target.EntityID, err)
+	case state.State == stateUnavailable:
+		return "", fmt.Errorf("%s is unavailable; Home Assistant could not load its config, or the script no longer exists", target.EntityID)
+	}
+	return target.EntityID, nil
 }
 
 // uncachedEntityRegistry reads the entity registry past the cache when client has one (an optional

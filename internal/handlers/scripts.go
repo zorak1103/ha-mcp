@@ -112,10 +112,10 @@ func (h *ScriptHandlers) manageScriptTool() mcp.Tool {
 Actions:
 - list: List all scripts in Home Assistant
 - get: Get details of a specific script (requires script_id; accepts entity_id or alias/friendly_name)
-- create: Create a new script (requires script_id, alias, sequence)
+- create: Create a new script (requires script_id, alias, sequence; refused when scripts.yaml already has that script_id as a key)
 - update: Update an existing script (requires script_id; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script). On a script that uses a blueprint only alias, description, mode, max, icon and the use_blueprint inputs can change (sequence, fields and variables are refused)
 - delete: Delete a script (requires script_id; entity_id or scripts.yaml key only, no alias/friendly_name matching; refuses a bare id that names two scripts)
-- execute: Execute a script (requires script_id, optional variables; entity_id or bare id only, no alias/friendly_name matching)
+- execute: Execute a script (requires script_id, optional variables; entity_id or scripts.yaml key only, no alias/friendly_name matching; refuses an unknown or unavailable script and a bare id that names two scripts)
 
 - patch: Apply RFC 6902 JSON Patch operations (requires script_id, operations; accepts entity_id or an UNAMBIGUOUS alias/friendly_name match - refuses if the identifier matches more than one script). On a script that uses a blueprint the paths address its stored entry, e.g. /alias or /use_blueprint/input/<name>, not the expanded configuration`,
 		InputSchema: mcp.JSONSchema{
@@ -129,7 +129,7 @@ Actions:
 				},
 				"script_id": {
 					Type:        "string",
-					Description: "Script identifier. For create: use bare ID without 'script.' prefix (e.g., 'morning_routine'). For get/update/patch: accepts entity_id (script.xyz), the scripts.yaml key (the entity's unique_id, which differs from the entity_id after a rename) or an alias/friendly_name match (case-insensitive substring, but update/patch refuse an ambiguous match that hits more than one script - use the exact entity_id if so). For delete: entity_id or scripts.yaml key only. For execute: entity_id or its part after 'script.' only.",
+					Description: "Script identifier. For create: use bare ID without 'script.' prefix (e.g., 'morning_routine'). For get/update/patch: accepts entity_id (script.xyz), the scripts.yaml key (the entity's unique_id, which differs from the entity_id after a rename) or an alias/friendly_name match (case-insensitive substring, but update/patch refuse an ambiguous match that hits more than one script - use the exact entity_id if so). For delete/execute: entity_id or scripts.yaml key only.",
 				},
 				"alias": {
 					Type:        "string",
@@ -578,6 +578,9 @@ func (h *ScriptHandlers) handleCreate(ctx context.Context, client homeassistant.
 	if len(sequence) == 0 {
 		return errorResult("sequence must contain at least one action"), nil
 	}
+	if refusal := existingScriptKeyError(ctx, client, scriptID); refusal != nil {
+		return refusal, nil
+	}
 
 	config := homeassistant.ScriptConfig{
 		Alias:    alias,
@@ -851,8 +854,10 @@ func (h *ScriptHandlers) handleExecute(ctx context.Context, client homeassistant
 		return errorResult("script_id is required for execute action"), nil
 	}
 
-	// Normalize ID to handle prefix variations
-	entityID, _ := normalizeScriptID(scriptID)
+	entityID, err := resolveScriptForExecute(ctx, client, scriptID)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error executing script: %v - nothing was executed", err)), nil
+	}
 
 	data := map[string]any{
 		attrEntityID: entityID,
@@ -867,7 +872,7 @@ func (h *ScriptHandlers) handleExecute(ctx context.Context, client homeassistant
 		return errorResult(fmt.Sprintf("Error executing script: %v", err)), nil
 	}
 
-	return successResult(fmt.Sprintf("Script '%s' executed successfully", scriptID)), nil
+	return successResult(fmt.Sprintf("Script %s executed successfully", describeScriptTarget(scriptID, entityID))), nil
 }
 
 //nolint:funlen // Patch handler
