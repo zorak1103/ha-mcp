@@ -11,7 +11,7 @@ import (
 )
 
 // HelperPartialUpdateToolDispatchTestSuite verifies the partial-update
-// merge (mergeCurrentHelperState, helpers_consolidated.go) against a real
+// merge (mergeCurrentHelperState, helpers_consolidated_update.go) against a real
 // Home Assistant instance. The merge's correctness rests entirely on
 // realHelperStorageConfig, a hand-transcribed model of which fields HA's
 // "<platform>/list" (GetHelperConfig) actually returns per WS helper type

@@ -326,7 +326,7 @@ func buildTemplateSubtypeDomains() map[string]bool {
 // device_class handling for sensor/binary_sensor/etc. is unrelated to this
 // package). For a domain a template subtype DOES own (including one also
 // shared with switch_as_x, e.g. "light"/"cover" - see
-// checkHelperOnlyDomain's doc comment in helpers_consolidated.go for why
+// checkHelperOnlyDomain's doc comment in helpers_consolidated_domain.go for why
 // that sharing is safe), it defers to that subtype's own
 // perTypeDeviceClassUpdateSupport entry via the domain<->type-name
 // convention TestTemplateSubtypeTable_CoversHATemplateTypes pins

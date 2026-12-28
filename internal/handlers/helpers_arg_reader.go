@@ -21,7 +21,7 @@ import (
 // method below: the key absent from args, an explicit JSON null, and an
 // empty string. Absent/null must stay silent because
 // mergeCurrentHelperState relies on a caller's null never overwriting a
-// merged value (helpers_consolidated.go). Empty string is the de-facto
+// merged value (helpers_consolidated_update.go). Empty string is the de-facto
 // "unset" spelling MCP clients emit for an optional field - a defined value
 // semantic, not a type failure.
 //

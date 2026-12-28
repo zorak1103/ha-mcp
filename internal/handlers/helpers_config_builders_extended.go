@@ -348,7 +348,7 @@ func addGenericThermostatPresetFields(r *argReader, entityDomain string) {
 // key it lands under once the update builder runs, for the handful of
 // fields Home Assistant's API renames on write (see AGENTS.md's "Config
 // Entry API Field Mapping" gotcha). splitAppliedFields
-// (helpers_consolidated.go) uses this to report a renamed field as applied
+// (helpers_consolidated_update.go) uses this to report a renamed field as applied
 // under the caller's own arg name rather than mistaking the rename for the
 // field never having been read at all - the two contract tests
 // (TestUpdatableFields_AreActuallyReadByUpdatePath,
