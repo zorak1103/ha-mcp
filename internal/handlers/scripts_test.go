@@ -24,6 +24,7 @@ type mockScriptClient struct {
 	homeassistant.Client
 	listScriptsFn               func(ctx context.Context) ([]homeassistant.Entity, error)
 	getScriptFn                 func(ctx context.Context, scriptID string) (*homeassistant.Script, error)
+	getScriptConfigFn           func(ctx context.Context, entityID string) (*homeassistant.ScriptConfig, error)
 	createScriptFn              func(ctx context.Context, scriptID string, config homeassistant.ScriptConfig) error
 	updateScriptFn              func(ctx context.Context, scriptID string, config homeassistant.ScriptConfig) error
 	deleteScriptFn              func(ctx context.Context, scriptID string) error
@@ -72,9 +73,13 @@ func (m *mockScriptClient) GetScript(ctx context.Context, scriptID string) (*hom
 	}, nil
 }
 
-// GetScriptConfig is the post-save poll's read. The empty default differs from any real config,
-// so the poll sees the new config as live at once (mirrors UniversalMockClient).
-func (m *mockScriptClient) GetScriptConfig(context.Context, string) (*homeassistant.ScriptConfig, error) {
+// GetScriptConfig is the read of list, of the alias search and of the post-save poll. The empty
+// default differs from any real config, so the poll sees the new config as live at once (mirrors
+// UniversalMockClient); after an UpdateScript it is returned even when getScriptConfigFn is set.
+func (m *mockScriptClient) GetScriptConfig(ctx context.Context, entityID string) (*homeassistant.ScriptConfig, error) {
+	if m.getScriptConfigFn != nil && m.lastUpdateConfig == nil {
+		return m.getScriptConfigFn(ctx, entityID)
+	}
 	return &homeassistant.ScriptConfig{}, nil
 }
 
@@ -2533,6 +2538,7 @@ func TestFindScriptByID(t *testing.T) {
 					}
 					return nil, errors.New("not found")
 				},
+				getScriptConfigFn: scriptConfigsByEntity(scriptWithAlias),
 			}
 
 			h := &ScriptHandlers{}
@@ -2593,6 +2599,7 @@ func TestManageScript_GetByFriendlyName(t *testing.T) {
 						}
 						return nil, errors.New("not found")
 					},
+					getScriptConfigFn: scriptConfigsByEntity(scriptWithAlias),
 					listScriptsFn: func(_ context.Context) ([]homeassistant.Entity, error) {
 						return []homeassistant.Entity{
 							{EntityID: "script.morning_routine", State: "off", Attributes: map[string]any{"friendly_name": "Morning Routine Script"}},
@@ -2616,6 +2623,7 @@ func TestManageScript_GetByFriendlyName(t *testing.T) {
 						}
 						return nil, errors.New("not found")
 					},
+					getScriptConfigFn: scriptConfigsByEntity(scriptWithAlias),
 					listScriptsFn: func(_ context.Context) ([]homeassistant.Entity, error) {
 						return []homeassistant.Entity{
 							{EntityID: "script.morning_routine", State: "off", Attributes: map[string]any{"friendly_name": "Morning Routine Script"}},
@@ -2932,15 +2940,13 @@ func TestScriptHandlers_Update_FallbackSearch(t *testing.T) {
 
 	client := &mockScriptClient{
 		getScriptFn: func(_ context.Context, entityID string) (*homeassistant.Script, error) {
-			// findScriptByID's alias-search loop calls GetScript with the bare configID
-			// ("actual_slug"), while the initial guessed-entity-id lookup uses the full
-			// entity_id ("script.actual_slug") - accept both, mirroring how the real
-			// client normalizes either form internally.
+			// Accept both ID forms, mirroring how the real client normalizes either internally.
 			if entityID == "script.actual_slug" || entityID == "actual_slug" {
 				return resolvedScript, nil
 			}
 			return nil, errors.New("not found")
 		},
+		getScriptConfigFn: scriptConfigsByEntity(resolvedScript),
 		listScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
 			return []homeassistant.Entity{{EntityID: "script.actual_slug", Attributes: map[string]any{"friendly_name": "My Script Alias"}}}, nil
 		},
@@ -3022,6 +3028,7 @@ func TestScriptHandlers_Patch_ReDerivesWriteTargetFromFallback(t *testing.T) {
 			}
 			return nil, errors.New("not found")
 		},
+		getScriptConfigFn: scriptConfigsByEntity(resolvedScript),
 		listScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
 			return []homeassistant.Entity{{EntityID: "script.actual_slug", Attributes: map[string]any{"friendly_name": "My Script Alias"}}}, nil
 		},
@@ -3079,6 +3086,7 @@ func TestScriptHandlers_Update_AmbiguousMatchRefused(t *testing.T) {
 				return nil, errors.New("not found")
 			}
 		},
+		getScriptConfigFn: scriptConfigsByEntity(kitchenLight, livingRoomLight),
 		listScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
 			return []homeassistant.Entity{
 				{EntityID: "script.kitchen_light"},
@@ -3172,6 +3180,7 @@ func TestScriptHandlers_Update_FallbackResolvesToYAMLDefinedScript_Refuses(t *te
 			}
 			return nil, errors.New("not found")
 		},
+		getScriptConfigFn: scriptConfigsByEntity(resolvedScript),
 		listScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
 			return []homeassistant.Entity{{EntityID: "script.actual_slug", Attributes: map[string]any{"friendly_name": "My Script Alias"}}}, nil
 		},
@@ -3871,20 +3880,16 @@ func TestManageScript_Get_ByAlias_ReadsStoredEntryOfResolvedScript(t *testing.T)
 	const alias = "Notify Me Please"
 	var gotDomain, gotID string
 	client := &UniversalMockClient{
-		GetScriptFn: func(_ context.Context, scriptID string) (*homeassistant.Script, error) {
-			if scriptID != "notify_me" {
-				return nil, errors.New("not found")
-			}
-			return &homeassistant.Script{
-				EntityID:     "script.notify_me",
-				State:        "off",
-				FriendlyName: alias,
-				Config: &homeassistant.ScriptConfig{
-					Alias:    alias,
-					Sequence: []any{map[string]any{"action": "notify.send_message"}},
-				},
-			}, nil
+		GetScriptFn: func(context.Context, string) (*homeassistant.Script, error) {
+			return nil, errors.New("not found")
 		},
+		GetScriptConfigFn: scriptConfigsByEntity(&homeassistant.Script{
+			EntityID: "script.notify_me",
+			Config: &homeassistant.ScriptConfig{
+				Alias:    alias,
+				Sequence: []any{map[string]any{"action": "notify.send_message"}},
+			},
+		}),
 		ListScriptsFn: func(context.Context) ([]homeassistant.Entity, error) {
 			return []homeassistant.Entity{{EntityID: "script.notify_me", State: "off"}}, nil
 		},

@@ -259,27 +259,10 @@ func (h *ScriptHandlers) handleList(ctx context.Context, client homeassistant.Cl
 	formatStr, _ := args["format"].(string)
 	format := formatter.ParseFormat(formatStr)
 
-	// Convert Entity list to Script list with configs
-	scriptList := make([]homeassistant.Script, 0, len(scripts))
-	for _, s := range scripts {
-		script := homeassistant.Script{
-			EntityID: s.EntityID,
-			State:    s.State,
-		}
-		if name, ok := s.Attributes["friendly_name"].(string); ok {
-			script.FriendlyName = name
-		}
-		if lastTriggered, ok := s.Attributes["last_triggered"].(string); ok {
-			script.LastTriggered = lastTriggered
-		}
-		// Try to get full script config for natural output
-		if format == formatter.FormatNatural {
-			scriptID := strings.TrimPrefix(s.EntityID, "script.")
-			if fullScript, getErr := client.GetScript(ctx, scriptID); getErr == nil {
-				script.Config = fullScript.Config
-			}
-		}
-		scriptList = append(scriptList, script)
+	scriptList := scriptsFromEntities(scripts)
+	if format == formatter.FormatNatural {
+		// Natural output shows config details; a script whose config cannot be read is listed without them.
+		_ = fetchScriptConfigs(ctx, client, scriptList)
 	}
 
 	f := formatter.NewScriptFormatter(format)
@@ -340,6 +323,38 @@ func normalizeScriptID(scriptID string) (entityID, configID string) {
 	return "script." + scriptID, scriptID
 }
 
+// scriptsFromEntities converts the ListScripts result to scripts with their runtime state
+// (state, friendly name, last run) and no Config.
+func scriptsFromEntities(entities []homeassistant.Entity) []homeassistant.Script {
+	scripts := make([]homeassistant.Script, len(entities))
+	for i, e := range entities {
+		friendlyName, _ := e.Attributes["friendly_name"].(string)
+		lastTriggered, _ := e.Attributes["last_triggered"].(string)
+		scripts[i] = homeassistant.Script{
+			EntityID:      e.EntityID,
+			State:         e.State,
+			FriendlyName:  friendlyName,
+			LastTriggered: lastTriggered,
+		}
+	}
+	return scripts
+}
+
+// fetchScriptConfigs fills the Config of every script, several at a time, and returns each
+// script's fetch error. It uses GetScriptConfig only: GetScript also dumps every state per call.
+// The configs belong to the caller (unlike the shared ones of ConfigLoader.Scripts), so a write
+// may start from them.
+func fetchScriptConfigs(ctx context.Context, client homeassistant.Client, scripts []homeassistant.Script) []error {
+	return fetchAll(ctx, configFetchLimit, configSourceScript, scripts, func(fetchCtx context.Context, s *homeassistant.Script) error {
+		cfg, err := client.GetScriptConfig(fetchCtx, s.EntityID)
+		if err != nil {
+			return err
+		}
+		s.Config = cfg
+		return nil
+	})
+}
+
 // findScriptByID searches for a script by various ID formats.
 // Search order: entity_id (script.xyz), alias, friendly_name (case-insensitive partial match).
 func (h *ScriptHandlers) findScriptByID(ctx context.Context, client homeassistant.Client, searchID string) (*homeassistant.Script, error) {
@@ -360,45 +375,31 @@ func (h *ScriptHandlers) findScriptByID(ctx context.Context, client homeassistan
 
 	// 2. Search by alias/friendly_name (case-insensitive partial match)
 	searchLower := strings.ToLower(searchID)
-	for _, s := range scripts {
-		fullScript, err := fetchScriptCandidate(ctx, client, strings.TrimPrefix(s.EntityID, "script."))
-		if err != nil {
-			return nil, err
-		}
-		if fullScript == nil {
+	candidates := scriptsFromEntities(scripts)
+	fetchErrs := fetchScriptConfigs(ctx, client, candidates)
+	for i := range candidates {
+		if fetchErrs[i] != nil {
+			if err := scriptSearchAborted(ctx, fetchErrs[i]); err != nil {
+				return nil, err
+			}
 			continue
 		}
-
-		// Check Config.Alias
-		if fullScript.Config != nil &&
-			strings.Contains(strings.ToLower(fullScript.Config.Alias), searchLower) {
-			return fullScript, nil
-		}
-
-		// Check FriendlyName
-		if strings.Contains(strings.ToLower(fullScript.FriendlyName), searchLower) {
-			return fullScript, nil
+		if substring, _ := scriptNameMatch(&candidates[i], searchID, searchLower); substring {
+			return &candidates[i], nil
 		}
 	}
 
 	return nil, fmt.Errorf("script not found: %s (tried as entity_id and alias/friendly_name)", searchID)
 }
 
-// fetchScriptCandidate fetches one candidate of an alias/friendly-name search. It returns
-// (nil, nil) when the candidate is skipped (its fetch failed) and an error when the search must
-// end because ctx is done (see searchAborted), so a spent budget never reads as "not found".
-func fetchScriptCandidate(ctx context.Context, client homeassistant.Client, scriptID string) (*homeassistant.Script, error) {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, fmt.Errorf("searching scripts: %w", ctxErr)
+// scriptSearchAborted returns the error that ends an alias/friendly-name search after a candidate's
+// config fetch failed with fetchErr, or nil when only that candidate is skipped (see
+// searchAborted), so a spent budget never reads as "not found".
+func scriptSearchAborted(ctx context.Context, fetchErr error) error {
+	if aborted := searchAborted(ctx, fetchErr); aborted != nil {
+		return fmt.Errorf("searching scripts: %w", aborted)
 	}
-	script, err := client.GetScript(ctx, scriptID)
-	if err != nil {
-		if aborted := searchAborted(ctx, err); aborted != nil {
-			return nil, fmt.Errorf("searching scripts: %w", aborted)
-		}
-		return nil, nil //nolint:nilnil // nil, nil means skip this candidate
-	}
-	return script, nil
+	return nil
 }
 
 // resolveScriptForWrite fetches the current script config for a write operation (update/patch),
@@ -459,15 +460,17 @@ func (h *ScriptHandlers) findScriptForWrite(ctx context.Context, client homeassi
 
 	searchLower := strings.ToLower(searchID)
 	var substringMatches, exactMatches []*homeassistant.Script
-	for _, s := range scripts {
-		full, err := fetchScriptCandidate(ctx, client, s.EntityID)
-		if err != nil {
-			return nil, err
-		}
-		if full == nil {
+	candidates := scriptsFromEntities(scripts)
+	fetchErrs := fetchScriptConfigs(ctx, client, candidates)
+	for i := range candidates {
+		if fetchErrs[i] != nil {
+			if err := scriptSearchAborted(ctx, fetchErrs[i]); err != nil {
+				return nil, err
+			}
 			continue
 		}
 
+		full := &candidates[i]
 		substring, exact := scriptNameMatch(full, searchID, searchLower)
 		if substring {
 			substringMatches = append(substringMatches, full)
