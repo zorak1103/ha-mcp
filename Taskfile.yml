@@ -119,9 +119,9 @@ tasks:
   # Security & Analysis
   # ──────────────────────────────────────────────
   vulncheck:
-    desc: Run govulncheck security scanner
+    desc: Fail on called vulnerabilities not listed in .govulncheck-ignore (requires govulncheck; same gate as CI)
     cmds:
-      - govulncheck ./...
+      - go run ./tools/vulngate
 
   deadcode:
     desc: Run dead code detection (requires deadcode tool)
