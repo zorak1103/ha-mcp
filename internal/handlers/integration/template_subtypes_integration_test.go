@@ -43,6 +43,10 @@ type templateSubtypeCase struct {
 	// this suite's regression target (splitAppliedFields reporting an
 	// applied rename as ignored) are about.
 	updateArg func(actionTargetEntityID string) (name string, value any)
+	// wantAttrs, if set, are state attributes the entity must have after the
+	// update, for a template result that Home Assistant only rejects with a
+	// log entry: the entity is then still available.
+	wantAttrs map[string]any
 }
 
 func toggleAction(entityID string) map[string]any {
@@ -104,6 +108,7 @@ var templateSubtypeCases = []templateSubtypeCase{
 			}
 		},
 		updateArg: func(string) (string, any) { return "event_type", "{{ 'updated_event' }}" },
+		wantAttrs: map[string]any{"event_type": "updated_event"},
 	},
 	{
 		helperType: "template_fan",
@@ -299,6 +304,9 @@ func (s *TemplateSubtypesIntegrationTestSuite) TestAllTemplateSubtypesLifecycle(
 			s.Contains(applied, updateFieldName, "manage_helper update(%s) should report %q as applied, got: %s", tc.helperType, updateFieldName, updateText)
 			s.NotContains(ignored, updateFieldName, "manage_helper update(%s) should not report %q as ignored, got: %s", tc.helperType, updateFieldName, updateText)
 			s.requireSetUpAgain(reportedEntityID, beforeUpdate.LastChanged)
+			for attr, want := range tc.wantAttrs {
+				s.requireAttribute(reportedEntityID, attr, want)
+			}
 
 			deleteResult := s.CallTool("manage_helper", map[string]any{
 				"action":    "delete",
@@ -390,6 +398,22 @@ func (s *TemplateSubtypesIntegrationTestSuite) requireSetUpAgain(entityID string
 		state, err := s.Client().GetState(s.Context(), entityID)
 		return err == nil && state.State != "unavailable" && state.LastChanged.After(changedBefore)
 	}, 10*time.Second, 250*time.Millisecond, "%s: not available again after the update", entityID)
+}
+
+// requireAttribute waits until the entity reports the given value for a state attribute.
+func (s *TemplateSubtypesIntegrationTestSuite) requireAttribute(entityID, attr string, want any) {
+	s.T().Helper()
+	var got any
+	var gotState string
+	s.Require().Eventually(func() bool {
+		state, err := s.Client().GetState(s.Context(), entityID)
+		if err != nil {
+			return false
+		}
+		got, gotState = state.Attributes[attr], state.State
+		return got == want
+	}, 10*time.Second, 250*time.Millisecond, "%s: attribute %s did not become %v", entityID, attr, want)
+	s.T().Logf("%s: state = %s, %s = %v", entityID, gotState, attr, got)
 }
 
 // requireLatitude waits until the tracker reports the given latitude, which also proves that Home
