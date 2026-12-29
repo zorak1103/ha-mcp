@@ -110,8 +110,6 @@ var helperArgKinds = map[string]helperArgKind{
 	"upper_bound":             kindNumber,
 	"after_time":              kindString,
 	"before_time":             kindString,
-	"after_offset":            kindString,
-	"before_offset":           kindString,
 	"heater_entity_id":        kindString,
 	"target_sensor_entity_id": kindString,
 	"ac_mode":                 kindBool,

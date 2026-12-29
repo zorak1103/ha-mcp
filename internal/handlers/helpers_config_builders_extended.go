@@ -146,8 +146,6 @@ func buildTodConfig(config, args map[string]any) error {
 	r := newArgReader(config, args)
 	r.str("after_time")
 	r.str("before_time")
-	r.str("after_offset")
-	r.str("before_offset")
 	return r.err()
 }
 
@@ -269,8 +267,6 @@ func addExtendedConfigEntryFields(config, args map[string]any, entryCtx configEn
 	// tod fields
 	r.str("after_time")
 	r.str("before_time")
-	r.str("after_offset")
-	r.str("before_offset")
 
 	// generic_thermostat fields (map to API field names)
 	r.strIDAs("heater_entity_id", "heater")

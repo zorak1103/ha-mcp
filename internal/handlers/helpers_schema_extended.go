@@ -173,14 +173,6 @@ func buildExtendedHelperProperties() map[string]mcp.JSONSchema {
 			Type:        "string",
 			Description: "End time in HH:MM:SS format (tod, required)",
 		},
-		"after_offset": {
-			Type:        "string",
-			Description: "Offset for after_time (tod, e.g., '00:30:00')",
-		},
-		"before_offset": {
-			Type:        "string",
-			Description: "Offset for before_time (tod, e.g., '00:30:00')",
-		},
 
 		// generic_thermostat specific fields
 		"heater_entity_id": {
