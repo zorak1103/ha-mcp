@@ -159,6 +159,7 @@ ha-mcp/
 │   │   ├── helpers_consolidated_builders.go # Config builders for standard helper types
 │   │   ├── helpers_config_builders_extended.go # Config builders for advanced/multi-step helpers
 │   │   ├── helpers_template_types.go # Template helper subtype definitions and schema tables
+│   │   ├── helpers_template_location.go # Location field check for template_device_tracker (create/update)
 │   │   ├── helpers_details_config.go # get_details: stored helper configuration (options flow / WS storage)
 │   │   ├── scripts.go           # manage_script and call_service tools
 │   │   ├── scenes.go            # Consolidated manage_scene tool

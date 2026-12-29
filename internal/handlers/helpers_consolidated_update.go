@@ -268,10 +268,17 @@ func buildUnknownTypeUpdateConfig(
 		}
 		minMaxPlatform = resolvedPlatform
 	}
-	return buildConfigEntryUpdateConfig(configEntryUpdateContext{
+	config, err := buildConfigEntryUpdateConfig(configEntryUpdateContext{
 		entityDomain:   entityDomain,
 		minMaxPlatform: minMaxPlatform,
 	}, args)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkDeviceTrackerUpdate(ctx, client, entityID, entityDomain, config); err != nil {
+		return nil, err
+	}
+	return config, nil
 }
 
 // buildKnownTypeUpdateConfig builds the update config for a helperType that

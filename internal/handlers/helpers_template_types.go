@@ -55,7 +55,15 @@ type templateSubtype struct {
 	// vol.Inclusive: both must be supplied together, or neither. Only
 	// cover's open/close pair has this today.
 	inclusivePairs [][2]string
+	// validate checks a create config (keyed by configKey) for a rule Home
+	// Assistant enforces only when it sets up the entry, not in its flow.
+	// nil means there is none. Update needs the stored options too: see
+	// checkDeviceTrackerUpdate.
+	validate func(config map[string]any) error
 }
+
+// helperTypeTemplateDeviceTracker is the manage_helper type name of template device trackers.
+const helperTypeTemplateDeviceTracker = "template_device_tracker"
 
 // The two color temperature arguments of template_light: Home Assistant 2026.12 replaced
 // "temperature" (mireds) by "temperature_kelvin" in the light flow. template_weather's
@@ -137,14 +145,15 @@ var templateSubtypes = map[string]templateSubtype{
 		},
 		inclusivePairs: [][2]string{{"open", "close"}},
 	},
-	"template_device_tracker": {
+	helperTypeTemplateDeviceTracker: {
 		domain: "device_tracker",
 		fields: []templateField{
-			{arg: "in_zones", kind: tplTemplate, desc: "Zones template (template_device_tracker)"},
-			{arg: "latitude", kind: tplTemplate, desc: "Latitude template (template_device_tracker)"},
-			{arg: "longitude", kind: tplTemplate, desc: "Longitude template (template_device_tracker)"},
+			{arg: argInZones, kind: tplTemplate, desc: "Zones template, must return a list of zone entity IDs, e.g. {{ ['zone.home'] }} (template_device_tracker; required unless latitude and longitude are set)"},
+			{arg: argLatitude, kind: tplTemplate, desc: "Latitude template (template_device_tracker; only together with longitude)"},
+			{arg: argLongitude, kind: tplTemplate, desc: "Longitude template (template_device_tracker; only together with latitude)"},
 			{arg: "location_accuracy", kind: tplTemplate, desc: "Location accuracy template, meters (template_device_tracker)"},
 		},
+		validate: checkDeviceTrackerLocation,
 	},
 	"template_event": {
 		domain: "event",
@@ -363,6 +372,11 @@ func buildTemplateHelperConfig(typeName string) configBuilderFunc {
 		}
 		if err := checkInclusivePairs(subtype, config); err != nil {
 			return err
+		}
+		if subtype.validate != nil {
+			if err := subtype.validate(config); err != nil {
+				return err
+			}
 		}
 		config[homeassistant.TemplateTypeConfigKey] = subtype.domain
 		return nil

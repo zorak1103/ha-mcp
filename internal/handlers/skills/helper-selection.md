@@ -53,6 +53,7 @@ Non-ASCII characters in `name` are stripped during slugification. Use ASCII name
 | Templated lock with lock/unlock actions        | `template_lock`          | `lock`/`unlock` required; code format via `lock_code_format` |
 | Templated vacuum with start/stop/pause actions | `template_vacuum`        | `start` required; `fan_speed_list` and `set_fan_speed` only together |
 | Templated fan with turn_on/turn_off/speed      | `template_fan`           | `state`, `turn_on`, `turn_off` required        |
+| Templated device tracker (zones or GPS)        | `template_device_tracker` | `in_zones` (Jinja list of `zone.*` IDs) or `latitude` + `longitude` together |
 
 ## Source entity domain requirements
 
