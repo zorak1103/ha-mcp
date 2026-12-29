@@ -355,48 +355,31 @@ func (s *DashboardIntegrationTestSuite) TestDashboardUpdateBooleans() {
 }
 
 func (s *DashboardIntegrationTestSuite) TestDashboardCreatedWithSectionLayout() {
-	// Test that newly created dashboards use the modern section-based layout
+	// The manage_dashboard handler writes the default section layout, not Home Assistant, so the
+	// dashboard must be created through the tool.
 	urlPath := generateDashboardURLPath("dash-section")
 
-	var dashboardID string
-
+	// Registered before the call, so that no later failure leaves the dashboard behind.
 	s.RegisterCleanup(func() {
-		if dashboardID != "" {
-			_ = s.Client().DeleteDashboard(s.Context(), dashboardID)
+		if dashboard, err := s.FindDashboardByURLPath(urlPath); err == nil {
+			_ = s.Client().DeleteDashboard(s.Context(), dashboard.ID)
 		}
 	})
 
-	requireAdmin := false
-	showInSidebar := false
+	result := s.CallTool("manage_dashboard", map[string]any{
+		"action":          "create",
+		"url_path":        urlPath,
+		"title":           "Section Layout Dashboard",
+		"icon":            "mdi:view-dashboard",
+		"mode":            "storage",
+		"require_admin":   false,
+		"show_in_sidebar": false,
+	})
+	s.Require().False(result.IsError, "manage_dashboard create should succeed, got: %s", resultText(result))
+	s.NotContains(resultText(result), "Could not initialize default layout")
 
-	// Create dashboard
-	dashboardConfig := homeassistant.DashboardConfig{
-		URLPath:       urlPath,
-		Title:         "Section Layout Dashboard",
-		Icon:          "mdi:view-dashboard",
-		Mode:          "storage",
-		RequireAdmin:  &requireAdmin,
-		ShowInSidebar: &showInSidebar,
-	}
-
-	created, err := s.Client().CreateDashboard(s.Context(), dashboardConfig)
-	s.Require().NoError(err, "Failed to create dashboard")
-	s.Require().NotNil(created)
-
-	dashboardID = created.ID
-
-	// Wait longer for dashboard and config to be fully initialized
-	time.Sleep(2000 * time.Millisecond)
-
-	// Try to retrieve config - it might not exist yet if SaveLovelaceConfig failed
 	retrievedConfig, err := s.Client().GetLovelaceConfig(s.Context(), urlPath)
-	if err != nil {
-		// If config doesn't exist yet, skip the section layout verification
-		// This happens when the dashboard is created but SaveLovelaceConfig fails
-		s.T().Skip("Dashboard config not yet initialized - skipping section layout verification")
-		return
-	}
-	s.NotNil(retrievedConfig)
+	s.Require().NoError(err, "the default layout should be saved when the tool returns")
 
 	// Verify views exist
 	views, ok := retrievedConfig["views"].([]any)
@@ -427,9 +410,6 @@ func (s *DashboardIntegrationTestSuite) TestDashboardCreatedWithSectionLayout() 
 	// Verify view does NOT have cards at root level (old format)
 	_, hasRootCards := view["cards"]
 	s.False(hasRootCards, "View should not have root-level cards (legacy format)")
-
-	// Cleanup
-	_ = s.Client().DeleteDashboard(s.Context(), dashboardID)
 }
 
 // TestDashboardPatchPreservesViewOrder is a regression test guarding that

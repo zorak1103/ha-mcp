@@ -100,7 +100,7 @@ var templateSubtypeCases = []templateSubtypeCase{
 		extraArgs: func(string) map[string]any {
 			return map[string]any{
 				"event_type":  "{{ 'my_event' }}",
-				"event_types": "{{ ['my_event'] }}",
+				"event_types": "{{ ['my_event', 'updated_event'] }}",
 			}
 		},
 		updateArg: func(string) (string, any) { return "event_type", "{{ 'updated_event' }}" },
@@ -234,8 +234,9 @@ var templateSubtypeCases = []templateSubtypeCase{
 // tool: create with the minimal field set HA's CONFIG_FLOW schema
 // requires, assert the reported entity id actually resolves (the #211
 // regression this generalizes), update one field through the real tool,
-// then delete. template_sensor/template_binary_sensor already have their
-// own dedicated suites and are not repeated here.
+// assert Home Assistant could set the entity up again with it, then
+// delete. template_sensor/template_binary_sensor already have their own
+// dedicated suites and are not repeated here.
 func (s *TemplateSubtypesIntegrationTestSuite) TestAllTemplateSubtypesLifecycle() {
 	actionTargetName := GenerateTestID("tmpl_subtypes_target")
 	actionTargetEntityID := BuildEntityID("input_boolean", actionTargetName)
@@ -276,6 +277,9 @@ func (s *TemplateSubtypesIntegrationTestSuite) TestAllTemplateSubtypesLifecycle(
 			_, err := s.WaitForEntity(reportedEntityID, 5*time.Second)
 			s.Require().NoError(err, "%s: reported entity id %q did not resolve to a live entity", tc.helperType, reportedEntityID)
 
+			beforeUpdate, err := s.Client().GetState(s.Context(), reportedEntityID)
+			s.Require().NoError(err, "%s: could not read the state before the update", tc.helperType)
+
 			updateFieldName, updateFieldValue := tc.updateArg(actionTargetEntityID)
 			updateArgs := map[string]any{
 				"action":    "update",
@@ -294,6 +298,7 @@ func (s *TemplateSubtypesIntegrationTestSuite) TestAllTemplateSubtypesLifecycle(
 			ignored := parenListAfter(updateText, "(ignored - not accepted by this helper type: ")
 			s.Contains(applied, updateFieldName, "manage_helper update(%s) should report %q as applied, got: %s", tc.helperType, updateFieldName, updateText)
 			s.NotContains(ignored, updateFieldName, "manage_helper update(%s) should not report %q as ignored, got: %s", tc.helperType, updateFieldName, updateText)
+			s.requireSetUpAgain(reportedEntityID, beforeUpdate.LastChanged)
 
 			deleteResult := s.CallTool("manage_helper", map[string]any{
 				"action":    "delete",
@@ -373,6 +378,18 @@ func (s *TemplateSubtypesIntegrationTestSuite) TestDeviceTrackerLocationFields()
 	text, isError = update(map[string]any{"latitude": "{{ 49.0 }}"})
 	s.Require().False(isError, "latitude should be accepted with a stored longitude, got: %s", text)
 	s.requireLatitude(entityID, 49)
+}
+
+// requireSetUpAgain waits until the entity is available again after an update of its options. Home
+// Assistant reloads the config entry asynchronously, so the state from before the update can still be
+// there when the tool returns. A reload sets the entity to unavailable before it writes the new state,
+// so a last_changed after the one from before the update shows that the reload has happened.
+func (s *TemplateSubtypesIntegrationTestSuite) requireSetUpAgain(entityID string, changedBefore time.Time) {
+	s.T().Helper()
+	s.Require().Eventually(func() bool {
+		state, err := s.Client().GetState(s.Context(), entityID)
+		return err == nil && state.State != "unavailable" && state.LastChanged.After(changedBefore)
+	}, 10*time.Second, 250*time.Millisecond, "%s: not available again after the update", entityID)
 }
 
 // requireLatitude waits until the tracker reports the given latitude, which also proves that Home
