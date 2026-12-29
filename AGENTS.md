@@ -40,7 +40,7 @@ task fmt:fix                # gofmt -w . (auto-fix)
 task install-hooks          # git config core.hooksPath .githooks (pre-commit: auto-fix gofmt; pre-push: go vet + golangci-lint; if roborev is installed: queue commits for review)
 
 # Security & analysis
-task vulncheck              # govulncheck ./...
+task vulncheck              # go run ./tools/vulngate (govulncheck, minus the IDs in .govulncheck-ignore)
 task deadcode               # deadcode -test ./...  (install: go install golang.org/x/tools/cmd/deadcode@latest)
 task gremlins               # mutation testing via Docker, persistent Go caches
 task gremlins:pkg -- ./internal/jsonpatch  # mutation-test one package (-i, full suite per mutant)

@@ -46,7 +46,7 @@ task test:race          # go test -race ./... (Linux/CI)
 task test:coverage      # race + coverprofile + per-file 80% enforcement
 task lint                # golangci-lint run --timeout=5m ./...
 task fmt:fix             # gofmt -w .
-task vulncheck           # govulncheck ./...
+task vulncheck           # go run ./tools/vulngate (govulncheck, minus the IDs in .govulncheck-ignore)
 ```
 
 All of the above run in CI; a PR won't be merged if any fail.
