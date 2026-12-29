@@ -265,7 +265,7 @@ func updatableFieldSentinel(name, field string) any {
 	default:
 		// icon, state, source, unit_of_measurement, device_class, state_class,
 		// unit_time, unit_prefix, method, group_type, mode, pattern, duration,
-		// cycle, max_age, after_time, before_time, after_offset, before_offset,
+		// cycle, max_age, after_time, before_time,
 		// heater_entity_id, target_sensor_entity_id, humidifier_entity_id,
 		// target_domain, window_size (raw - accepts a string), and every
 		// template subtype's plain-string/template field (position, level,

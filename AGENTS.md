@@ -120,6 +120,7 @@ AI Client (Claude, Cline)
 - `entities_manage.go` → `manage_entity`, `entities_manage_options.go` → its sensor display options (merge, unit confirmation); `devices_manage.go` → `manage_device`; `devices_delete.go` → its delete path (pre-flight removal check, orphan report, `dry_run` plan)
 - `helpers_consolidated.go` → `manage_helper` + `helper_action` (tool definitions, dispatch, list, delete); its parts: `_metadata.go` (`helperTypes` registry), `_create.go`, `_update.go` (incl. stored-config merge), `_details.go`, `_action.go`, `_builders.go` (config builders), `_domain.go` (source-entity checks, non-helper guard)
 - `helpers_details_config.go` → `manage_helper get_details`' stored-configuration reader (`fetchHelperSourceConfig`, `attachHelperConfiguration`); rendered by `formatter/helper_configuration.go`
+- `helpers_template_location.go` → location field check of `template_device_tracker` on create and update (`checkDeviceTrackerLocation`, `checkDeviceTrackerUpdate`)
 - `registry_lookup.go` → `registryLookup`: ID/name lookup shared by `manage_area/floor/label/zone/tag/person` (`findForRead` for get, `findForWrite` for update/delete)
 - `skill.go` → `get_skill` tool + `RegisterAllResources` (wires 7 skill:// resources)
 - `skills/catalog.go` → embedded markdown catalog; add slug here + .md file when adding a skill

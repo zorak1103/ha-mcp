@@ -50,8 +50,3 @@ func (s *TodIntegrationTestSuite) TestTodLifecycle() {
 	err = s.WaitForEntityGone(todEntityID, 5*time.Second)
 	s.Require().NoError(err, "Tod should be deleted")
 }
-
-func (s *TodIntegrationTestSuite) TestTodWithOffsets() {
-	// Skip this test - offset fields are not supported in this Home Assistant version
-	s.T().Skip("after_offset and before_offset are not supported in this HA version")
-}

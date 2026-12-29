@@ -421,7 +421,7 @@ func buildSensorAggregateHelperTypesGroup() map[string]helperTypeMetadata {
 			entityPrefix:       "binary_sensor",
 			supportedActions:   []string{},
 			requiredFields:     []string{"after_time", "before_time"},
-			optionalFields:     []string{"icon", "after_offset", "before_offset"},
+			optionalFields:     []string{"icon"},
 			validEntityDomains: []string{"binary_sensor"},
 		},
 	}

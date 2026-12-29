@@ -40,7 +40,7 @@ Non-ASCII characters in `name` are stripped during slugification. Use ASCII name
 | Random number sensor                           | `random_sensor`          | `minimum`, `maximum`                           |
 | Random binary sensor                           | `random_binary_sensor`   | `chance` (0–100)                               |
 | Filter noisy sensor readings                   | `filter`                 | Source must be `sensor.*`; 2-step flow         |
-| Time-of-day binary (active between times)      | `tod`                    | `after`, `before` times                        |
+| Time-of-day binary (active between times)      | `tod`                    | `after_time`, `before_time` required           |
 | Thermostat from switch + sensor                | `generic_thermostat`     | Switch must be `switch.*`, sensor `sensor.*`   |
 | Humidistat from switch + sensor                | `generic_hygrostat`      | Switch must be `switch.*`, sensor `sensor.*`   |
 | Expose a switch as a cover/fan/light/etc.      | `switch_as_x`            | Switch must be `switch.*`                      |
@@ -53,6 +53,7 @@ Non-ASCII characters in `name` are stripped during slugification. Use ASCII name
 | Templated lock with lock/unlock actions        | `template_lock`          | `lock`/`unlock` required; code format via `lock_code_format` |
 | Templated vacuum with start/stop/pause actions | `template_vacuum`        | `start` required; `fan_speed_list` and `set_fan_speed` only together |
 | Templated fan with turn_on/turn_off/speed      | `template_fan`           | `state`, `turn_on`, `turn_off` required        |
+| Templated device tracker (zones or GPS)        | `template_device_tracker` | `in_zones` (Jinja list of `zone.*` IDs) or `latitude` + `longitude` together |
 
 ## Source entity domain requirements
 

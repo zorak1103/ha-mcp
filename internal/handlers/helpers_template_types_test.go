@@ -34,7 +34,9 @@ func TestTemplateTypeKey_RoundTripsThroughDetermineTemplateSubtype(t *testing.T)
 			}
 			wantDomain := meta.validEntityDomains[0]
 
-			config, err := buildHelperConfig(typeName, "round trip", map[string]any{})
+			// template_device_tracker is refused without a location field; the other builders do not read it.
+			args := map[string]any{argInZones: "{{ ['zone.home'] }}"}
+			config, err := buildHelperConfig(typeName, "round trip", args)
 			if err != nil {
 				t.Fatalf("buildHelperConfig(%q) error = %v", typeName, err)
 			}

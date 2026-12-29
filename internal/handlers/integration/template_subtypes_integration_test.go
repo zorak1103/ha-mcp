@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -89,9 +90,9 @@ var templateSubtypeCases = []templateSubtypeCase{
 		helperType: "template_device_tracker",
 		domain:     "device_tracker",
 		extraArgs: func(string) map[string]any {
-			return map[string]any{"in_zones": "{{ 'home' }}"}
+			return map[string]any{"in_zones": "{{ ['zone.home'] }}"}
 		},
-		updateArg: func(string) (string, any) { return "latitude", "{{ 48.0 }}" },
+		updateArg: func(string) (string, any) { return "in_zones", "{{ [] }}" },
 	},
 	{
 		helperType: "template_event",
@@ -337,6 +338,51 @@ func (s *TemplateSubtypesIntegrationTestSuite) TestTemplateLightColorTemperature
 	kelvinID, kelvinText := s.createColorTempLight("kelvin", "temperature_kelvin", "{{ 5000 }}")
 	s.NotContains(kelvinText, "WARNING")
 	s.requireColorTempKelvin(kelvinID, 5000)
+}
+
+// TestDeviceTrackerLocationFields checks that an update leaving a template_device_tracker with only
+// one coordinate is refused, and that one coordinate is enough when the other one is stored.
+func (s *TemplateSubtypesIntegrationTestSuite) TestDeviceTrackerLocationFields() {
+	name := GenerateTestID("tmpl_tracker_location")
+	entityID := BuildEntityID("device_tracker", name)
+	s.RegisterCleanup(func() { _ = s.Client().DeleteHelper(s.Context(), entityID) })
+
+	result := s.CallTool("manage_helper", map[string]any{
+		"action": "create", "type": "template_device_tracker", "id": name, "name": name,
+		"in_zones": "{{ ['zone.home'] }}",
+	})
+	s.Require().False(result.IsError, "create should succeed, got: %s", resultText(result))
+	_, err := s.WaitForEntity(entityID, 5*time.Second)
+	s.Require().NoError(err, "template_device_tracker did not appear")
+
+	update := func(fields map[string]any) (text string, isError bool) {
+		args := map[string]any{"action": "update", "entity_id": entityID}
+		maps.Copy(args, fields)
+		result := s.CallTool("manage_helper", args)
+		return resultText(result), result.IsError
+	}
+
+	text, isError := update(map[string]any{"latitude": "{{ 48.0 }}"})
+	s.True(isError, "latitude alone should be refused, got: %s", text)
+	s.Contains(text, "longitude is missing")
+
+	text, isError = update(map[string]any{"latitude": "{{ 48.0 }}", "longitude": "{{ 11.0 }}"})
+	s.Require().False(isError, "both coordinates should be accepted, got: %s", text)
+	s.requireLatitude(entityID, 48)
+
+	text, isError = update(map[string]any{"latitude": "{{ 49.0 }}"})
+	s.Require().False(isError, "latitude should be accepted with a stored longitude, got: %s", text)
+	s.requireLatitude(entityID, 49)
+}
+
+// requireLatitude waits until the tracker reports the given latitude, which also proves that Home
+// Assistant could set up the changed config entry.
+func (s *TemplateSubtypesIntegrationTestSuite) requireLatitude(entityID string, want float64) {
+	s.T().Helper()
+	s.Require().Eventually(func() bool {
+		state, err := s.Client().GetState(s.Context(), entityID)
+		return err == nil && state.Attributes["latitude"] == want
+	}, 10*time.Second, 250*time.Millisecond, "%s: latitude did not become %v", entityID, want)
 }
 
 // createColorTempLight creates a template_light that is on, with one color temperature argument,
